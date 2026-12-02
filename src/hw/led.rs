@@ -10,18 +10,13 @@
 //!   kicks during the off phase queue one more blink);
 //! * the blink always finishes: a pulse is never cut short.
 //!
-//! The task is pin-agnostic: it drives anything implementing [`LedPin`], whose
-//! method names match `embassy_rp/stm32/nrf::gpio::Output` and
-//! `embedded_hal::digital::OutputPin`.  With a real Embassy HAL (untested here;
-//! the sandbox has no network and no board):
+//! The task drives any `embedded_hal::digital::OutputPin`: an Embassy HAL's `gpio::Output` as it is (the RP2040 / RP2350 boards
+//! blink GPIO 25), [`RecordingPin`] in tests and the simulator.  Pin errors are ignored (Embassy's are `Infallible`).
 //!
 //! ```ignore
-//! struct Led(embassy_rp::gpio::Output<'static>);
-//! impl LedPin for Led {
-//!     fn set_high(&mut self) { self.0.set_high() }
-//!     fn set_low(&mut self) { self.0.set_low() }
-//! }
-//! // feature `executor`: spawn tasks::activity_led_task(ssd, LED.init(Led(Output::new(p.PIN_25, Level::Low))), false)
+//! static LED: StaticCell<Output<'static>> = StaticCell::new();
+//! // feature `executor`:
+//! spawner.spawn(tasks::activity_led_task(ssd, LED.init(Output::new(p.PIN_25, Level::Low)), false).unwrap());
 //! ```
 
 use alloc::rc::Rc;
@@ -40,33 +35,16 @@ use crate::fw::Rm;
 use crate::system::Ssd;
 use crate::time::{now_ns, sleep_ns};
 
-/// An output pin driving the LED.
-pub trait LedPin {
-    fn set_high(&mut self);
-    fn set_low(&mut self);
+pub use embedded_hal::digital::OutputPin;
+
+/// Drive `pin` to `high` (errors ignored).
+pub(crate) fn set_level<P: OutputPin + ?Sized>(pin: &mut P, high: bool) {
+    let _ = if high { pin.set_high() } else { pin.set_low() };
 }
 
-/// An `embedded_hal::digital::OutputPin` (any HAL's GPIO output) as a [`LedPin`] (feature `embedded-hal`).  Pin errors are ignored.
-#[cfg(feature = "embedded-hal")]
-pub struct HalPin<T>(pub T);
-
-#[cfg(feature = "embedded-hal")]
-impl<T: embedded_hal::digital::OutputPin> LedPin for HalPin<T> {
-    fn set_high(&mut self) {
-        let _ = self.0.set_high();
-    }
-    fn set_low(&mut self) {
-        let _ = self.0.set_low();
-    }
-}
-
-impl<T: LedPin + ?Sized> LedPin for &mut T {
-    fn set_high(&mut self) {
-        (**self).set_high()
-    }
-    fn set_low(&mut self) {
-        (**self).set_low()
-    }
+/// Switch an LED on or off, `active_low`: lit when the pin is low.
+pub(crate) fn set_lit<P: OutputPin + ?Sized>(pin: &mut P, on: bool, active_low: bool) {
+    set_level(pin, on != active_low);
 }
 
 /// Firmware side: the activity "wire" between the command paths and the LED task.
@@ -99,19 +77,13 @@ impl LedState {
 
 impl Ssd {
     /// Blink `pin` on activity forever.  `active_low`: the LED is wired to light when the pin is low.
-    pub async fn led_task<P: LedPin>(&self, mut pin: P, active_low: bool) -> Infallible {
+    pub async fn led_task<P: OutputPin>(&self, mut pin: P, active_low: bool) -> Infallible {
         self.led_loop(&mut pin, active_low).await
     }
 
     /// [`led_task`](Self::led_task) on a borrowed pin.
-    pub async fn led_loop<P: LedPin>(&self, pin: &mut P, active_low: bool) -> Infallible {
-        let set = |pin: &mut P, on: bool| {
-            if on != active_low {
-                pin.set_high()
-            } else {
-                pin.set_low()
-            }
-        };
+    pub async fn led_loop<P: OutputPin>(&self, pin: &mut P, active_low: bool) -> Infallible {
+        let set = |pin: &mut P, on: bool| set_lit(pin, on, active_low);
         set(pin, false);
         loop {
             self.led.kick.wait().await;
@@ -126,7 +98,7 @@ impl Ssd {
 
     #[cfg(feature = "host")]
     /// [`drive`](Ssd::drive) with the activity LED on `pin` running alongside.
-    pub async fn drive_with_led<P: LedPin, F: Future>(&self, pin: P, active_low: bool, body: F) -> F::Output {
+    pub async fn drive_with_led<P: OutputPin, F: Future>(&self, pin: P, active_low: bool, body: F) -> F::Output {
         self.drive(async {
             match select(self.led_task(pin, active_low), body).await {
                 Either::First(never) => match never {},
@@ -137,7 +109,7 @@ impl Ssd {
     }
 }
 
-/// A pin that records its edges, for tests and simulation: `(time ns, level high)`.
+/// An `OutputPin` that records its edges, for tests and simulation: `(time ns, level high)`.  Clones share the record.
 #[derive(Clone, Default)]
 pub struct RecordingPin {
     log: Rc<RefCell<Vec<(u64, bool)>>>,
@@ -167,11 +139,26 @@ impl RecordingPin {
     }
 }
 
-impl LedPin for RecordingPin {
-    fn set_high(&mut self) {
-        self.put(true)
+impl embedded_hal::digital::ErrorType for RecordingPin {
+    type Error = Infallible;
+}
+
+impl OutputPin for RecordingPin {
+    fn set_high(&mut self) -> Result<(), Infallible> {
+        self.put(true);
+        Ok(())
     }
-    fn set_low(&mut self) {
-        self.put(false)
+    fn set_low(&mut self) -> Result<(), Infallible> {
+        self.put(false);
+        Ok(())
+    }
+}
+
+impl embedded_hal::digital::StatefulOutputPin for RecordingPin {
+    fn is_set_high(&mut self) -> Result<bool, Infallible> {
+        Ok(self.level())
+    }
+    fn is_set_low(&mut self) -> Result<bool, Infallible> {
+        Ok(!self.level())
     }
 }

@@ -16,8 +16,8 @@ hardware. Each takes its node, then its `resources:` in the order declared (a `s
 |---|---|---|
 | `nor_worker` | `&'static Ssd`, `Option<F: NorFlash>` | Mounts and restores, `set_ready`, serves flushes. On stop: final flush with the clean marker, detach, and the flash goes back into its slot so the node can start again. Give it a few seconds of `ack_timeout`. |
 | `adc_worker(cfg)` | `&'static Ssd`, `A: AdcChannel` | Temperature sensing. Depend on `NOR ready` so its time counters are saved. |
-| `led_worker(active_low)` | `&'static Ssd`, `P: LedPin` | Activity LED; off on stop. |
-| `status_led_worker(active_low)` | `&'static Ssd`, `P: LedPin` | Status LED; off on stop. |
+| `led_worker(active_low)` | `&'static Ssd`, `P: OutputPin` | Activity LED; off on stop. |
+| `status_led_worker(active_low)` | `&'static Ssd`, `P: OutputPin` | Status LED; off on stop. |
 | `watchdog_worker(gate)` | `&'static Ssd`, `W: Watchdog` | Feeds the hardware watchdog while `gate()` holds (pass `|| GRAPH.all_fresh()`). Stopping it stops the feeding. |
 | `shell_worker` | `&'static Ssd`, `IO: ShellIo` | The shell until the session ends (Ctrl-D, EOF). Then it returns and the node reads as exited. |
 

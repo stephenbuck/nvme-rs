@@ -17,13 +17,11 @@ State is sampled every 10 ms (`STATUS_LED_POLL_NS`); a change restarts the patte
 `Ssd::status_kind()` returns the state, `status_led_task(pin, active_low)` / `status_led_loop` drive a pin, `drive_with_status_led` runs firmware + LED + host code.
 
 ## GPIO / Embassy
-The pin is the same `led::LedPin { set_high, set_low }` trait as the activity LED; its names match `embassy_{rp,stm32,nrf}::gpio::Output`.
-No HAL crate is a dependency (no network here), so wrap your pin:
+The pin is any `embedded_hal::digital::OutputPin`, like the activity LED's, so the HAL's `gpio::Output` goes in as it is:
 ```rust
-struct Pin(embassy_rp::gpio::Output<'static>);
-impl LedPin for Pin { fn set_high(&mut self) { self.0.set_high() } fn set_low(&mut self) { self.0.set_low() } }
-// spawner.spawn(tasks::status_led_task(ssd, STATUS.init(Pin(Output::new(p.PIN_16, Level::Low))), false)).unwrap();
+static STATUS: StaticCell<Output<'static>> = StaticCell::new();
+spawner.spawn(tasks::status_led_task(ssd, STATUS.init(Output::new(p.PIN_16, Level::Low)), false).unwrap());
 ```
-**Unverified on hardware**: neither a real HAL nor the `executor` feature was compiled here; tests use `RecordingPin` with virtual time.
+Tests use `RecordingPin` (an `OutputPin` that records edges) with virtual time.  Not run on hardware.
 
 Both LEDs can run together (`activity_led_task` + `status_led_task`). Not implemented: RGB / PWM, sanitize indication, a pattern for self-test.

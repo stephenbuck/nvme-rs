@@ -22,7 +22,7 @@ The crate is the firmware of an *SSD emulator*, so two different things are call
 | Host-side helper methods written next to each feature (`ns_create`, `fdp_set`, `rsv_*`, `zns_*`, `kv_*`, Opal client, PRP / SGL builders, TCP / RDMA client halves, `SimTerminal`, MCTP host) | ~ 1000 `pub fn` in `src/` in all, of which several hundred are host helpers | **none** | not needed |
 | `hw/nand.rs` NAND model, `hw/dma_hw.rs` bus memory + DMA engine model | 328 + 420 | none | the emulated drive: keep; the DMA engine model is where a real DMA IP block would go |
 | `hw/pcie.rs`, `cmb.rs`, `hmb.rs`, `otp.rs`, `adc.rs` | 593 + 333 + 346 + 370 + 416 | feature per module | register models: firmware logic over a model; real hardware replaces the model, not the logic |
-| Hardware drivers behind traits (`NorFlash`, `Watchdog`, `LedPin`, `AdcChannel`, `ShellIo`) | n/a | traits | already a HAL boundary |
+| Hardware drivers behind traits (`NorFlash`, `Watchdog`, `AdcChannel`, `ShellIo`; LEDs take an embedded-hal `OutputPin`, `RecordingPin` in tests) | n/a | traits | already a HAL boundary |
 
 ## How entangled it is
 

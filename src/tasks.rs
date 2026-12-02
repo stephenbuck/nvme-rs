@@ -20,6 +20,8 @@
 //! throughout, so keep every task on ONE executor and do not touch the
 //! `Ssd` from interrupt handlers.
 
+use core::convert::Infallible;
+
 use embassy_executor::Spawner;
 
 use crate::config::SSD_NUM_CTX;
@@ -63,15 +65,16 @@ pub async fn irq_coalescer_task(ssd: &'static Ssd) {
 }
 
 /// Activity LED: blink `pin` on command activity (`active_low`: lit when the pin is low).
-/// Not part of [`spawn_all`] because the pin is board specific; spawn it yourself.
+/// Not part of [`spawn_all`] because the pin is board specific; spawn it yourself with the HAL's `gpio::Output` (its error type is
+/// `Infallible`, as every Embassy HAL's is).
 #[embassy_executor::task]
-pub async fn activity_led_task(ssd: &'static Ssd, pin: &'static mut dyn crate::led::LedPin, active_low: bool) {
+pub async fn activity_led_task(ssd: &'static Ssd, pin: &'static mut dyn crate::led::OutputPin<Error = Infallible>, active_low: bool) {
     match ssd.led_task(pin, active_low).await {}
 }
 
 /// Status LED: show the controller state on `pin` (see `statusled.rs`).  Board specific like the activity LED.
 #[embassy_executor::task]
-pub async fn status_led_task(ssd: &'static Ssd, pin: &'static mut dyn crate::led::LedPin, active_low: bool) {
+pub async fn status_led_task(ssd: &'static Ssd, pin: &'static mut dyn crate::led::OutputPin<Error = Infallible>, active_low: bool) {
     match ssd.status_led_task(pin, active_low).await {}
 }
 

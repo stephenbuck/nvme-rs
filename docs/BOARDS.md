@@ -14,7 +14,7 @@ The firmware core (`Ssd`, the FTL, the command sets) never names a chip.  A boar
 | host link | `PciemDevice` / in-process host API | in-process | `LinuxPciem` on `/dev/pciem` | none (no PCIe): the shell |
 | console | `ShellIo`, `UsbSerial`, `TelnetStream` | in-process terminal | stdin / stdout | USB CDC-ACM |
 | clock | `embassy-time` driver | virtual (`sim`) | wall clock (`embassy-time` `std`) | 1 MHz hardware timer |
-| status LED | `led::LedPin` | none | none | GPIO 25 |
+| status LED | `embedded_hal::digital::OutputPin` | none | none | GPIO 25 |
 
 `src/platform.rs` holds the list of targets, rejects more than one, and exposes `platform::TARGET` and `platform::PLATFORM` (name, media kind, host link, virtual time) as constants.
 

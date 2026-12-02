@@ -103,12 +103,12 @@ pub trait SmbusController {
     async fn write(&mut self, addr7: u8, data: &[u8]) -> Result<(), SmbusError>;
 }
 
-/// An `embedded_hal_async::i2c::I2c` bus as the [`SmbusController`] (feature `embedded-hal`).  A NAK of the address or data is
+/// An `embedded_hal_async::i2c::I2c` bus as the [`SmbusController`] (feature `embedded-hal-async`).  A NAK of the address or data is
 /// [`SmbusError::Nak`], everything else [`SmbusError::Bus`].
-#[cfg(feature = "embedded-hal")]
+#[cfg(feature = "embedded-hal-async")]
 pub struct HalI2c<T>(pub T);
 
-#[cfg(feature = "embedded-hal")]
+#[cfg(feature = "embedded-hal-async")]
 impl<T: embedded_hal_async::i2c::I2c> SmbusController for HalI2c<T> {
     async fn write(&mut self, addr7: u8, data: &[u8]) -> Result<(), SmbusError> {
         use embedded_hal_async::i2c::{Error as _, ErrorKind};

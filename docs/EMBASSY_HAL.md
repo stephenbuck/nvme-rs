@@ -12,14 +12,14 @@ The library stays generic over its own small traits so it builds and tests on a 
 |---|---|---|
 | `hw::nor::NorFlash` | `embedded_storage_async::nor_flash::NorFlash` | `nor::EmbeddedNor<T>` (`embedded-storage`) |
 | `nor_nand::BlockingNor` | `embedded_storage::nor_flash::NorFlash` (blocking) | `nor_nand::HalNor<T>`, sizes raised to 256 B writes / 4 KiB erases (`embedded-storage`); `EmbeddedBlocking<T>` for the async trait |
-| `led::LedPin` | `embedded_hal::digital::OutputPin` | `led::HalPin<T>` (`embedded-hal`) |
-| `smbus::SmbusController` | `embedded_hal_async::i2c::I2c` | `smbus::HalI2c<T>`: a NAK is `SmbusError::Nak`, anything else `Bus` (`embedded-hal`) |
+| LED tasks | `embedded_hal::digital::OutputPin` | none needed: the LED tasks take an `OutputPin` (an Embassy `gpio::Output`) directly |
+| `smbus::SmbusController` | `embedded_hal_async::i2c::I2c` | `smbus::HalI2c<T>`: a NAK is `SmbusError::Nak`, anything else `Bus` (`embedded-hal-async`) |
 | `shell::ShellIo` | `embedded_io_async::Read + Write` | `shell::EmbeddedIo<T>`, flushes after every write (`embedded-io`) |
 | `usb::UsbSerial` | embassy-usb `CdcAcmClass` | implemented on the class itself (`embassy-usb`) |
 | `smbus::SmbusTarget` | `embassy_rp::i2c_slave::I2cSlave` | board crate (no standard target-mode trait) |
 
 The adapters are tested against fakes of the standard traits in `tests/embedded_adapters_tests.rs`; the RP2040 and RP2350 boards use
-`HalNor` and the `CdcAcmClass` impl.
+`HalNor`, the `CdcAcmClass` impl and an `embassy_rp::gpio::Output` activity LED.
 
 `embassy-embedded-hal` supplies the glue a board needs *before* those traits:
 

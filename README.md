@@ -71,12 +71,12 @@ Commands can carry PRP1 / PRP2 (incl. chained PRP lists) instead of a contiguous
 ## Activity LED
 
 `Ssd::led_task(pin, active_low)` blinks a GPIO on command activity (one blink per lone command, ~16 Hz under load).
-Pin-agnostic `LedPin` trait that matches Embassy HAL `Output`. See **`docs/LED.md`**.
+Drives any embedded-hal `OutputPin`, so an Embassy HAL `gpio::Output` as it is (the Pico boards blink GPIO 25). See **`docs/LED.md`**.
 
 ## Status LED
 
-`Ssd::status_led_task(pin, active_low)` shows the controller *state* on a GPIO (same `LedPin` trait as the activity LED, so an
-`embassy_*::gpio::Output` wrapper drives it): fast blink on fault / critical warning, two flashes while firmware activates,
+`Ssd::status_led_task(pin, active_low)` shows the controller *state* on a GPIO (any embedded-hal `OutputPin`, like the activity LED, so an
+`embassy_*::gpio::Output` drives it): fast blink on fault / critical warning, two flashes while firmware activates,
 heartbeat when disabled, 1 Hz while starting, short dropout when thermally throttled, solid when ready, off after shutdown.
 Tested with a recording pin; not run on a board. See **`docs/STATUSLED.md`**.
 

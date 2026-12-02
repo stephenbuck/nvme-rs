@@ -1,4 +1,4 @@
-//! Adapters from the standard device traits to the firmware's: `led::HalPin` (embedded-hal `OutputPin`), `smbus::HalI2c`
+//! Adapters from the standard device traits to the firmware's: `smbus::HalI2c`
 //! (embedded-hal-async `I2c`), `shell::EmbeddedIo` (embedded-io-async), `nor_nand::HalNor` (embedded-storage `NorFlash`; with `nor-media`).
 //! embassy-usb's `CdcAcmClass` as `usb::UsbSerial` is only compiled here (it needs a USB driver).
 //!
@@ -6,45 +6,9 @@
 
 use core::convert::Infallible;
 
-use ssd_dma_fw_embassy::led::{HalPin, LedPin};
 use ssd_dma_fw_embassy::shell::{EmbeddedIo, ShellIo};
 use ssd_dma_fw_embassy::smbus::{HalI2c, SmbusController, SmbusError};
 use ssd_dma_fw_embassy::{sim, Ssd};
-
-// ---- embedded-hal OutputPin -------------------------------------------------------------------------------------------------------
-
-#[derive(Default)]
-struct Pin {
-    level: bool,
-    writes: u32,
-}
-
-impl embedded_hal::digital::ErrorType for Pin {
-    type Error = Infallible;
-}
-
-impl embedded_hal::digital::OutputPin for Pin {
-    fn set_low(&mut self) -> Result<(), Infallible> {
-        self.level = false;
-        self.writes += 1;
-        Ok(())
-    }
-    fn set_high(&mut self) -> Result<(), Infallible> {
-        self.level = true;
-        self.writes += 1;
-        Ok(())
-    }
-}
-
-#[test]
-fn an_output_pin_drives_the_led() {
-    let mut p = HalPin(Pin::default());
-    p.set_high();
-    assert!(p.0.level);
-    p.set_low();
-    assert!(!p.0.level);
-    assert_eq!(p.0.writes, 2);
-}
 
 // ---- embedded-hal-async I2c -------------------------------------------------------------------------------------------------------
 

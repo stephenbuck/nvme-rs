@@ -12,8 +12,8 @@
 //! | [`Disabled`](StatusKind::Disabled): powered, CC.EN clear          | heartbeat: short flash every 2 s |
 //!
 //! The state is sampled every [`STATUS_LED_POLL_NS`]; a change restarts the pattern from its first step, so a fault
-//! shows within one poll period.  [`LedPin`] has the method names of `embassy_rp/stm32/nrf::gpio::Output`, so the
-//! board glue is a four line wrapper (see `led.rs`); nothing here was run against a real HAL.
+//! shows within one poll period.  The pin is any `embedded_hal::digital::OutputPin`, so a
+//! board passes its HAL's `gpio::Output` as it is (see `led.rs`).
 
 use core::convert::Infallible;
 #[cfg(feature = "host")]
@@ -22,7 +22,7 @@ use core::future::Future;
 #[cfg(feature = "host")]
 use embassy_futures::select::{select, Either};
 
-use crate::led::LedPin;
+use crate::led::{set_lit, OutputPin};
 use crate::system::Ssd;
 use crate::time::sleep_ns;
 
@@ -82,19 +82,13 @@ impl Ssd {
     }
 
     /// Show the controller state on `pin` forever.  `active_low`: the LED lights when the pin is low.
-    pub async fn status_led_task<P: LedPin>(&self, mut pin: P, active_low: bool) -> Infallible {
+    pub async fn status_led_task<P: OutputPin>(&self, mut pin: P, active_low: bool) -> Infallible {
         self.status_led_loop(&mut pin, active_low).await
     }
 
     /// [`status_led_task`](Self::status_led_task) on a borrowed pin.
-    pub async fn status_led_loop<P: LedPin>(&self, pin: &mut P, active_low: bool) -> Infallible {
-        let set = |pin: &mut P, on: bool| {
-            if on != active_low {
-                pin.set_high()
-            } else {
-                pin.set_low()
-            }
-        };
+    pub async fn status_led_loop<P: OutputPin>(&self, pin: &mut P, active_low: bool) -> Infallible {
+        let set = |pin: &mut P, on: bool| set_lit(pin, on, active_low);
         loop {
             let kind = self.status_kind();
             'pat: loop {
@@ -116,7 +110,7 @@ impl Ssd {
 
     #[cfg(feature = "host")]
     /// [`drive`](Ssd::drive) with the status LED on `pin` running alongside.
-    pub async fn drive_with_status_led<P: LedPin, F: Future>(&self, pin: P, active_low: bool, body: F) -> F::Output {
+    pub async fn drive_with_status_led<P: OutputPin, F: Future>(&self, pin: P, active_low: bool, body: F) -> F::Output {
         self.drive(async {
             match select(self.status_led_task(pin, active_low), body).await {
                 Either::First(never) => match never {},

@@ -51,7 +51,7 @@ async fn main(spawner: Spawner) {
     tasks::spawn_all(spawner, ssd);
     // TODO: watchdog: start the HAL watchdog, wrap it in `ssd_dma_fw_embassy::watchdog::Watchdog` (docs/WATCHDOG.md) and spawn
     //       `tasks::watchdog_task` (or `supervisor::watchdog_worker` gated on `GRAPH.all_fresh()`, below).
-    // TODO: activity / status LED: wrap a HAL output pin in `ssd_dma_fw_embassy::led::LedPin` and spawn
+    // TODO: activity / status LED: pass the HAL's `gpio::Output` (an embedded-hal `OutputPin`) to
     //       `tasks::activity_led_task` / `tasks::status_led_task` (see docs/LED.md, docs/STATUSLED.md).
     // TODO: NOR flash persistence: `let nor = nor_from_blocking(<region of the HAL flash>);` then run the controller under
     //       `ssd.drive_with_nor(nor, body)` (docs/NOR.md, docs/EMBASSY_HAL.md).

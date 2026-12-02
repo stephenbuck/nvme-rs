@@ -33,7 +33,7 @@ use core::cell::Cell;
 pub use embassy_supervisor::{supervisor_graph, Aborted, Mode, NodeFault, Supervisor, TaskNode};
 
 use crate::adc::{AdcChannel, AdcConfig};
-use crate::led::LedPin;
+use crate::led::{set_lit, OutputPin};
 use crate::nor::NorFlash;
 use crate::system::Ssd;
 
@@ -126,25 +126,21 @@ pub async fn adc_worker<A: AdcChannel>(node: &'static TaskNode, ssd: &'static Ss
 }
 
 /// Activity LED; switched off when it stops.
-pub async fn led_worker<P: LedPin>(node: &'static TaskNode, ssd: &'static Ssd, pin: &mut P, active_low: bool) {
+pub async fn led_worker<P: OutputPin>(node: &'static TaskNode, ssd: &'static Ssd, pin: &mut P, active_low: bool) {
     node.set_ready();
     let _ = node.run_cancellable(ssd.led_loop(pin, active_low)).await;
     led_off(pin, active_low);
 }
 
 /// Status LED; switched off when it stops.
-pub async fn status_led_worker<P: LedPin>(node: &'static TaskNode, ssd: &'static Ssd, pin: &mut P, active_low: bool) {
+pub async fn status_led_worker<P: OutputPin>(node: &'static TaskNode, ssd: &'static Ssd, pin: &mut P, active_low: bool) {
     node.set_ready();
     let _ = node.run_cancellable(ssd.status_led_loop(pin, active_low)).await;
     led_off(pin, active_low);
 }
 
-fn led_off<P: LedPin>(pin: &mut P, active_low: bool) {
-    if active_low {
-        pin.set_high()
-    } else {
-        pin.set_low()
-    }
+fn led_off<P: OutputPin>(pin: &mut P, active_low: bool) {
+    set_lit(pin, false, active_low);
 }
 
 /// Hardware watchdog feeding, withheld while `gate` says no: pass a function returning `GRAPH.all_fresh()` to stop feeding when a

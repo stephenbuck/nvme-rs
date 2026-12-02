@@ -14,6 +14,7 @@ use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_rp::bind_interrupts;
 use embassy_rp::flash::{Blocking, Flash};
+use embassy_rp::gpio::{Level, Output};
 use embassy_rp::peripherals::{FLASH, USB};
 use embassy_rp::usb::{Driver, InterruptHandler};
 use embassy_usb::class::cdc_acm::{CdcAcmClass, State};
@@ -68,6 +69,7 @@ static CONFIG_DESC: StaticCell<[u8; 128]> = StaticCell::new();
 static BOS_DESC: StaticCell<[u8; 16]> = StaticCell::new();
 static CONTROL_BUF: StaticCell<[u8; 64]> = StaticCell::new();
 static CDC_STATE: StaticCell<State> = StaticCell::new();
+static LED: StaticCell<Output<'static>> = StaticCell::new();
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
@@ -97,6 +99,8 @@ async fn main(spawner: Spawner) {
     };
     let ssd: &'static Ssd = SSD.init(Ssd::with_media(Box::new(ftl), NvmeVersion::default()));
     tasks::spawn_all(spawner, ssd);
+    // the activity LED (GPIO 25): embassy-rp's `Output` is an embedded-hal `OutputPin`, which the LED task drives as it is
+    spawner.spawn(tasks::activity_led_task(ssd, LED.init(Output::new(p.PIN_25, Level::Low)), false).unwrap());
 
     // ---- USB CDC-ACM ----------------------------------------------------------------------------------------------------------------------
     let driver = Driver::new(p.USB, Irqs);
@@ -109,6 +113,6 @@ async fn main(spawner: Spawner) {
     let cdc = CdcAcmClass::new(&mut b, CDC_STATE.init(State::new()), 64);
     spawner.spawn(usb_device_task(b.build()).unwrap());
     spawner.spawn(console_task(ssd, cdc).unwrap());
-    // TODO: the activity LED (GPIO25 on the Pico) through `led::LedPin` and `tasks::activity_led_task`; the watchdog; the on-chip temperature sensor
+    // TODO: the watchdog; the on-chip temperature sensor
     //       and `drive_with_adc` (ADC channel 4); the NOR record log (SMART, saved features) in a second flash region through a `Partition`.
 }
