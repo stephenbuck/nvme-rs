@@ -1262,56 +1262,59 @@ pub const SMART_LOG_LEN: usize = 512;
 
 /// Fill `b` (at least [`SMART_LOG_LEN`] bytes, e.g. a PRP pool page in controller DRAM) with the SMART / Health Information log page.
 pub fn write_smart_log(s: &SmartInfo, b: &mut [u8]) {
-    let b = &mut b[..SMART_LOG_LEN];
-    b.fill(0);
-    b[0] = s.critical_warning;
-    put_u16(b, 1, s.temperature_k);
-    b[3] = s.available_spare;
-    b[4] = s.spare_threshold;
-    b[5] = s.percentage_used;
-    // 128-bit counters: low 64 bits only
-    put_u64(b, 32, s.data_units_read);
-    put_u64(b, 48, s.data_units_written);
-    put_u64(b, 64, s.host_read_cmds);
-    put_u64(b, 80, s.host_write_cmds);
-    put_u64(b, 96, s.controller_busy_min);
-    put_u64(b, 112, s.power_cycles);
-    put_u64(b, 128, s.power_on_hours);
-    put_u64(b, 144, s.unsafe_shutdowns);
-    put_u64(b, 160, s.media_errors);
-    put_u64(b, 176, s.error_log_entries);
-    put_u32(b, 192, s.warn_temp_min); // Warning Composite Temperature Time
-    put_u32(b, 196, s.crit_temp_min); // Critical Composite Temperature Time
-    put_u16(b, 200, s.temperature_k); // temperature sensor 1
-    put_u32(b, 216, s.tmt1_count); // Thermal Management Temperature 1 Transition Count
-    put_u32(b, 220, s.tmt2_count);
-    put_u32(b, 224, s.tmt1_secs); // Total Time For Thermal Management Temperature 1
-    put_u32(b, 228, s.tmt2_secs);
+    use zerocopy::{FromZeros, IntoBytes};
+    let mut w = crate::wire::SmartLog::new_zeroed();
+    w.critical_warning = s.critical_warning;
+    w.temperature = s.temperature_k.into();
+    w.available_spare = s.available_spare;
+    w.available_spare_threshold = s.spare_threshold;
+    w.percentage_used = s.percentage_used;
+    w.data_units_read = (s.data_units_read as u128).into();
+    w.data_units_written = (s.data_units_written as u128).into();
+    w.host_read_commands = (s.host_read_cmds as u128).into();
+    w.host_write_commands = (s.host_write_cmds as u128).into();
+    w.controller_busy_time = (s.controller_busy_min as u128).into();
+    w.power_cycles = (s.power_cycles as u128).into();
+    w.power_on_hours = (s.power_on_hours as u128).into();
+    w.unsafe_shutdowns = (s.unsafe_shutdowns as u128).into();
+    w.media_errors = (s.media_errors as u128).into();
+    w.error_log_entries = (s.error_log_entries as u128).into();
+    w.warning_temp_time = s.warn_temp_min.into();
+    w.critical_temp_time = s.crit_temp_min.into();
+    w.temp_sensor[0] = s.temperature_k.into();
+    w.tmt1_transitions = s.tmt1_count.into();
+    w.tmt2_transitions = s.tmt2_count.into();
+    w.tmt1_total_time = s.tmt1_secs.into();
+    w.tmt2_total_time = s.tmt2_secs.into();
+    b[..SMART_LOG_LEN].copy_from_slice(w.as_bytes());
 }
 
+/// The counters are 128-bit on the wire; `SmartInfo` keeps the low 64 bits.
 pub fn parse_smart_log(b: &[u8]) -> SmartInfo {
+    use zerocopy::FromBytes;
+    let w = crate::wire::SmartLog::ref_from_prefix(b).expect("a SMART log is 512 bytes").0;
     SmartInfo {
-        critical_warning: b[0],
-        temperature_k: get_u16(b, 1),
-        available_spare: b[3],
-        spare_threshold: b[4],
-        percentage_used: b[5],
-        data_units_read: get_u64(b, 32),
-        data_units_written: get_u64(b, 48),
-        host_read_cmds: get_u64(b, 64),
-        host_write_cmds: get_u64(b, 80),
-        controller_busy_min: get_u64(b, 96),
-        power_cycles: get_u64(b, 112),
-        power_on_hours: get_u64(b, 128),
-        unsafe_shutdowns: get_u64(b, 144),
-        media_errors: get_u64(b, 160),
-        error_log_entries: get_u64(b, 176),
-        warn_temp_min: get_u32(b, 192),
-        crit_temp_min: get_u32(b, 196),
-        tmt1_count: get_u32(b, 216),
-        tmt2_count: get_u32(b, 220),
-        tmt1_secs: get_u32(b, 224),
-        tmt2_secs: get_u32(b, 228),
+        critical_warning: w.critical_warning,
+        temperature_k: w.temperature.get(),
+        available_spare: w.available_spare,
+        spare_threshold: w.available_spare_threshold,
+        percentage_used: w.percentage_used,
+        data_units_read: w.data_units_read.get() as u64,
+        data_units_written: w.data_units_written.get() as u64,
+        host_read_cmds: w.host_read_commands.get() as u64,
+        host_write_cmds: w.host_write_commands.get() as u64,
+        controller_busy_min: w.controller_busy_time.get() as u64,
+        power_cycles: w.power_cycles.get() as u64,
+        power_on_hours: w.power_on_hours.get() as u64,
+        unsafe_shutdowns: w.unsafe_shutdowns.get() as u64,
+        media_errors: w.media_errors.get() as u64,
+        error_log_entries: w.error_log_entries.get() as u64,
+        warn_temp_min: w.warning_temp_time.get(),
+        crit_temp_min: w.critical_temp_time.get(),
+        tmt1_count: w.tmt1_transitions.get(),
+        tmt2_count: w.tmt2_transitions.get(),
+        tmt1_secs: w.tmt1_total_time.get(),
+        tmt2_secs: w.tmt2_total_time.get(),
     }
 }
 
@@ -1350,29 +1353,31 @@ pub fn write_error_log(entries: impl Iterator<Item = ErrorLogEntry>, out: &mut [
 
 /// One 64-byte error log entry into the zeroed `b`.
 pub fn write_error_entry(e: &ErrorLogEntry, b: &mut [u8]) {
-    put_u64(b, 0, e.error_count);
-    put_u16(b, 8, e.sqid);
-    put_u16(b, 10, e.cid);
-    put_u16(b, 12, e.status_field);
-    put_u16(b, 14, 0xFFFF); // parameter error location: none
-    put_u64(b, 16, e.lba);
-    put_u32(b, 24, e.nsid);
+    use zerocopy::{FromZeros, IntoBytes};
+    let mut w = crate::wire::ErrorLogWire::new_zeroed();
+    w.error_count = e.error_count.into();
+    w.sqid = e.sqid.into();
+    w.cid = e.cid.into();
+    w.status = e.status_field.into();
+    w.param_error_location = 0xFFFF.into(); // none
+    w.lba = e.lba.into();
+    w.nsid = e.nsid.into();
+    b[..64].copy_from_slice(w.as_bytes());
 }
 
 /// Non-empty entries of an error log page, newest first, one call of `f` each.
 pub fn parse_error_log_each(b: &[u8], mut f: impl FnMut(ErrorLogEntry)) {
-    for o in (0..b.len().saturating_sub(63)).step_by(64) {
-        let count = get_u64(b, o);
-        if count == 0 {
-            break;
-        }
+    use zerocopy::FromBytes;
+    let n = b.len() / 64;
+    let Ok(entries) = <[crate::wire::ErrorLogWire]>::ref_from_bytes(&b[..n * 64]) else { return };
+    for w in entries.iter().take_while(|w| w.error_count.get() != 0) {
         f(ErrorLogEntry {
-            error_count: count,
-            sqid: get_u16(b, o + 8),
-            cid: get_u16(b, o + 10),
-            status_field: get_u16(b, o + 12),
-            lba: get_u64(b, o + 16),
-            nsid: get_u32(b, o + 24),
+            error_count: w.error_count.get(),
+            sqid: w.sqid.get(),
+            cid: w.cid.get(),
+            status_field: w.status.get(),
+            lba: w.lba.get(),
+            nsid: w.nsid.get(),
         });
     }
 }

@@ -19,6 +19,8 @@
 //! writes waiting for H2CData.  The SUCCESS flag on C2HData is never used.  No PDU padding (CPDA / HPDA = 0).
 //! In-band authentication (DH-HMAC-CHAP, NULL group: `auth.rs`) and discovery (`discovery.rs`) are supported; TLS and fused commands are not.
 
+use crate::wire::{CqeWire, SqeWire, TcpCh};
+use zerocopy::{FromBytes, IntoBytes};
 use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -218,11 +220,8 @@ fn build_pdu(ty: u8, flags: u8, hlen: usize, hdr_fields: &[(usize, &[u8])], data
     if dd && !data.is_empty() {
         fl |= FLAG_DDGST;
     }
-    h[0] = ty;
-    h[1] = fl;
-    h[2] = hlen as u8;
-    h[3] = pdo as u8;
-    h[4..8].copy_from_slice(&(plen as u32).to_le_bytes());
+    let ch = TcpCh { pdu_type: ty, flags: fl, hlen: hlen as u8, pdo: pdo as u8, plen: (plen as u32).into() };
+    let _ = ch.write_to_prefix(&mut h[..]);
     let mut out = h;
     if hd {
         let c = crc32c(&out);
@@ -443,7 +442,8 @@ impl Ssd {
     }
 
     async fn tcp_pdu(&self, c: &Rc<TcpConn>, pdu: &[u8]) {
-        let (ty, flags, hlen, pdo, plen) = (pdu[0], pdu[1], pdu[2] as usize, pdu[3] as usize, le32(pdu, 4) as usize);
+        let Ok((ch, _)) = TcpCh::read_from_prefix(pdu) else { return self.tcp_term(c, FES_INVALID_HEADER, 0, pdu) };
+        let (ty, flags, hlen, pdo, plen) = (ch.pdu_type, ch.flags, ch.hlen as usize, ch.pdo as usize, ch.plen.get() as usize);
         let hd = flags & FLAG_HDGST != 0;
         let dd = flags & FLAG_DDGST != 0;
         let bad = |s: &Self, fes: u16, fei: u32| s.tcp_term(c, fes, fei, &pdu[..pdu.len().min(hlen.max(8))]);
@@ -564,21 +564,16 @@ impl Ssd {
         let qid = c.qid.get().unwrap_or(0);
         let sqhd = c.sqhd.get();
         c.sqhd.set(sqhd.wrapping_add(1));
-        let mut cqe = [0u8; 16];
-        cqe[0..4].copy_from_slice(&dw0.to_le_bytes());
-        cqe[4..8].copy_from_slice(&dw1.to_le_bytes());
-        cqe[8..10].copy_from_slice(&sqhd.to_le_bytes());
-        cqe[10..12].copy_from_slice(&qid.to_le_bytes());
-        cqe[12..14].copy_from_slice(&cid.to_le_bytes());
-        cqe[14..16].copy_from_slice(&st.field().to_le_bytes());
-        let pdu = build_pdu(PDU_RESP, 0, 24, &[(8, &cqe)], &[], c.hdgst.get(), false);
+        let cqe = CqeWire::new(dw0, dw1, sqhd, qid, cid, st.field());
+        let pdu = build_pdu(PDU_RESP, 0, 24, &[(8, cqe.as_bytes())], &[], c.hdgst.get(), false);
         self.tcp_out(c, pdu);
     }
 
     /// A command capsule arrived: decide where its data comes from.
     async fn tcp_capsule(&self, c: &Rc<TcpConn>, sqe: [u8; 64], incap: Vec<u8>, data_err: bool) {
-        let cid = le16(&sqe, 2);
-        let opcode = sqe[0];
+        let w = SqeWire::view(&sqe);
+        let cid = w.cid.get();
+        let opcode = w.opc;
         let fabrics = opcode == OP_FABRICS;
         if !fabrics && c.qid.get().is_none() {
             return self.tcp_respond(c, cid, NvmeStatus::COMMAND_SEQUENCE_ERROR, 0, 0);
@@ -588,8 +583,8 @@ impl Ssd {
         } else if c.auth.borrow().as_ref().is_some_and(|a| !a.authed) {
             return self.tcp_respond(c, cid, NvmeStatus::AUTH_REQUIRED, 0, 0);
         }
-        let dlen = le32(&sqe, 32) as usize;
-        let sgl_id = sqe[39];
+        let dlen = w.dptr.len.get() as usize;
+        let sgl_id = w.dptr.id;
         let to_ctrl = if fabrics { sqe[4] & 3 == 1 || sqe[4] == FC_CONNECT || sqe[4] == FC_PROPERTY_SET && false } else { opcode & 3 & 1 != 0 };
         let has_data = dlen > 0 && (fabrics && matches!(sqe[4], FC_CONNECT | FC_AUTH_SEND) || !fabrics);
         if has_data {
@@ -636,7 +631,8 @@ impl Ssd {
 
     /// Execute a command whose host to controller data (if any) is complete, then answer.
     async fn tcp_run(&self, c: &Rc<TcpConn>, sqe: [u8; 64], data: Vec<u8>, data_err: bool) {
-        let cid = le16(&sqe, 2);
+        let w = SqeWire::from_array(&sqe);
+        let cid = w.cid.get();
         if data_err {
             return self.tcp_respond(c, cid, NvmeStatus::TRANSIENT_TRANSPORT_ERROR, 0, 0);
         }
@@ -646,10 +642,10 @@ impl Ssd {
         if c.disc.get() {
             return self.tcp_disc_admin(c, &sqe);
         }
-        let dlen = le32(&sqe, 32) as usize;
-        let opcode = sqe[0];
-        let nsid = le32(&sqe, 4);
-        let cdw = |i: usize| le32(&sqe, i * 4);
+        let dlen = w.dptr.len.get() as usize;
+        let opcode = w.opc;
+        let nsid = w.nsid.get();
+        let cdw = |i: usize| w.cdw(i);
         let bounce = self.tcp_bounce(c);
         if !data.is_empty() {
             self.host_copy_in(bounce, &data);
@@ -1062,7 +1058,8 @@ pub fn parse_pdus(mut b: &[u8], hd: bool, dd: bool) -> Option<Vec<Pdu>> {
         if b.len() < 8 {
             return None;
         }
-        let (ty, flags, hlen, pdo, plen) = (b[0], b[1], b[2] as usize, b[3] as usize, le32(b, 4) as usize);
+        let (ch, _) = TcpCh::read_from_prefix(b).ok()?;
+        let (ty, flags, hlen, pdo, plen) = (ch.pdu_type, ch.flags, ch.hlen as usize, ch.pdo as usize, ch.plen.get() as usize);
         if plen > b.len() || plen < hlen {
             return None;
         }
@@ -1086,7 +1083,10 @@ pub fn parse_pdus(mut b: &[u8], hd: bool, dd: bool) -> Option<Vec<Pdu>> {
         };
         out.push(match ty {
             PDU_ICRESP => Pdu::IcResp { dgst: p[11], maxh2cdata: le32(p, 12) },
-            PDU_RESP => Pdu::Resp { dw0: le32(p, 8), dw1: le32(p, 12), sqhd: le16(p, 16), sqid: le16(p, 18), cid: le16(p, 20), status: le16(p, 22) },
+            PDU_RESP => {
+                let (q, _) = CqeWire::read_from_prefix(p.get(8..)?).ok()?;
+                Pdu::Resp { dw0: q.dw0.get(), dw1: q.dw1.get(), sqhd: q.sqhd.get(), sqid: q.sqid.get(), cid: q.cid.get(), status: q.status.get() }
+            }
             PDU_C2H_DATA => Pdu::C2hData { cccid: le16(p, 8), datao: le32(p, 12), data, last: flags & FLAG_LAST != 0 },
             PDU_R2T => Pdu::R2t { cccid: le16(p, 8), ttag: le16(p, 10), r2to: le32(p, 12), r2tl: le32(p, 16) },
             PDU_C2H_TERM => Pdu::Term { fes: le16(p, 8), fei: le32(p, 10) },

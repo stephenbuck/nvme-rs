@@ -49,6 +49,7 @@ pub mod controller;
 pub mod console;
 pub mod crypto;
 pub mod util;
+pub mod wire;
 pub mod heapstat;
 
 // Every module is also available at the crate root (`ssd_dma_fw_embassy::ftl`, `crate::ftl`), whatever directory it lives in.

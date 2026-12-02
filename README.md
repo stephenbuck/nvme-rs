@@ -160,6 +160,15 @@ counters. See **`docs/ADC.md`** (SMART offsets and Get Features layout from memo
 - **Identify lists 16h-1Ch** (granularity, UUID, domain, endurance group, per command set allocated lists and structures, command set data structure): `docs/IDLISTS.md`.
 - **Compare, Write Uncorrectable, Write Zeroes, Verify, Simple Copy** (`docs/NVMCMD.md`).
 
+## Wire formats (zerocopy)
+Fixed-layout structures of the specifications are `#[repr(C)]` structs in `src/wire.rs`, built from bytes and the little-endian
+integers of the [zerocopy](https://crates.io/crates/zerocopy) crate (alignment 1, so no padding and the spec's offsets on every
+target).  Its derives prove each layout at compile time and the sizes and key offsets are asserted against the spec; buffers are
+read with `ref_from_bytes` / `read_from_prefix` and written with `as_bytes`, with no `unsafe`.  In use: the SMART / Health and
+Error Information log pages, the Fabrics command builders, and the NVMe/TCP common header, command capsule SQE and response CQE.
+zerocopy is `no_std` (derive feature only).  The rest of the code still reads fields with `util::bytes` offset helpers and moves
+over as it is touched.
+
 ## What changed vs. the std-Rust port
 
 | std port | Embassy version |
@@ -213,6 +222,7 @@ src/config.rs  nand.rs  ftl.rs     models and policy (unchanged from std port)
 src/time.rs        ns timelines <-> embassy-time (1 MHz ticks)
 src/sync.rs        FIFO ticket lock for DMA channels
 src/types.rs       Op, Status, Sqe, Cqe, Ticket
+src/wire.rs        #[repr(C)] wire formats over zerocopy: SQE / CQE / SGL, SMART and error log, NVMe/TCP header
 src/hw/dma_hw.rs      DMA registers + bus memory
 src/hw/dma_drv.rs     async DMA driver + engine task
 src/controller/fw.rs          dispatcher, workers, write cache, background GC, stats
