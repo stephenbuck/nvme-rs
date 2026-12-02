@@ -1127,7 +1127,7 @@ fn hash_pin(pin: &[u8]) -> Vec<u8> {
 
 /// The same hash without a heap allocation (Level 0 discovery uses it).
 fn hash_pin_arr(pin: &[u8]) -> [u8; 32] {
-    crate::sha2::pbkdf2_sha256(pin, PIN_SALT, PIN_ITERATIONS)
+    crate::crypto::sha2::pbkdf2_sha256(pin, PIN_SALT, PIN_ITERATIONS)
 }
 
 /// Does `pin` match the stored value?

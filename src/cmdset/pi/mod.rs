@@ -144,29 +144,13 @@ impl Default for MdState {
 
 // ---- CRC-16 T10-DIF ---------------------------------------------------------------------------------
 
-const fn crc_table() -> [u16; 256] {
-    let mut t = [0u16; 256];
-    let mut i = 0;
-    while i < 256 {
-        let mut c = (i as u16) << 8;
-        let mut k = 0;
-        while k < 8 {
-            c = if c & 0x8000 != 0 { (c << 1) ^ 0x8BB7 } else { c << 1 };
-            k += 1;
-        }
-        t[i] = c;
-        i += 1;
-    }
-    t
-}
-static CRC_TABLE: [u16; 256] = crc_table();
+const T10_DIF: ::crc::Crc<u16> = ::crc::Crc::<u16>::new(&::crc::CRC_16_T10_DIF);
 
 /// Continue a CRC-16 (polynomial 8BB7h, initial value 0, no reflection, no final xor).
-pub fn crc16_update(mut crc: u16, data: &[u8]) -> u16 {
-    for &b in data {
-        crc = (crc << 8) ^ CRC_TABLE[((crc >> 8) as u8 ^ b) as usize];
-    }
-    crc
+pub fn crc16_update(crc: u16, data: &[u8]) -> u16 {
+    let mut d = T10_DIF.digest_with_initial(crc);
+    d.update(data);
+    d.finalize()
 }
 
 /// The guard of a block: CRC-16 of the data (and, with the PI last, of the metadata before it).

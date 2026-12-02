@@ -1,4 +1,4 @@
-//! Small helpers shared across the crate: little-endian field access, fixed-width ASCII fields and CRC-32.
+//! Small helpers shared across the crate: little-endian field access, fixed-width ASCII fields and CRC-32 (over the `crc` crate).
 //!
 //! No allocation, no features.  Accessors panic on a short buffer (slice bounds), as the per-file copies they
 //! replace did; callers validate lengths first.
@@ -47,36 +47,35 @@ pub mod bytes {
     }
 }
 
-/// CRC-32 variants (bitwise: tiny, no table in flash).
+/// CRC-32 variants over the `crc` crate, bitwise (`NoTable`: tiny, no table in flash).
 pub mod crc {
-    const IEEE: u32 = 0xEDB8_8320;
-    const CASTAGNOLI: u32 = 0x82F6_3B78;
+    use ::crc::{Crc, NoTable, CRC_32_ISCSI, CRC_32_ISO_HDLC};
 
-    fn raw(mut c: u32, data: &[u8], poly: u32) -> u32 {
-        for &b in data {
-            c ^= b as u32;
-            for _ in 0..8 {
-                c = if c & 1 != 0 { (c >> 1) ^ poly } else { c >> 1 };
-            }
-        }
-        c
-    }
+    const IEEE: Crc<u32, NoTable> = Crc::<u32, NoTable>::new(&CRC_32_ISO_HDLC);
+    const CASTAGNOLI: Crc<u32, NoTable> = Crc::<u32, NoTable>::new(&CRC_32_ISCSI);
 
     /// CRC-32 (IEEE 802.3, reflected, as zlib).
     pub fn crc32(data: &[u8]) -> u32 {
-        !raw(!0, data, IEEE)
+        IEEE.checksum(data)
     }
     /// CRC-32 of the concatenation of `parts`.
     pub fn crc32_parts(parts: &[&[u8]]) -> u32 {
-        !parts.iter().fold(!0, |c, p| raw(c, p, IEEE))
+        let mut d = IEEE.digest();
+        for p in parts {
+            d.update(p);
+        }
+        d.finalize()
     }
     /// CRC-32C (Castagnoli), e.g. the NVMe-MI message integrity check.
     pub fn crc32c(data: &[u8]) -> u32 {
-        crc32c_update(0, data)
+        CASTAGNOLI.checksum(data)
     }
     /// Continue a CRC-32C: `crc32c_update(crc32c(a), b) == crc32c(a ++ b)`; seed 0 starts a new one.
     pub fn crc32c_update(seed: u32, data: &[u8]) -> u32 {
-        !raw(!seed, data, CASTAGNOLI)
+        // the register is the un-xored result; `digest_with_initial` reflects its argument for this reflected algorithm
+        let mut d = CASTAGNOLI.digest_with_initial((!seed).reverse_bits());
+        d.update(data);
+        d.finalize()
     }
 }
 

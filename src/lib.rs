@@ -47,7 +47,7 @@ pub mod firmware;
 pub mod virtualization;
 pub mod controller;
 pub mod console;
-pub mod sha2;
+pub mod crypto;
 pub mod util;
 pub mod heapstat;
 
@@ -59,6 +59,7 @@ pub use features::*;
 pub use firmware::*;
 pub use virtualization::*;
 pub use controller::*;
+pub use crypto::*;
 #[allow(unused_imports)] // nothing in console is exported without the `shell` feature
 pub use console::*;
 

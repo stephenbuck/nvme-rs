@@ -43,7 +43,7 @@ use crate::fwupdate::parse_fw_image;
 use crate::otp::*;
 use crate::system::Ssd;
 
-pub use crate::sha2::{hmac_sha256, sha256, Sha256};
+pub use crate::crypto::sha2::{hmac_sha256, sha256, Sha256};
 
 // ---- LMS / LM-OTS (SHA-256, h = 5, w = 8) --------------------------------------------------------------
 

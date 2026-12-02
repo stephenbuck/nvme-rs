@@ -213,6 +213,12 @@ embassy-time-driver = { version = "0.2", optional = true }
 embassy-executor = { version = "0.10", optional = true }
 # Atomics with read-modify-write on every target (heapstat.rs): native where the CPU has them, a critical section on Cortex-M0+.
 portable-atomic = { version = "1", default-features = false }
+# CRC-32 / CRC-32C (util::crc) and the T10-DIF guard CRC-16 (cmdset/pi).
+crc = "3"
+# SHA-256 / HMAC-SHA-256 / PBKDF2 behind src/crypto/sha2.rs (secure boot, Opal PIN hashing, fabrics authentication).
+sha2 = { version = "0.11", default-features = false }
+hmac = { version = "0.13", default-features = false }
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 # `local-resources`: the services' hardware (and the `&'static Ssd`) is not `Send`; everything runs on one executor, which `local` slots require.
 embassy-supervisor = { version = "0.15", optional = true, features = ["readiness", "liveness", "liveness-monitor", "control", "local-resources"] }
 # The `std` critical section for the simulator (embassy-supervisor's `CriticalSectionRawMutex`s).
