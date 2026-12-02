@@ -1,7 +1,7 @@
 //! SHA-256, HMAC-SHA-256 and PBKDF2-HMAC-SHA-256 (always built: secure boot, Opal password hashing, fabrics authentication).
 //!
 //! A thin layer over the RustCrypto crates (`sha2`, `hmac`, `pbkdf2`) that keeps the fixed-size `[u8; 32]` interface the firmware
-//! uses.  Checked against the standard test vectors in `tests/sha2_tests.rs`.
+//! uses.  Checked against the standard test vectors in `tests/sha256_tests.rs`.
 
 use ::hmac::{Hmac, KeyInit, Mac};
 use ::sha2::Digest;

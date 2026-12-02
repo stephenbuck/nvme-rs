@@ -239,7 +239,7 @@ src/cmdset/nvm/nvmcmd.rs      Compare, Write Uncorrectable / Zeroes, Verify, Cop
 src/firmware/boot.rs        trial boot / revert state machine
 src/console/shell.rs       command shell
 src/controller/supervisor.rs  service supervision (embassy-supervisor workers)
-src/crypto/sha2.rs         SHA-256, HMAC-SHA-256, PBKDF2 (sha2 / hmac / pbkdf2 crates)
+src/crypto/sha256.rs       SHA-256, HMAC-SHA-256, PBKDF2 (sha2 / hmac / pbkdf2 crates)
 src/cmdset/vendor/real.rs      vendor specific commands, log pages, features
 src/transport/dataptr/prp.rs         PRP walker, list page pool, PageList, host PRP builders
 src/controller/admin.rs       admin task, controller state, async events, sanitize, host admin API

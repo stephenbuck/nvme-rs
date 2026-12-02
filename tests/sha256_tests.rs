@@ -1,8 +1,8 @@
 //! SHA-256, HMAC-SHA-256 and PBKDF2-HMAC-SHA-256 against published vectors.
 //!
-//! Run:  cargo test --release --features sim --test sha2_tests
+//! Run:  cargo test --release --features sim --test sha256_tests
 
-use ssd_dma_fw_embassy::crypto::sha2::*;
+use ssd_dma_fw_embassy::crypto::sha256::*;
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()

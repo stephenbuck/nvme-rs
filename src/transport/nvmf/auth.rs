@@ -13,7 +13,7 @@
 
 use alloc::vec::Vec;
 
-use crate::crypto::sha2::hmac_sha256;
+use crate::crypto::sha256::hmac_sha256;
 
 /// Security protocol of the authentication commands, and the protocol (SPSP) value.
 pub const AUTH_SECP: u8 = 0xE9;

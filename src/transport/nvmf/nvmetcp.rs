@@ -827,7 +827,7 @@ impl Ssd {
             seed.extend_from_slice(&n.to_le_bytes());
             seed.extend_from_slice(&crate::time::now_ns().to_le_bytes());
             seed.extend_from_slice(&u64::from(c.qid.get().unwrap_or(0)).to_le_bytes());
-            let rnd = crate::crypto::sha2::sha256(&seed);
+            let rnd = crate::crypto::sha256::sha256(&seed);
             let done = c.auth.borrow_mut().as_mut().is_some_and(|a| {
                 a.send(data, &hostnqn, SUBNQN, &key, ckey.as_deref(), n as u32, rnd);
                 a.done()
@@ -1213,7 +1213,7 @@ impl Ssd {
             return Ok(false);
         };
         let rval = auth::response(true, secret, &c1, seq, tid, hostnqn, SUBNQN);
-        let c2 = ctrl_secret.map(|_| (crate::crypto::sha2::sha256(&[&c1[..], &seq.to_le_bytes()[..]].concat()), 1u32));
+        let c2 = ctrl_secret.map(|_| (crate::crypto::sha256::sha256(&[&c1[..], &seq.to_le_bytes()[..]].concat()), 1u32));
         let rep = auth::reply(tid, &rval, c2);
         let r = self.tcp_exec(conn, &sqe_auth_send(0x7A03, rep.len() as u32, false), &rep, hd, dd).await?;
         if r.status != 0 {
