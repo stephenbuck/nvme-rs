@@ -1749,10 +1749,6 @@ impl Ssd {
         while self.fw.sub_inflight.get() > 0 || self.fw.inflight.get() > 0 || self.fw.writes_in_flight.get() > 0 {
             sleep_ns(1000).await;
         }
-        self.fw.wbuf_epoch.set(self.fw.wbuf_epoch.get().wrapping_add(1)); // every controller forgets cached data
-        for s in self.fw.wbuf.borrow_mut().iter_mut() {
-            s.lba = None; // forget cached data
-        }
         now_ns()
     }
 
@@ -1852,8 +1848,7 @@ impl Ssd {
                 return (e, 0);
             }
         }
-        let done = self.ftl.lock().await.format_namespace(t, ses != 0).await;
-        sleep_until_ns(done).await;
+        self.ftl.lock().await.format_namespace(ses != 0).await;
         self.nvme.format_busy_clear();
         (NvmeStatus::SUCCESS, 0)
     }
@@ -1892,7 +1887,8 @@ impl Ssd {
         self.fw.mdst.md.borrow_mut().clear();
         let _ = self.kv_clear().await; // the keys and zones go first, so the erase below takes their old pages with it
         let _ = self.zns_clear().await;
-        let done = self.ftl.lock().await.format_namespace(t, true).await;
+        self.ftl.lock().await.format_namespace(true).await;
+        let done = now_ns();
         // A block-erase sanitize covers the whole media, free blocks included
         // (the FTL only had to erase the used ones): never shorter than one
         // erase per block on each die, which is also the advertised estimate.

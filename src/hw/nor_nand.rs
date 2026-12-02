@@ -32,7 +32,6 @@ use crate::config::*;
 use crate::fwupdate::crc32;
 use crate::nand::{NandStats, NandStatus, Oob, ReadResult};
 use crate::nand_driver::NandDriver;
-use crate::time::now_ns;
 
 /// A blocking NOR flash (what `embedded_storage::nor_flash::NorFlash` is, with the sizes as constants).
 pub trait BlockingNor {
@@ -230,7 +229,7 @@ impl<F: BlockingNor> NandDriver for NorNand<F> {
     fn kind(&self) -> &'static str {
         "NOR flash used as NAND"
     }
-    async fn read(&mut self, ppn: u32, buf: &mut [u8], _t: u64) -> ReadResult {
+    async fn read(&mut self, ppn: u32, buf: &mut [u8]) -> ReadResult {
         let gb = ppn as usize / PAGES_PER_BLOCK;
         self.stats.page_senses += 1;
         let a = self.data_addr(ppn);
@@ -242,16 +241,16 @@ impl<F: BlockingNor> NandDriver for NorNand<F> {
             self.stats.uncorrectable += 1;
             NandStatus::Uncorrectable
         };
-        ReadResult { done: now_ns(), status: st, corrected_bits: 0 }
+        ReadResult { status: st, corrected_bits: 0 }
     }
 
-    async fn program(&mut self, ppn: u32, data: &[u8], lba: u32, seq: u64, _t: u64) -> (u64, NandStatus) {
+    async fn program(&mut self, ppn: u32, data: &[u8], lba: u32, seq: u64) -> NandStatus {
         let (gb, p) = (ppn as usize / PAGES_PER_BLOCK, ppn as usize % PAGES_PER_BLOCK);
         if self.bad[gb] {
-            return (now_ns(), NandStatus::BadBlock);
+            return NandStatus::BadBlock;
         }
         if p != self.next[gb] as usize {
-            return (now_ns(), NandStatus::ProgramFail);
+            return NandStatus::ProgramFail;
         }
         self.stats.page_progs += 1;
         self.next[gb] += 1; // a failed program burns the page as well
@@ -266,27 +265,27 @@ impl<F: BlockingNor> NandDriver for NorNand<F> {
         let ok = self.nor.write(a, &data[..PAGE_SIZE]).is_ok() && self.write_slot(gb, 1 + p, &r).is_ok();
         if !ok {
             self.stats.program_fails += 1;
-            return (now_ns(), NandStatus::ProgramFail);
+            return NandStatus::ProgramFail;
         }
         self.oob[ppn as usize] = Oob { lba, seq, programmed: true, ..Oob::default() };
-        (now_ns(), NandStatus::Ok)
+        NandStatus::Ok
     }
 
-    async fn erase(&mut self, gb: usize, _t: u64) -> (u64, NandStatus) {
+    async fn erase(&mut self, gb: usize) -> NandStatus {
         if self.bad[gb] {
-            return (now_ns(), NandStatus::BadBlock);
+            return NandStatus::BadBlock;
         }
         if self.pe[gb] >= self.endurance {
             self.mark_bad(gb);
             self.stats.erase_fails += 1;
-            return (now_ns(), NandStatus::EraseFail);
+            return NandStatus::EraseFail;
         }
         let n = self.pe[gb] + 1;
         let ok = self.erase_block(gb).is_ok() && self.write_header(gb, n).is_ok();
         if !ok {
             self.mark_bad(gb);
             self.stats.erase_fails += 1;
-            return (now_ns(), NandStatus::EraseFail);
+            return NandStatus::EraseFail;
         }
         self.stats.block_erases += 1;
         self.pe[gb] = n;
@@ -294,7 +293,7 @@ impl<F: BlockingNor> NandDriver for NorNand<F> {
         for o in &mut self.oob[gb * PAGES_PER_BLOCK..(gb + 1) * PAGES_PER_BLOCK] {
             *o = Oob::default();
         }
-        (now_ns(), NandStatus::Ok)
+        NandStatus::Ok
     }
 
     async fn peek(&mut self, ppn: u32, buf: &mut [u8]) {
@@ -322,7 +321,6 @@ impl<F: BlockingNor> NandDriver for NorNand<F> {
         let bad = self.stats.bad_blocks;
         self.stats = NandStats { bad_blocks: bad, ..Default::default() };
     }
-    fn reset_timing(&mut self) {}
     fn set_endurance(&mut self, pe_cycles: u32) {
         self.endurance = pe_cycles;
     }

@@ -16,7 +16,7 @@
 use crate::config::*;
 use crate::dma_drv::DMA_CH_H2D;
 use crate::dma_hw::DescChain;
-use crate::fw::{scratch_off, wbuf_pick};
+use crate::fw::scratch_off;
 use crate::nvme::*;
 use crate::system::Ssd;
 use crate::time::now_ns;
@@ -90,34 +90,15 @@ impl Ssd {
         }
         let fmt = self.ns_fmt(sqe.nsid);
         static ZERO: [u8; PAGE_SIZE] = [0; PAGE_SIZE];
-        let write_cache = self.nvme.features.borrow().vwc;
         let (mut t_ok, mut status) = (now, Status::Success);
-        let mut prog_done = 0u64;
         for i in 0..n {
-            let (s, issue) = {
-                let wbuf = self.fw.wbuf.borrow();
-                let s = wbuf_pick(&wbuf);
-                (s, now.max(wbuf[s].free_at))
-            };
             let lba = (sqe.lba + i) as u32;
-            let w = self.ftl.lock().await.write(lba, &ZERO, issue).await;
-            match w {
-                Ok(done) => {
-                    let mut wbuf = self.fw.wbuf.borrow_mut();
-                    wbuf[s].free_at = done;
-                    self.fw.note_prog(done);
-                    wbuf[s].lba = Some(lba);
-                    t_ok = t_ok.max(issue);
-                    prog_done = prog_done.max(done);
-                    if !write_cache {
-                        t_ok = t_ok.max(done);
-                    }
-                }
-                Err(_) => status = Status::NoSpace,
+            if self.ftl.lock().await.write(lba, &ZERO).await.is_err() {
+                status = Status::NoSpace;
             }
         }
         if status == Status::Success && Self::fua(sqe) {
-            t_ok = t_ok.max(self.fua_durable(prog_done).await);
+            t_ok = t_ok.max(self.fua_durable().await);
         }
         if status == Status::Success {
             self.fw.unpoison(sqe.lba, n);
@@ -126,18 +107,14 @@ impl Ssd {
         (status, t_ok)
     }
 
-    /// Read one block for Compare / Verify / Copy: cache hit or NAND read.  Returns when it is available.
+    /// Read one block for Compare / Verify / Copy.  Returns when it is available.
     pub(crate) async fn media_block(&self, lba: u32, now: u64, out: &mut [u8]) -> Result<u64, Status> {
         if self.fw.poison.borrow().contains(lba) {
             return Err(Status::MediaError);
         }
-        if self.fw.wbuf_hit(lba, now) {
-            self.ftl.lock().await.peek(lba, out).await;
-            return Ok(now + BUF_HIT_NS);
-        }
-        match self.ftl.lock().await.read(lba, out, now).await {
-            (t, Ok(())) => Ok(t),
-            _ => Err(Status::MediaError),
+        match self.ftl.lock().await.read(lba, out).await {
+            Ok(()) => Ok(now),
+            Err(_) => Err(Status::MediaError),
         }
     }
 
@@ -325,30 +302,13 @@ impl Ssd {
         }
         // write it out
         let dest = base + sqe.lba;
-        let write_cache = self.nvme.features.borrow().vwc;
-        let (mut t_ok, mut status) = (ready, Status::Success);
+        let (t_ok, mut status) = (ready, Status::Success);
         let mut page = self.fw.page_take();
         for i in 0..total as usize {
-            let (s, issue) = {
-                let wbuf = self.fw.wbuf.borrow();
-                let s = wbuf_pick(&wbuf);
-                (s, ready.max(wbuf[s].free_at))
-            };
             let lba = (dest + i as u64) as u32;
             page.copy_from_slice(&self.mem.borrow().dev[COPY_OFF + i * PAGE_SIZE..COPY_OFF + (i + 1) * PAGE_SIZE]);
-            let w = self.ftl.lock().await.write(lba, &page, issue).await;
-            match w {
-                Ok(done) => {
-                    let mut wbuf = self.fw.wbuf.borrow_mut();
-                    wbuf[s].free_at = done;
-                    self.fw.note_prog(done);
-                    wbuf[s].lba = Some(lba);
-                    t_ok = t_ok.max(issue);
-                    if !write_cache {
-                        t_ok = t_ok.max(done);
-                    }
-                }
-                Err(_) => status = Status::NoSpace,
+            if self.ftl.lock().await.write(lba, &page).await.is_err() {
+                status = Status::NoSpace;
             }
         }
         self.fw.page_give(page);

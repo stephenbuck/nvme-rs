@@ -6,7 +6,6 @@
 //! a separate PCIe function or port, with its own host), write cache and firmware CPU timeline, workers, interrupts, transports.
 //! See `docs/MULTICTRL.md` for what is and is not modelled.
 
-use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
@@ -15,6 +14,7 @@ use embassy_sync::signal::Signal;
 
 use crate::config::LOGICAL_BLOCKS;
 use crate::media::Media;
+use alloc::boxed::Box;
 use crate::fw::Rm;
 
 /// Most controllers one subsystem presents: [`DYNAMIC_SLOTS`] ordinary ones plus the SR-IOV secondaries.
@@ -86,10 +86,6 @@ pub struct Subsystem {
     pub(crate) fmt_active: Rc<Cell<u32>>,
     /// Commands in flight on all controllers (a Format waits for every controller's, not only its own).
     pub(crate) io_inflight: Rc<Cell<usize>>,
-    /// Bumped by a Format / Sanitize: every controller forgets its write cache contents when it sees a new value.
-    pub(crate) wbuf_epoch: Rc<Cell<u32>>,
-    /// When the last program issued by any controller ends: what a Flush has to wait for.
-    pub(crate) prog_done: Rc<Cell<u64>>,
     /// Which of [`CNTLIDS`] exist.
     present: Cell<u8>,
     /// Namespaces whose attributes changed, per controller (Changed Namespace List, bit = namespace slot).
@@ -121,8 +117,6 @@ impl Subsystem {
             ana: crate::ana::AnaState::new(),
             fmt_active: Rc::new(Cell::new(0)),
             io_inflight: Rc::new(Cell::new(0)),
-            wbuf_epoch: Rc::new(Cell::new(0)),
-            prog_done: Rc::new(Cell::new(0)),
             present: Cell::new(0),
             changed: core::array::from_fn(|_| Cell::new(0)),
             kick: core::array::from_fn(|_| Signal::new()),

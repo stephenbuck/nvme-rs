@@ -3,7 +3,6 @@
 //! All components are shared by `&Ssd` between tasks; mutation goes through
 //! `RefCell`/`Cell`/Embassy primitives and never spans an `.await`.
 
-use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -14,6 +13,7 @@ use crate::dma_hw::BusMemory;
 use crate::fw::FwState;
 use crate::host::HostState;
 use crate::media::Media;
+use alloc::boxed::Box;
 use crate::nvme::NvmeVersion;
 use crate::subsystem::Subsystem;
 

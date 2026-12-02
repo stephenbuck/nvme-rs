@@ -142,7 +142,7 @@ fn remount(nor: &RamNor) -> Ftl<NorNand<RamNor>> {
 
 fn read_epoch(f: &mut Ftl<NorNand<RamNor>>, lba: u32, epochs: &[u32]) -> Option<u32> {
     let mut b = vec![0u8; PAGE_SIZE];
-    let (_, r) = bo(f.read(lba, &mut b, 0));
+    let r = bo(f.read(lba, &mut b));
     r.ok()?;
     epochs.iter().copied().find(|&e| b == page(lba, e))
 }
@@ -160,12 +160,12 @@ fn write_overwrite_read_and_gc() {
     let (_nor, mut f) = fresh();
     let n = LOGICAL_BLOCKS as u32;
     for lba in 0..n {
-        bo(f.write(lba, &page(lba, 1), 0)).unwrap();
+        bo(f.write(lba, &page(lba, 1))).unwrap();
     }
     // overwrite a third of the drive twice: forces garbage collection and erases
     for e in 2..4 {
         for lba in (0..n).step_by(3) {
-            bo(f.write(lba, &page(lba, e), 0)).unwrap();
+            bo(f.write(lba, &page(lba, e))).unwrap();
         }
     }
     for lba in 0..n {
@@ -182,7 +182,7 @@ fn remount_keeps_everything() {
     for e in 1..3 {
         for lba in 0..n {
             if (lba + e) % 2 == 0 {
-                bo(f.write(lba, &page(lba, e), 0)).unwrap();
+                bo(f.write(lba, &page(lba, e))).unwrap();
             }
         }
     }
@@ -195,7 +195,7 @@ fn remount_keeps_everything() {
     }
     assert_eq!((0..TOTAL_BLOCKS).map(|b| g.block_info(b).unwrap().0).sum::<u32>(), erases, "erase counts survive");
     // and the drive keeps working
-    bo(g.write(0, &page(0, 9), 0)).unwrap();
+    bo(g.write(0, &page(0, 9))).unwrap();
     assert_eq!(read_epoch(&mut g, 0, &[9]), Some(9));
 }
 
@@ -208,7 +208,7 @@ fn endurance_retires_blocks_and_the_marker_survives() {
     // churn until some block wears out (or the drive reports it is out of space)
     'outer: for _ in 0..60 {
         for lba in 0..n {
-            if bo(f.write(lba, &page(lba, e), 0)).is_err() {
+            if bo(f.write(lba, &page(lba, e))).is_err() {
                 break 'outer;
             }
         }
@@ -234,7 +234,7 @@ fn power_cut_at_every_kind_of_point() {
             let lba = if i < n { i } else { (s >> 8) % n };
             let ep = 10 + i;
             *inflight = Some((lba, ep));
-            if bo(f.write(lba, &page(lba, ep), 0)).is_err() {
+            if bo(f.write(lba, &page(lba, ep))).is_err() {
                 return false;
             }
             acked[lba as usize] = ep;
@@ -285,7 +285,7 @@ fn power_cut_at_every_kind_of_point() {
             assert!(got.is_some(), "cut {k}: lba {lba} holds none of the allowed epochs {ok:?}");
         }
         // alive again
-        bo(g.write(1, &page(1, 7777), 0)).unwrap();
+        bo(g.write(1, &page(1, 7777))).unwrap();
         assert_eq!(read_epoch(&mut g, 1, &[7777]), Some(7777), "cut {k}");
         k += step;
     }

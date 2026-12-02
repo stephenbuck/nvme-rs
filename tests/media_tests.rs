@@ -33,17 +33,17 @@ struct Spy {
 }
 
 impl Media for Spy {
-    fn read<'a>(&'a mut self, lba: u32, buf: &'a mut [u8], t: u64) -> MFut<'a, (u64, Result<(), FtlError>)> {
+    fn read<'a>(&'a mut self, lba: u32, buf: &'a mut [u8]) -> MFut<'a, Result<(), FtlError>> {
         self.n.borrow_mut().reads += 1;
-        self.inner.read(lba, buf, t)
+        self.inner.read(lba, buf)
     }
-    fn write<'a>(&'a mut self, lba: u32, data: &'a [u8], t: u64) -> MFut<'a, Result<u64, FtlError>> {
+    fn write<'a>(&'a mut self, lba: u32, data: &'a [u8]) -> MFut<'a, Result<(), FtlError>> {
         self.n.borrow_mut().writes += 1;
-        self.inner.write(lba, data, t)
+        self.inner.write(lba, data)
     }
-    fn write_ruh<'a>(&'a mut self, lba: u32, data: &'a [u8], t: u64, ruh: usize, first_die: usize, ndies: usize) -> MFut<'a, Result<u64, FtlError>> {
+    fn write_ruh<'a>(&'a mut self, lba: u32, data: &'a [u8], ruh: usize, first_die: usize, ndies: usize) -> MFut<'a, Result<(), FtlError>> {
         self.n.borrow_mut().writes += 1;
-        self.inner.write_ruh(lba, data, t, ruh, first_die, ndies)
+        self.inner.write_ruh(lba, data, ruh, first_die, ndies)
     }
     fn trim(&mut self, lba: u32) {
         self.n.borrow_mut().trims += 1;
@@ -61,13 +61,13 @@ impl Media for Spy {
     fn bg_needed(&self) -> bool {
         self.inner.bg_needed()
     }
-    fn background(&mut self, t: u64) -> MFut<'_, Option<u64>> {
+    fn background(&mut self) -> MFut<'_, bool> {
         self.n.borrow_mut().background += 1;
-        self.inner.background(t)
+        self.inner.background()
     }
-    fn format_namespace(&mut self, t: u64, erase: bool) -> MFut<'_, u64> {
+    fn format_namespace(&mut self, erase: bool) -> MFut<'_, ()> {
         self.n.borrow_mut().format += 1;
-        self.inner.format_namespace(t, erase)
+        self.inner.format_namespace(erase)
     }
     fn set_wl_params(&mut self, enabled: bool, delta: u32, interval: u32) {
         self.inner.set_wl_params(enabled, delta, interval)

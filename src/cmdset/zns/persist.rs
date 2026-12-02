@@ -93,15 +93,14 @@ impl Ssd {
             return;
         }
         let t0 = now_ns();
-        let mut t = t0;
+        let t = t0;
         let mut m = self.ftl.lock().await;
         // the zone table: the newer valid page of the two
         let mut best: Option<(u64, [u32; ZNS_ZONES])> = None;
         {
             let mut b = zns.store.bounce.borrow_mut();
             for slot in 0..2 {
-                let (d, r) = m.read(meta_lba(slot), &mut b, t).await;
-                t = t.max(d);
+                let r = m.read(meta_lba(slot), &mut b).await;
                 let magic_ok = crate::util::bytes::get_u32(&b, 0) == MAGIC;
                 if r.is_ok() && magic_ok && crate::util::bytes::get_u32(&b, 4) == crc32c(&b[8..PAGE_SIZE]) {
                     let seq = crate::util::bytes::get_u64(&b, 8);
@@ -142,9 +141,7 @@ impl Ssd {
             }
         }
         if trimmed {
-            if let Ok(d) = m.flush_meta(t).await {
-                t = t.max(d);
-            }
+            let _ = m.flush_meta().await;
         }
         *zns.store.on_flash.borrow_mut() = words;
         zns.store.seq.set(seq);
@@ -174,7 +171,8 @@ impl Ssd {
             }
             let c = crc32c(&b[8..PAGE_SIZE]);
             b[4..8].copy_from_slice(&c.to_le_bytes());
-            m.write(meta_lba((seq % 2) as usize), &b, t).await?
+            m.write(meta_lba((seq % 2) as usize), &b).await?;
+            t
         };
         zns.store.seq.set(seq);
         *zns.store.on_flash.borrow_mut() = now;
@@ -206,8 +204,8 @@ impl Ssd {
             }
         }
         let r = async {
-            let d = m.flush_meta(t).await?;
-            self.zns_sync_table(&mut **m, d).await
+            m.flush_meta().await?;
+            self.zns_sync_table(&mut **m, t).await
         }
         .await;
         drop(m);

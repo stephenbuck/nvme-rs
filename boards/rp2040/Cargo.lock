@@ -1577,6 +1577,7 @@ dependencies = [
  "pbkdf2",
  "portable-atomic",
  "sha2",
+ "zerocopy",
 ]
 
 [[package]]

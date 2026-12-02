@@ -6,7 +6,6 @@
 //! doorbells, other commands' DMA) while a program or erase is in flight; the FTL itself is held by one operation at a time (`MediaCell::lock`, src/hw/media.rs).
 //! [`Cached`] turns a stateless I/O driver into a [`NandDriver`]: it owns the cache the FTL needs without I/O (`oob`, bad flags, erase counts, next page,
 //! statistics), the driver only does the operations and, at [`Cached::attach`], reports the state of the medium (`block_state`, `read_oob`).
-//! The completion time reported to the FTL is `now_ns()` after the operation.
 //!
 //! Operations are serialised (one at a time), so the die and channel parallelism of the model is not used by a real driver here: a driver that wants it has to
 //! queue operations itself behind one `await`.  Written without a controller to test against: only the simulated array behind a "completes after a few polls" wrapper.
@@ -17,7 +16,6 @@ use alloc::vec::Vec;
 use crate::config::*;
 use crate::nand::{NandStats, NandStatus, Oob, ReadResult};
 use crate::nand_driver::NandDriver;
-use crate::time::now_ns;
 
 /// What a page read returned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,7 +96,7 @@ impl<D: AsyncNandDriver> NandDriver for Cached<D> {
     fn kind(&self) -> &'static str {
         self.drv.kind()
     }
-    async fn read(&mut self, ppn: u32, buf: &mut [u8], _t: u64) -> ReadResult {
+    async fn read(&mut self, ppn: u32, buf: &mut [u8]) -> ReadResult {
         self.stats.page_senses += 1;
         let o = self.drv.read(ppn, &mut buf[..PAGE_SIZE]).await;
         match o.status {
@@ -109,13 +107,13 @@ impl<D: AsyncNandDriver> NandDriver for Cached<D> {
             }
             _ => {}
         }
-        ReadResult { done: now_ns(), status: o.status, corrected_bits: o.corrected_bits }
+        ReadResult { status: o.status, corrected_bits: o.corrected_bits }
     }
 
-    async fn program(&mut self, ppn: u32, data: &[u8], lba: u32, seq: u64, _t: u64) -> (u64, NandStatus) {
+    async fn program(&mut self, ppn: u32, data: &[u8], lba: u32, seq: u64) -> NandStatus {
         let gb = ppn as usize / PAGES_PER_BLOCK;
         if self.bad[gb] {
-            return (now_ns(), NandStatus::BadBlock);
+            return NandStatus::BadBlock;
         }
         self.stats.page_progs += 1;
         let oob = Oob { lba, seq, programmed: true, ..Oob::default() };
@@ -126,12 +124,12 @@ impl<D: AsyncNandDriver> NandDriver for Cached<D> {
         } else {
             self.stats.program_fails += 1;
         }
-        (now_ns(), st)
+        st
     }
 
-    async fn erase(&mut self, gb: usize, _t: u64) -> (u64, NandStatus) {
+    async fn erase(&mut self, gb: usize) -> NandStatus {
         if self.bad[gb] {
-            return (now_ns(), NandStatus::BadBlock);
+            return NandStatus::BadBlock;
         }
         let st = self.drv.erase(gb).await;
         if st == NandStatus::Ok {
@@ -148,7 +146,7 @@ impl<D: AsyncNandDriver> NandDriver for Cached<D> {
                 self.stats.bad_blocks += 1;
             }
         }
-        (now_ns(), st)
+        st
     }
 
     async fn peek(&mut self, ppn: u32, buf: &mut [u8]) {
@@ -176,7 +174,6 @@ impl<D: AsyncNandDriver> NandDriver for Cached<D> {
         let bad = self.stats.bad_blocks;
         self.stats = NandStats { bad_blocks: bad, ..Default::default() };
     }
-    fn reset_timing(&mut self) {}
     fn set_endurance(&mut self, pe_cycles: u32) {
         self.drv.set_endurance(pe_cycles);
     }

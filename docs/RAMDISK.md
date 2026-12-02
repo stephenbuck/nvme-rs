@@ -13,9 +13,8 @@ and one flash namespace would need a per-namespace backing and a dispatch in eve
 let ssd = Ssd::new_ram();
 
 // options
-let media = RamMedia::with_blocks(1 << 16)                       // capacity in 4 KiB blocks (default: the drive's LOGICAL_BLOCKS)
-    .with_timing(RamTiming { read_ns: 2_000, write_ns: 5_000 })  // virtual latency (default 0)
-    .persistent(true);                                           // keep the data over power_cycle (default: lose it, like DRAM)
+let media = RamMedia::with_blocks(1 << 16)   // capacity in 4 KiB blocks (default: the drive's LOGICAL_BLOCKS)
+    .persistent(true);                       // keep the data over power_cycle (default: lose it, like DRAM)
 let ssd = Ssd::with_media(media.boxed(), NvmeVersion::default());
 ```
 

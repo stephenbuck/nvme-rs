@@ -31,8 +31,7 @@
 //! operation.  `sync()` flushes now.  Without a sync, a crash of the *host* can lose or tear what the drive thought was on flash; a crash of only the
 //! process cannot (the writes are in the host's cache).  Single opener: nothing locks the file against a second process.
 //!
-//! Timing: the operations complete in the time the file takes, which the simulated clock does not see.  `with_latency` makes each operation sleep for a
-//! configured time on the firmware's clock instead, so the drive behaves like a slow chip in virtual time (serialised, one operation at a time).
+//! Timing: the operations complete in the time the file takes, which the simulated clock does not see.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -44,7 +43,6 @@ use std::vec::Vec;
 use crate::config::*;
 use crate::nand::{NandStatus, Oob};
 use crate::nand_async::{AsyncNandDriver, ReadOutcome};
-use crate::time::sleep_ns;
 use crate::util::crc::crc32_parts;
 
 const MAGIC: &[u8; 8] = b"SSDFNAN1";
@@ -98,7 +96,6 @@ pub struct FileNand {
     table: Vec<(u32, bool)>, // program / erase count, bad
     endurance: u32,
     policy: SyncPolicy,
-    latency: Option<(u64, u64, u64)>,
     slot: Vec<u8>,
     pub stats: FileStats,
 }
@@ -180,17 +177,11 @@ impl FileNand {
                 }
             })
             .collect();
-        Ok(FileNand { f, table, endurance: PE_ENDURANCE, policy: SyncPolicy::OnErase, latency: None, slot: vec![0; SLOT], stats: FileStats::default() })
+        Ok(FileNand { f, table, endurance: PE_ENDURANCE, policy: SyncPolicy::OnErase, slot: vec![0; SLOT], stats: FileStats::default() })
     }
 
     pub fn set_sync_policy(&mut self, p: SyncPolicy) {
         self.policy = p;
-    }
-
-    /// Each operation sleeps this long on the firmware's clock: (read, program, erase) in ns.
-    pub fn with_latency(mut self, read_ns: u64, prog_ns: u64, erase_ns: u64) -> Self {
-        self.latency = Some((read_ns, prog_ns, erase_ns));
-        self
     }
 
     /// Flush the file to the disk now.
@@ -268,9 +259,6 @@ impl AsyncNandDriver for FileNand {
         "NAND image in a host file"
     }
     async fn read(&mut self, ppn: u32, buf: &mut [u8]) -> ReadOutcome {
-        if let Some((r, _, _)) = self.latency {
-            sleep_ns(r).await;
-        }
         self.stats.reads += 1;
         let erased = match self.load_slot(ppn) {
             Ok(e) => e,
@@ -290,9 +278,6 @@ impl AsyncNandDriver for FileNand {
     }
 
     async fn program(&mut self, ppn: u32, data: &[u8], oob: Oob) -> NandStatus {
-        if let Some((_, p, _)) = self.latency {
-            sleep_ns(p).await;
-        }
         self.slot[..PAGE_SIZE].copy_from_slice(&data[..PAGE_SIZE]);
         let r = &mut self.slot[PAGE_SIZE..];
         r.fill(0);
@@ -315,9 +300,6 @@ impl AsyncNandDriver for FileNand {
     }
 
     async fn erase(&mut self, gb: usize) -> NandStatus {
-        if let Some((_, _, e)) = self.latency {
-            sleep_ns(e).await;
-        }
         if self.table[gb].1 {
             return NandStatus::BadBlock;
         }

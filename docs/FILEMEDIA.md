@@ -9,7 +9,7 @@ let ssd  = Ssd::with_media(Box::new(Ftl::new(nand)), NvmeVersion::default());
 
 It is an `AsyncNandDriver` (stateless I/O, `nand_async.rs`) put under the FTL by `Cached`.  The FTL does the translation, garbage collection and wear leveling; its checkpoint and journal (`POWER_SAFETY.md`) are pages in the file, so `Ftl::mount` rebuilds its state from the file after a reopen.
 
-**Tested only on a PC** (`tests/file_media_tests.rs`, 10 tests): reopen, programmed pages and erase counts persisting, wear-out, a damaged page, a foreign or other-geometry image, an FTL that survives a close and reopen, a torn page skipped at mount, the whole firmware on a file across `power_cycle`, virtual latency.  Not tried on another operating system, a network file system, or a very large image.
+**Tested only on a PC** (`tests/file_media_tests.rs`, 9 tests): reopen, programmed pages and erase counts persisting, wear-out, a damaged page, a foreign or other-geometry image, an FTL that survives a close and reopen, a torn page skipped at mount, the whole firmware on a file across `power_cycle`.  Not tried on another operating system, a network file system, or a very large image.
 
 ## Layout
 
@@ -24,7 +24,6 @@ All zero bytes in a slot = an erased page (reads as ones).  A slot that is not z
 ## Behaviour
 
 * **Sync policy** (`SyncPolicy`): `Never`, `OnErase` (default), `EveryOp`; `sync()` flushes now.  A crash of the process loses nothing the file already holds (the host cache has it); a crash of the *host* can lose or tear what was not synced.
-* **Latency** (`with_latency(read, program, erase)`): each operation sleeps on the firmware's clock, serialised: a slow chip in virtual time.  Without it the simulated clock sees no time passing for a file operation.
 * **No errors to correct**: the file does not flip bits; `corrected_bits` is 0.  Endurance is `PE_ENDURANCE` (`set_endurance`); a worn block becomes bad.
 * **Power-cut model**: not simulated here (`power_cut` is a no-op through `Cached`).  A torn page can be made by writing into the image (`poke`).
 

@@ -25,7 +25,7 @@ pub(crate) fn get(f: &FeatState) -> u32 {
 }
 
 impl Ssd {
-    /// The early power loss warning: with Power Loss Signaling on, drain the write cache now.  Returns whether the signal was acted on.
+    /// The early power loss warning: with Power Loss Signaling on, let the writes in flight reach the media.  Returns whether the signal was acted on.
     pub async fn signal_power_loss(&self) -> bool {
         if self.nvme.features.borrow().pls_mode != PLS_ON {
             return false;
@@ -33,7 +33,6 @@ impl Ssd {
         while self.fw.writes_in_flight.get() > 0 {
             crate::time::sleep_ns(1000).await;
         }
-        crate::time::sleep_until_ns(self.fw.wbuf_drain_time()).await;
         self.nvme.pls_signals.set(self.nvme.pls_signals.get() + 1);
         true
     }

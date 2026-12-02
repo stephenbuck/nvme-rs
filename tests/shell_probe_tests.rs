@@ -13,11 +13,9 @@ fn run<R>(ssd: &Ssd, body: impl std::future::Future<Output = R>) -> R {
 }
 
 #[test]
-fn die_and_nandctl_report_the_flash() {
+fn nandctl_reports_the_flash() {
     let ssd = Ssd::new();
     run(&ssd, async {
-        let idle = ssd.shell_exec("die").await;
-        assert!(idle.contains("die  0 (channel 0)") && idle.contains("flash work queued over all dies"), "{idle}");
         ssd.shell_exec("fill 1 0 64 inc confirm").await;
         let n = ssd.shell_exec("nandctl").await;
         assert!(n.contains("page reads") && n.contains("ECC corrected") && n.contains("program fails"), "{n}");
@@ -25,7 +23,7 @@ fn die_and_nandctl_report_the_flash() {
         // a bit error the ECC corrects shows up in the counters
         ssd.shell_exec("inject read-error 0 3").await;
         ssd.shell_exec("read 1 0 1").await;
-        assert!(ssd.shell_exec("help die").await.contains("die"));
+        assert!(ssd.shell_exec("help nandctl").await.contains("nandctl"));
     });
 }
 

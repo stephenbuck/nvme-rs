@@ -332,13 +332,11 @@ fn run_hotcold(wl: bool) -> (u32, u64) {
     ftl.set_wl_params(wl, 8, 4);
     let mut rng = Rng(0x1234_5678_9ABC_DEF1);
     let mut page = vec![0u8; PAGE_SIZE];
-    let mut t = 0u64;
 
     for lba in 0..LOGICAL_BLOCKS as u32 {
         // cold data, written once
         fill(&mut page, lba, 1);
-        bo(ftl.write(lba, &page, t)).unwrap();
-        t += 1000;
+        bo(ftl.write(lba, &page)).unwrap();
     }
     let hot = (LOGICAL_BLOCKS / 20) as u32; // 5 % of LBAs get ~all the writes
     let mut epoch = vec![1u32; LOGICAL_BLOCKS];
@@ -346,12 +344,11 @@ fn run_hotcold(wl: bool) -> (u32, u64) {
         let lba = rng.next() % hot;
         epoch[lba as usize] = 2 + k;
         fill(&mut page, lba, epoch[lba as usize]);
-        bo(ftl.write(lba, &page, t)).unwrap();
-        t += 10_000;
+        bo(ftl.write(lba, &page)).unwrap();
         if (k & 63) == 63 {
             // "idle" background work
             while ftl.bg_needed() {
-                if bo(ftl.background(t)).is_none() {
+                if !bo(ftl.background()) {
                     break;
                 }
             }

@@ -40,16 +40,16 @@ struct SimAsync {
 impl AsyncNandDriver for SimAsync {
     async fn read(&mut self, ppn: u32, buf: &mut [u8]) -> ReadOutcome {
         Wait(self.polls_per_op, self.pendings.clone()).await;
-        let r = self.nand.read(ppn, buf, 0);
+        let r = self.nand.read(ppn, buf);
         ReadOutcome { status: r.status, corrected_bits: r.corrected_bits }
     }
     async fn program(&mut self, ppn: u32, data: &[u8], oob: Oob) -> NandStatus {
         Wait(self.polls_per_op * 4, self.pendings.clone()).await;
-        self.nand.program(ppn, data, oob.lba, oob.seq, 0).1
+        self.nand.program(ppn, data, oob.lba, oob.seq)
     }
     async fn erase(&mut self, gb: usize) -> NandStatus {
         Wait(self.polls_per_op * 10, self.pendings.clone()).await;
-        self.nand.erase(gb, 0).1
+        self.nand.erase(gb)
     }
     async fn read_oob(&mut self, ppn: u32) -> Option<Oob> {
         let o = *self.nand.oob(ppn);
@@ -82,14 +82,14 @@ fn ftl_over_an_async_driver_matches_the_data_and_counts_the_stall() {
     let mut f = drive();
     let n = LOGICAL_BLOCKS as u32;
     for lba in 0..n {
-        bo(f.write(lba, &page(lba, 1), 0)).unwrap();
+        bo(f.write(lba, &page(lba, 1))).unwrap();
     }
     for lba in (0..n).step_by(2) {
-        bo(f.write(lba, &page(lba, 2), 0)).unwrap(); // overwrites: garbage collection and erases run through the driver
+        bo(f.write(lba, &page(lba, 2))).unwrap(); // overwrites: garbage collection and erases run through the driver
     }
     let mut b = vec![0u8; PAGE_SIZE];
     for lba in 0..n {
-        let (_, r) = bo(f.read(lba, &mut b, 0));
+        let r = bo(f.read(lba, &mut b));
         r.unwrap();
         assert_eq!(b, page(lba, if lba % 2 == 0 { 2 } else { 1 }), "lba {lba}");
         bo(Media::peek(&mut f, lba, &mut b));
@@ -104,7 +104,7 @@ fn remount_through_attach() {
     let mut f = drive();
     let n = LOGICAL_BLOCKS as u32;
     for lba in 0..n {
-        bo(f.write(lba, &page(lba, 5), 0)).unwrap();
+        bo(f.write(lba, &page(lba, 5))).unwrap();
     }
     let erases = Media::nand_stats(&f).block_erases;
     let drv = f.into_nand().into_driver();
@@ -112,12 +112,12 @@ fn remount_through_attach() {
     g.rebuild();
     let mut b = vec![0u8; PAGE_SIZE];
     for lba in 0..n {
-        let (_, r) = bo(g.read(lba, &mut b, 0));
+        let r = bo(g.read(lba, &mut b));
         r.unwrap();
         assert_eq!(b, page(lba, 5), "lba {lba}");
     }
     let _ = erases;
-    bo(g.write(0, &page(0, 6), 0)).unwrap();
+    bo(g.write(0, &page(0, 6))).unwrap();
 }
 
 #[test]
@@ -126,7 +126,7 @@ fn polls_are_counted() {
     let pendings = Rc::new(Cell::new(0));
     let mut nb = bo(Cached::attach(SimAsync { nand: Nand::new(1, 0), polls_per_op: 2, pendings: pendings.clone() }));
     let before = pendings.get();
-    let (_, st) = bo(nb.program(0, &page(0, 0), 0, 1, 0));
+    let st = bo(nb.program(0, &page(0, 0), 0, 1));
     assert_eq!(st, NandStatus::Ok);
     assert_eq!(pendings.get() - before, 8, "4 x 2 pending polls for a program");
     assert!(nb.oob(0).programmed && nb.next_page(0) == 1);

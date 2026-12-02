@@ -1,8 +1,7 @@
 //! A RAM disk as the drive's media: logical blocks stored directly in memory, no flash translation layer.
 //!
 //! [`RamMedia`] implements [`Media`] without an FTL or a NAND model: no mapping table, no garbage collection, no wear, no bad blocks, no metadata, no ECC.
-//! A write copies the page into a slot, a read copies it out, a trim returns the slot.  What it models is only *time*: a fixed latency per read and per
-//! program (`RamTiming`, default zero), which the controller sleeps for like it does for a NAND's busy time.
+//! A write copies the page into a slot, a read copies it out, a trim returns the slot.
 //!
 //! * Pages are allocated on first write.  A page given back (trim, format) goes to a pool and is reused by the next write, so a steady workload allocates
 //!   nothing after warm-up.
@@ -18,13 +17,6 @@ use crate::ftl::{FtlError, FtlStats};
 use crate::media::{MFut, Media};
 use crate::nand::NandStats;
 
-/// Time the medium takes, in virtual nanoseconds.  Zero: the data is there when the call returns.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct RamTiming {
-    pub read_ns: u64,
-    pub write_ns: u64,
-}
-
 /// The RAM disk.  See the module documentation.
 pub struct RamMedia {
     /// Page of each logical block; `None` = never written or trimmed.
@@ -32,7 +24,6 @@ pub struct RamMedia {
     /// Pages given back, kept for reuse (all `PAGE_SIZE` bytes, contents stale).
     pool: Vec<Box<[u8]>>,
     mapped: u32,
-    timing: RamTiming,
     persistent: bool,
     stats: FtlStats,
     nand: NandStats,
@@ -50,18 +41,10 @@ impl RamMedia {
             pages: (0..blocks).map(|_| None).collect(),
             pool: Vec::new(),
             mapped: 0,
-            timing: RamTiming::default(),
             persistent: false,
             stats: FtlStats::default(),
             nand: NandStats::default(),
         }
-    }
-
-    /// Latency per read and per write.
-    #[must_use]
-    pub fn with_timing(mut self, timing: RamTiming) -> Self {
-        self.timing = timing;
-        self
     }
 
     /// Keep the data over a power cycle (battery-backed RAM, persistent memory).
@@ -76,6 +59,7 @@ impl RamMedia {
     pub fn boxed(self) -> Box<dyn Media> {
         Box::new(self)
     }
+
 
     /// Capacity in logical blocks.
     pub fn blocks(&self) -> usize {
@@ -135,21 +119,21 @@ impl Media for RamMedia {
     fn backend(&self) -> (&'static str, Option<&'static str>) {
         ("RAM disk (no FTL)", None)
     }
-    fn read<'a>(&'a mut self, lba: u32, buf: &'a mut [u8], t: u64) -> MFut<'a, (u64, Result<(), FtlError>)> {
+    fn read<'a>(&'a mut self, lba: u32, buf: &'a mut [u8]) -> MFut<'a, Result<(), FtlError>> {
         Box::pin(async move {
             self.stats.host_reads += 1;
             self.nand.page_senses += 1;
             let ok = (lba as usize) < self.pages.len();
             self.load(lba, buf);
-            (t + self.timing.read_ns, if ok { Ok(()) } else { Err(FtlError::Media) })
+            if ok { Ok(()) } else { Err(FtlError::Media) }
         })
     }
-    fn write<'a>(&'a mut self, lba: u32, data: &'a [u8], t: u64) -> MFut<'a, Result<u64, FtlError>> {
-        Box::pin(async move { self.store(lba, data).map(|()| t + self.timing.write_ns) })
+    fn write<'a>(&'a mut self, lba: u32, data: &'a [u8]) -> MFut<'a, Result<(), FtlError>> {
+        Box::pin(async move { self.store(lba, data) })
     }
     /// Placement hints do nothing: the data goes to its slot.
-    fn write_ruh<'a>(&'a mut self, lba: u32, data: &'a [u8], t: u64, _ruh: usize, _first_die: usize, _ndies: usize) -> MFut<'a, Result<u64, FtlError>> {
-        self.write(lba, data, t)
+    fn write_ruh<'a>(&'a mut self, lba: u32, data: &'a [u8], _ruh: usize, _first_die: usize, _ndies: usize) -> MFut<'a, Result<(), FtlError>> {
+        self.write(lba, data)
     }
     fn trim(&mut self, lba: u32) {
         if let Some(slot) = self.pages.get_mut(lba as usize) {
@@ -176,14 +160,11 @@ impl Media for RamMedia {
     fn bg_needed(&self) -> bool {
         false
     }
-    fn background(&mut self, _t: u64) -> MFut<'_, Option<u64>> {
-        Box::pin(async { None })
+    fn background(&mut self) -> MFut<'_, bool> {
+        Box::pin(async { false })
     }
-    fn format_namespace(&mut self, t: u64, _erase: bool) -> MFut<'_, u64> {
-        Box::pin(async move {
-            self.clear();
-            t
-        })
+    fn format_namespace(&mut self, _erase: bool) -> MFut<'_, ()> {
+        Box::pin(async move { self.clear() })
     }
     fn set_wl_params(&mut self, _enabled: bool, _delta: u32, _interval: u32) {}
 

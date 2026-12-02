@@ -4,9 +4,8 @@
 //! the controller firmware talks to the FTL through [`Media`](crate::media::Media).  The simulated array (`hw/nand.rs`, `Nand`) is the
 //! only implementation; a driver for a real NAND controller or for a file-backed array (docs/MEDIA.md) implements the same trait.
 //!
-//! Like the model, the interface is **synchronous and returns completion times** (the operation is accounted on the driver's own
-//! die / channel clocks; the caller sleeps until the returned time).  A driver for real flash completes by interrupt and needs an
-//! asynchronous form of `read` / `program` / `erase`; that is not done here.  The geometry (channels, dies, blocks, pages, page size)
+//! `read` / `program` / `erase` are asynchronous: they resolve when the operation is done (the model's at once, a driver for real flash when its
+//! completion interrupt fires; `nand_async.rs` adapts a stateless one).  The geometry (channels, dies, blocks, pages, page size)
 //! is the compile-time constants of `config.rs`, shared by both sides: a driver must match them.
 
 use crate::nand::{NandStats, NandStatus, Oob, PowerCutReport, ReadResult};
@@ -19,16 +18,16 @@ pub trait NandDriver {
     }
 
     // ---- operations -------------------------------------------------------------------------------
-    /// Timed page read with ECC and read retry.  The data is returned in `buf` even for an unprogrammed (erased, all ones) page.
-    async fn read(&mut self, ppn: u32, buf: &mut [u8], t: u64) -> ReadResult;
-    /// Timed page program of `data` with the page's out-of-band record (`lba`, write sequence `seq`).  Pages in a block are
-    /// programmed in order; programming an already programmed page is a bug of the caller.  Returns `(completion time, status)`.
-    async fn program(&mut self, ppn: u32, data: &[u8], lba: u32, seq: u64, t: u64) -> (u64, NandStatus);
-    /// Timed block erase (global block number).  A block over its endurance becomes bad and the erase fails.
-    async fn erase(&mut self, gb: usize, t: u64) -> (u64, NandStatus);
+    /// Page read with ECC and read retry.  The data is returned in `buf` even for an unprogrammed (erased, all ones) page.
+    async fn read(&mut self, ppn: u32, buf: &mut [u8]) -> ReadResult;
+    /// Page program of `data` with the page's out-of-band record (`lba`, write sequence `seq`).  Pages in a block are
+    /// programmed in order; programming an already programmed page is a bug of the caller.
+    async fn program(&mut self, ppn: u32, data: &[u8], lba: u32, seq: u64) -> NandStatus;
+    /// Block erase (global block number).  A block over its endurance becomes bad and the erase fails.
+    async fn erase(&mut self, gb: usize) -> NandStatus;
 
-    // ---- untimed access and block state ---------------------------------------------------------------
-    /// The stored page data without timing, ECC or error injection.
+    // ---- direct access and block state ---------------------------------------------------------------
+    /// The stored page data without ECC or error injection.
     async fn peek(&mut self, ppn: u32, buf: &mut [u8]);
     /// The page's out-of-band record (`programmed` is false for an erased page).
     fn oob(&self, ppn: u32) -> &Oob;
@@ -39,18 +38,18 @@ pub trait NandDriver {
     fn next_page(&self, gb: usize) -> usize;
 
     // ---- counters and power ---------------------------------------------------------------------------
-    /// When die `die` is free again (all its planes); `None` when the driver does not track it.
-    fn die_free_at(&self, _die: usize) -> Option<u64> {
-        None
-    }
     fn stats(&self) -> &NandStats;
     fn stats_reset(&mut self);
-    /// Power cycle: the array contents stay, the per-die / per-channel busy times are forgotten.
-    fn reset_timing(&mut self);
-    /// Power is lost at time `t`: the operations still running are cut short (torn pages, interrupted erases).  The model does it to its array;
-    /// a driver for real flash has nothing to do, the flash does it by itself.
-    fn power_cut(&mut self, _t: u64) -> PowerCutReport {
+    /// Power is lost: an armed cut ([`NandDriver::arm_cut`]) tears the operation it fell in and undoes the later ones.  The model does it to
+    /// its array; a driver for real flash has nothing to do, the flash does it by itself.
+    fn power_cut(&mut self) -> PowerCutReport {
         PowerCutReport::default()
+    }
+    /// Simulation: arm a power cut after `n` more programs / erases (see `nand.rs`).  Default: nothing (no cut is simulated).
+    fn arm_cut(&mut self, _n: u32) {}
+    /// Simulation: has the armed cut happened (later operations will be undone)?
+    fn cut_gone(&self) -> bool {
+        false
     }
 
     /// The next program belongs to write group `id` (page `idx` of `n`): the driver stores the tag in the page's out-of-band record, where

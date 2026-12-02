@@ -1,19 +1,18 @@
 //! Power safety: torn programs and erases, the L2P checkpoint and TRIM journal, bounded mount, and the power-fail protection sequence.
 //!
-//! The FTL tests run a random workload on the simulated flash, cut the power at a chosen time (the operations still running are torn by the
-//! flash model), mount again and compare what the drive returns with what the host was promised:
+//! The FTL tests run a random workload on the simulated flash with a power cut armed at the k-th flash operation (that program or erase is torn,
+//! the later ones are undone), mount again and compare what the drive returns with what the host was promised:
 //!
-//! * a write whose program had finished by the cut is there (the latest such one for each block);
-//! * a write still being programmed vanishes, and its block keeps the previous content (never garbage, never a torn page);
-//! * a TRIM is gone for good once a journal flush covering it has finished; before that either outcome is allowed.
+//! * a write that returned before the cut is there (the latest such one for each block);
+//! * the write the cut fell in may be there or not, and its block keeps either the new or the previous content (never garbage, never a torn page);
+//! * a TRIM is gone for good once a journal flush covering it has returned before the cut; before that either outcome is allowed.
 //!
 //! Run:  cargo test --release --features sim --test powersafe_tests
 
 use ssd_dma_fw_embassy::config::*;
 use ssd_dma_fw_embassy::ftl::{Ftl, MountStats};
-use ssd_dma_fw_embassy::nand::{Nand, NandStatus};
+use ssd_dma_fw_embassy::nand::{Nand, NandStatus, PowerCutReport};
 use ssd_dma_fw_embassy::sim;
-use ssd_dma_fw_embassy::time::sleep_until_ns;
 use ssd_dma_fw_embassy::Ssd;
 
 mod common;
@@ -57,92 +56,104 @@ fn decode(p: &[u8]) -> Option<Option<(u32, u64)>> {
 
 #[derive(Clone, Copy, Debug)]
 enum Ev {
-    /// A write: version, time its program finished.
-    W(u64, u64),
-    /// A TRIM; the time a journal flush covering it finished, if one did.
-    T(Option<u64>),
+    /// A write: version, whether it returned before the cut.
+    W(u64, bool),
+    /// A TRIM; whether a journal flush covering it returned before the cut.
+    T(bool),
 }
 
 struct Trace {
     ev: Vec<Vec<Ev>>,
-    /// (time of the call, time it returned) of every write, and the checkpoint counter after it.
-    calls: Vec<(u64, u64, u64)>,
+    /// The flash operations (programs + erases) before and after each write that wrote a checkpoint.
+    ckpts: Vec<(u64, u64)>,
+    /// Host operations done.
     ops: u64,
+    /// Flash operations of the whole run.
+    flash_ops: u64,
 }
 
 struct Cfg {
     seed: u64,
     hot: u32,
     ops: u64,
-    step_ns: u64,
     trims: bool,
 }
 
-/// Run the workload on a fresh flash until the host's clock reaches `t_cut`, cut the power then and mount again.
-fn run_cut(cfg: &Cfg, t_cut: u64) -> (Ftl<Nand>, Trace, MountStats) {
-    let (ftl, tr) = sim::run(async {
+fn flash_ops(f: &Ftl<Nand>) -> u64 {
+    f.nand.stats.page_progs + f.nand.stats.block_erases
+}
+
+/// Run the workload on a fresh flash with a power cut armed at flash operation `cut` (`None`: no cut), then power-cycle and mount.
+fn run_cut(cfg: &Cfg, cut: Option<u32>) -> (Ftl<Nand>, Trace, MountStats, PowerCutReport) {
+    let (ftl, tr) = bo(async {
         let mut ftl = Ftl::new(Nand::new(7, INITIAL_BAD_BLOCKS));
+        if let Some(k) = cut {
+            ftl.nand.arm_cut(k);
+        }
         let mut rng = Rng(cfg.seed | 1);
-        let mut tr = Trace { ev: vec![Vec::new(); cfg.hot as usize], calls: Vec::new(), ops: 0 };
-        let mut t = 1_000_000u64;
+        let mut tr = Trace { ev: vec![Vec::new(); cfg.hot as usize], ckpts: Vec::new(), ops: 0, flash_ops: 0 };
         let mut ver = 1u64;
         for i in 0..cfg.ops {
-            if t >= t_cut {
-                break;
+            if ftl.nand.cut_gone() {
+                break; // the power is gone: the host sees nothing more
             }
-            sleep_until_ns(t).await;
             let lba = rng.below(cfg.hot as u64) as u32;
             if cfg.trims && rng.below(10) == 0 {
                 ftl.trim(lba);
-                tr.ev[lba as usize].push(Ev::T(None));
+                tr.ev[lba as usize].push(Ev::T(false));
             } else {
-                let c0 = ftl.meta_stats().checkpoints;
-                let done = ftl.write(lba, &pat(lba, ver), t).await.expect("write");
-                tr.ev[lba as usize].push(Ev::W(ver, done));
-                tr.calls.push((t, done, ftl.meta_stats().checkpoints - c0));
+                let (c0, f0) = (ftl.meta_stats().checkpoints, flash_ops(&ftl));
+                ftl.write(lba, &pat(lba, ver)).await.expect("write");
+                tr.ev[lba as usize].push(Ev::W(ver, !ftl.nand.cut_gone()));
+                if ftl.meta_stats().checkpoints > c0 {
+                    tr.ckpts.push((f0, flash_ops(&ftl)));
+                }
                 ver += 1;
             }
             if cfg.trims && i % 37 == 36 {
-                let d = ftl.flush_meta(t).await.expect("flush");
-                for evs in tr.ev.iter_mut() {
-                    for e in evs.iter_mut() {
-                        if let Ev::T(x @ None) = e {
-                            *x = Some(d);
+                ftl.flush_meta().await.expect("flush");
+                if !ftl.nand.cut_gone() {
+                    for evs in tr.ev.iter_mut() {
+                        for e in evs.iter_mut() {
+                            if let Ev::T(x @ false) = e {
+                                *x = true;
+                            }
                         }
                     }
                 }
             }
             if i % 50 == 49 {
-                while ftl.bg_needed() && ftl.background(t).await.is_some() {}
+                while ftl.bg_needed() && !ftl.nand.cut_gone() && ftl.background().await {}
             }
             tr.ops += 1;
-            t += cfg.step_ns;
         }
+        tr.flash_ops = flash_ops(&ftl);
         (ftl, tr)
     });
     let mut nand = ftl.into_nand();
-    let rep = nand.power_cut(t_cut);
-    if std::env::var("PS_DBG").is_ok() { eprintln!("cut {t_cut}: {rep:?}"); }
-    nand.reset_timing();
+    let rep = nand.power_cut();
+    if std::env::var("PS_DBG").is_ok() {
+        eprintln!("cut {cut:?}: {rep:?}");
+    }
     let mut f = Ftl::new(nand);
     let ms = bo(f.mount());
-    (f, tr, ms)
+    (f, tr, ms, rep)
 }
 
-/// What the host may find at `lba` after a cut at `t_cut`: `None` entries stand for "unmapped".
-fn allowed(evs: &[Ev], t_cut: u64) -> Vec<Option<u64>> {
+/// What the host may find at `lba` after the cut: `None` entries stand for "unmapped".
+fn allowed(evs: &[Ev]) -> Vec<Option<u64>> {
     let mut a: Vec<Option<u64>> = vec![None];
     for e in evs {
         match *e {
-            Ev::W(v, done) if done <= t_cut => a = vec![Some(v)],
-            // not acknowledged yet: the host may find either the old content or the new
-            Ev::W(v, _) => {
+            Ev::W(v, true) => a = vec![Some(v)],
+            // not acknowledged: the host may find either the old content or the new
+            Ev::W(v, false) => {
                 if !a.contains(&Some(v)) {
                     a.push(Some(v));
                 }
             }
-            Ev::T(Some(d)) if d <= t_cut => a = vec![None],
-            Ev::T(_) => {
+            Ev::T(true) => a = vec![None],
+            Ev::T(false) => {
                 if !a.contains(&None) {
                     a.push(None);
                 }
@@ -152,37 +163,47 @@ fn allowed(evs: &[Ev], t_cut: u64) -> Vec<Option<u64>> {
     a
 }
 
-fn check(f: &mut Ftl<Nand>, tr: &Trace, t_cut: u64, what: &str) {
+fn check(f: &mut Ftl<Nand>, tr: &Trace, cut: Option<u32>, what: &str) {
     let mut page = vec![0u8; PAGE_SIZE];
     for (lba, evs) in tr.ev.iter().enumerate() {
         bo(f.peek(lba as u32, &mut page));
         let got = match decode(&page) {
-            None => panic!("{what}: lba {lba} returns garbage after the cut at {t_cut}"),
+            None => panic!("{what}: lba {lba} returns garbage after the cut at {cut:?}"),
             Some(None) => None,
             Some(Some((l, v))) => {
                 assert_eq!(l as usize, lba, "{what}: lba {lba} returns the content of block {l}");
                 Some(v)
             }
         };
-        let ok = allowed(evs, t_cut);
-        assert!(ok.contains(&got), "{what}: lba {lba} after a cut at {t_cut}: got {got:?}, allowed {ok:?}, events {evs:?}");
+        let ok = allowed(evs);
+        assert!(ok.contains(&got), "{what}: lba {lba} after a cut at {cut:?}: got {got:?}, allowed {ok:?}, events {evs:?}");
     }
+}
+
+/// Cut at about `n` points spread over the flash operations of the uncut run; returns how many cuts tore an operation.
+fn sweep(cfg: &Cfg, n: u64, what: &str) -> u32 {
+    let (_, full, _, _) = run_cut(cfg, None);
+    let step = (full.flash_ops / n).max(1);
+    let mut torn = 0;
+    let mut k = cfg.seed % step;
+    while k < full.flash_ops {
+        let (mut f, tr, _, rep) = run_cut(cfg, Some(k as u32));
+        check(&mut f, &tr, Some(k as u32), what);
+        torn += (rep.torn_programs + rep.torn_erases > 0) as u32;
+        k += step;
+    }
+    torn
 }
 
 #[test]
 fn acknowledged_writes_survive_a_power_cut_at_any_time() {
     for seed in [1u64, 2, 3] {
-        let cfg = Cfg { seed, hot: 300, ops: 1500, step_ns: 120_000, trims: false };
-        let mut t_cut = 3_000_000u64;
-        while t_cut < 190_000_000 {
-            let (mut f, tr, ms) = run_cut(&cfg, t_cut);
-            check(&mut f, &tr, t_cut, "writes");
-            let _ = ms;
-            t_cut += 4_700_000 + seed * 130_000;
-        }
+        let cfg = Cfg { seed, hot: 300, ops: 1500, trims: false };
+        assert!(sweep(&cfg, 40, "writes") > 30, "the cuts tear operations");
         // with no cut at all the workload has passed the checkpoint interval, so a checkpoint is what mount loads
-        let (mut f, tr, ms) = run_cut(&cfg, u64::MAX / 2);
-        check(&mut f, &tr, u64::MAX / 2, "uncut");
+        let (mut f, tr, ms, rep) = run_cut(&cfg, None);
+        check(&mut f, &tr, None, "uncut");
+        assert_eq!(rep, PowerCutReport::default(), "no armed cut, nothing torn");
         assert!(tr.ops > CKPT_INTERVAL_PAGES as u64 && ms.used_checkpoint, "checkpoint after {} writes", tr.ops);
     }
 }
@@ -190,33 +211,25 @@ fn acknowledged_writes_survive_a_power_cut_at_any_time() {
 #[test]
 fn trims_are_durable_after_a_flush_and_never_corrupt_anything() {
     for seed in [11u64, 12] {
-        let cfg = Cfg { seed, hot: 300, ops: 1500, step_ns: 120_000, trims: true };
-        let mut t_cut = 3_000_000u64;
-        while t_cut < 190_000_000 {
-            let (mut f, tr, _) = run_cut(&cfg, t_cut);
-            check(&mut f, &tr, t_cut, "trims");
-            t_cut += 5_300_000 + seed * 100_000;
-        }
+        let cfg = Cfg { seed, hot: 300, ops: 1500, trims: true };
+        assert!(sweep(&cfg, 35, "trims") > 25);
     }
 }
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn a_cut_inside_a_checkpoint_leaves_a_complete_one() {
-    let cfg = Cfg { seed: 5, hot: 300, ops: 4000, step_ns: 120_000, trims: false };
-    // find the writes that wrote a checkpoint
-    let (_, tr, _) = run_cut(&cfg, u64::MAX / 2);
-    let windows: Vec<(u64, u64)> = tr.calls.iter().filter(|c| c.2 > 0).map(|c| (c.0, c.1)).collect();
-    assert!(windows.len() >= 2, "the workload writes several checkpoints, found {}", windows.len());
+    let cfg = Cfg { seed: 5, hot: 300, ops: 4000, trims: false };
+    // find the flash operations that wrote a checkpoint
+    let (_, tr, _, _) = run_cut(&cfg, None);
+    assert!(tr.ckpts.len() >= 2, "the workload writes several checkpoints, found {}", tr.ckpts.len());
     let mut cuts = 0;
-    for &(t0, t1) in windows.iter().take(3) {
-        let mut t = t0;
-        while t < t1 {
-            let (mut f, tr, ms) = run_cut(&cfg, t);
-            check(&mut f, &tr, t, "checkpoint window");
+    for &(f0, f1) in tr.ckpts.iter().take(3) {
+        for k in (f0..f1).step_by(2) {
+            let (mut f, tr, ms, rep) = run_cut(&cfg, Some(k as u32));
+            check(&mut f, &tr, Some(k as u32), "checkpoint window");
+            assert!(rep.torn_programs + rep.torn_erases == 1, "cut {k}: {rep:?}");
             assert!(ms.used_checkpoint || tr.ops < CKPT_INTERVAL_PAGES as u64 + 300, "a complete checkpoint is found or none was finished yet");
             cuts += 1;
-            t += 150_000;
         }
     }
     assert!(cuts > 10, "{cuts} cuts inside checkpoints");
@@ -226,9 +239,9 @@ fn a_cut_inside_a_checkpoint_leaves_a_complete_one() {
 fn mount_time_does_not_grow_with_the_data_on_the_drive() {
     let mut scanned = Vec::new();
     for passes in [1u64, 3, 6] {
-        let cfg = Cfg { seed: 21, hot: LOGICAL_BLOCKS as u32 / 2, ops: passes * 3000, step_ns: 120_000, trims: false };
-        let (mut f, tr, ms) = run_cut(&cfg, u64::MAX / 2);
-        check(&mut f, &tr, u64::MAX / 2, "bounded mount");
+        let cfg = Cfg { seed: 21, hot: LOGICAL_BLOCKS as u32 / 2, ops: passes * 3000, trims: false };
+        let (mut f, tr, ms, _) = run_cut(&cfg, None);
+        check(&mut f, &tr, None, "bounded mount");
         let programs = f.nand.stats.page_progs;
         assert!(ms.used_checkpoint);
         assert!(ms.blocks_probed as usize <= TOTAL_BLOCKS);
@@ -242,19 +255,14 @@ fn mount_time_does_not_grow_with_the_data_on_the_drive() {
 
 #[test]
 fn a_format_without_erase_stays_formatted() {
-    sim::run(async {
+    bo(async {
         let mut ftl = Ftl::new(Nand::new(3, 0));
-        let mut t = 1_000_000u64;
         for lba in 0..200u32 {
-            sleep_until_ns(t).await;
-            ftl.write(lba, &pat(lba, 1), t).await.unwrap();
-            t += 120_000;
+            ftl.write(lba, &pat(lba, 1)).await.unwrap();
         }
-        let done = ftl.format_namespace(t, false).await;
-        sleep_until_ns(done).await;
+        ftl.format_namespace(false).await;
         let mut nand = ftl.into_nand();
-        nand.power_cut(done + 1_000_000);
-        nand.reset_timing();
+        nand.power_cut();
         let mut f = Ftl::new(nand);
         let ms = f.mount().await;
         assert!(ms.used_checkpoint);
@@ -264,49 +272,50 @@ fn a_format_without_erase_stays_formatted() {
 
 // ---- the flash model ----------------------------------------------------------------------------------
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
-fn a_program_cut_short_is_torn_and_one_that_never_started_is_erased() {
+fn a_program_cut_short_is_torn_and_one_after_the_cut_is_undone() {
     let mut n = Nand::new(1, 0);
     let data = vec![0x3Cu8; PAGE_SIZE];
-    // two programs queued on the same die: the first is in its tPROG at the cut, the second has not begun
-    let (d0, s0) = n.program(0, &data, 5, 1, 0);
-    let (d1, s1) = n.program(1, &data, 6, 2, 0);
-    assert_eq!((s0, s1), (NandStatus::Ok, NandStatus::Ok));
-    assert!(d1 > d0);
-    let rep = n.power_cut(d0 - 100_000);
+    // the cut falls in the first program; the second comes after it and never reaches the cells
+    n.arm_cut(0);
+    let s0 = n.program(0, &data, 5, 1);
+    assert!(n.cut_gone());
+    let s1 = n.program(1, &data, 6, 2);
+    assert_eq!((s0, s1), (NandStatus::Ok, NandStatus::Ok), "the firmware does not know yet");
+    let rep = n.power_cut();
     assert_eq!((rep.torn_programs, rep.reverted_programs), (1, 1));
     assert!(n.oob(0).torn && n.oob(0).programmed);
     assert!(!n.oob(1).programmed, "the second page is erased again");
     assert_eq!(n.next_page(0), 1, "the torn page stays used, the next one is free");
     let mut b = vec![0u8; PAGE_SIZE];
-    assert_eq!(n.read(0, &mut b, 0).status, NandStatus::Uncorrectable);
+    assert_eq!(n.read(0, &mut b).status, NandStatus::Uncorrectable);
     // finished before the cut: intact
     let mut m = Nand::new(1, 0);
-    let (d, _) = m.program(0, &data, 5, 1, 0);
-    assert_eq!(m.power_cut(d).torn_programs, 0);
-    assert_eq!(m.read(0, &mut b, d).status, NandStatus::Ok);
+    m.arm_cut(1);
+    m.program(0, &data, 5, 1);
+    assert!(!m.cut_gone());
+    assert_eq!(m.power_cut().torn_programs, 0);
+    assert_eq!(m.read(0, &mut b).status, NandStatus::Ok);
     assert_eq!(b, data);
 }
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
-fn an_erase_cut_short_tears_the_block_and_one_that_never_started_is_undone() {
+fn an_erase_cut_short_tears_the_block_and_one_after_the_cut_is_undone() {
     let data = vec![0x11u8; PAGE_SIZE];
-    // an erase queued behind a program of the same die never starts: the block keeps its page
+    // an erase after the cut never happens: the block keeps its page
     let mut n = Nand::new(1, 0);
-    let (d, _) = n.program(0, &data, 9, 1, 0);
-    let (e, _) = n.erase(0, 0);
-    assert!(e > d);
-    let rep = n.power_cut(d);
+    n.arm_cut(0);
+    n.program(1 * PAGES_PER_BLOCK as u32, &data, 8, 1); // torn: the cut falls here
+    n.erase(0);
+    let rep = n.power_cut();
     assert_eq!((rep.reverted_erases, rep.torn_erases), (1, 0));
-    assert!(n.oob(0).programmed && !n.oob(0).torn);
     assert_eq!(n.pe_cycles(0), 0);
-    // an erase in progress tears the block
+    // an erase the cut falls in tears the block
     let mut m = Nand::new(1, 0);
-    m.program(0, &data, 9, 1, 0);
-    let (_, _) = m.erase(0, 1_000_000);
-    let rep = m.power_cut(1_000_000 + T_ERASE_NS / 2);
+    m.program(0, &data, 9, 1);
+    m.arm_cut(0);
+    m.erase(0);
+    let rep = m.power_cut();
     assert_eq!((rep.torn_erases, rep.reverted_erases), (1, 0));
     assert!(m.oob(0).torn && m.oob(5).torn);
     assert_eq!(m.next_page(0), PAGES_PER_BLOCK);
@@ -349,41 +358,6 @@ fn power_fail_with_hold_up_flushes_the_buffered_writes_and_is_clean() {
             assert_eq!(ssd.read(lba, 1, buf).await, ssd_dma_fw_embassy::Status::Success);
             assert_eq!(ssd.host_copy_out(buf, PAGE_SIZE), vec![0x40u8.wrapping_add(lba as u8); PAGE_SIZE]);
         }
-    }));
-}
-
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
-#[test]
-fn without_hold_up_the_buffered_writes_are_lost_and_the_shutdown_is_unsafe() {
-    let ssd = Ssd::new();
-    let rep = sim::run(ssd.drive(async {
-        write_pages(&ssd, 24, 0x40).await;
-        ssd.power_fail().await
-    }));
-    assert!(!rep.plp);
-    let ssd = ssd.power_cycle();
-    let kept = mapped_count(&ssd, 24);
-    assert!(kept < 24, "writes still in the buffer cannot survive without hold-up energy (kept {kept})");
-    sim::run(ssd.drive(async {
-        assert_eq!(ssd.smart_log(false).await.unwrap().unsafe_shutdowns, 1);
-    }));
-}
-
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
-#[test]
-fn a_hold_up_budget_that_is_too_short_is_reported_and_costs_the_tail() {
-    let ssd = Ssd::new();
-    ssd.set_plp(true);
-    ssd.set_plp_budget_ns(40_000); // 40 us: less than one program
-    let rep = sim::run(ssd.drive(async {
-        write_pages(&ssd, 24, 0x40).await;
-        ssd.power_fail().await
-    }));
-    assert!(rep.plp && !rep.in_budget, "{rep:?}");
-    let ssd = ssd.power_cycle();
-    assert!(mapped_count(&ssd, 24) < 24);
-    sim::run(ssd.drive(async {
-        assert_eq!(ssd.smart_log(false).await.unwrap().unsafe_shutdowns, 1);
     }));
 }
 

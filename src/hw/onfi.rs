@@ -3,7 +3,7 @@
 //! **Everything in this file is the simulator's.**  The command bytes (`00h-30h` read, `80h-10h` program, `60h-D0h` erase, `70h` status, `90h` read ID,
 //! `ECh` read parameter page, `EFh`/`EEh` set / get features, `31h`/`3Fh` cache read, `15h` cache program, `32h`/`11h` multi-plane) and the shape of
 //! the parameter page are written from memory of the ONFI specification, not checked against it.  The vendor extras (read-retry feature address and
-//! offset tables, suspend and resume command codes, timing numbers, error model) are **made up** for two fictional vendors: real parts differ and
+//! offset tables, error model) are **made up** for two fictional vendors: real parts differ and
 //! need their datasheets and the vendor's NDA tables.  The point is to give the controller layer (`nandctl.rs`) something to drive that behaves like a
 //! chip, so its sequences, arbitration and recovery paths can be tested.
 //!
@@ -16,14 +16,14 @@
 //!   the array operation on the current one;
 //! * a **raw bit-error** model: a page read returns the stored bits with some flipped; the count grows with the block's wear, and depends on the *read
 //!   level* the controller selected through the vendor's set-feature (the "retry" table): the right level for a worn block gives the fewest errors;
-//! * **suspend / resume** of a running program or erase so a read can go first;
-//! * a power cut leaves a program in progress as a torn page, an erase in progress as a torn block, and a cache-program page that had not started
-//!   as erased.
+//! * operations complete at once (there is no timing model): the status register always reads ready;
+//! * a power cut armed by operation count ([`SimChip::arm_cut`], as `nand.rs`) tears the program or erase it falls in and undoes the later ones.
 
 use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::config::*;
+use crate::nand::CutAct;
 
 /// Spare bytes per page.
 pub const SPARE_SIZE: usize = 160;
@@ -67,18 +67,6 @@ pub struct Profile {
     pub name: &'static str,
     /// Read ID bytes: manufacturer, device, three more.
     pub id: [u8; 5],
-    pub t_r_ns: u64,
-    pub t_prog_ns: u64,
-    pub t_bers_ns: u64,
-    /// Busy after a cache read / program command (`31h`, `15h`) before the register is free.
-    pub t_cbsy_ns: u64,
-    /// Busy after the plane-queueing commands (`11h`, `32h`).
-    pub t_dbsy_ns: u64,
-    pub t_suspend_ns: u64,
-    pub t_resume_ns: u64,
-    /// Vendor command bytes.
-    pub cmd_suspend: u8,
-    pub cmd_resume: u8,
     /// Feature address the read level is set through, and the table of 4-byte parameters, one per level (level 0 = default).
     pub retry_feature: u8,
     pub retry_table: &'static [[u8; 4]],
@@ -92,29 +80,15 @@ pub struct Profile {
     pub ecc_bits: u8,
     pub cache_ops: bool,
     pub multi_plane: bool,
-    pub suspend: bool,
-    /// The interface runs in Toggle mode (timing only here: cycle time and double data rate; the command set is the same in this model).
-    pub toggle: bool,
-    /// Time of one command / address cycle on the bus, and of one data byte pair.
-    pub cycle_ns: u64,
 }
 
 const RETRY_A: [[u8; 4]; 6] = [[0x00, 0x00, 0x00, 0x00], [0x02, 0x04, 0x02, 0x00], [0x04, 0x08, 0x04, 0x00], [0xFE, 0xFC, 0xFE, 0x00], [0xFC, 0xF8, 0xFC, 0x00], [0xFA, 0xF4, 0xFA, 0x00]];
 const RETRY_B: [[u8; 4]; 4] = [[0x00, 0x00, 0x00, 0x00], [0x01, 0x01, 0x00, 0x00], [0x02, 0x02, 0x01, 0x00], [0x03, 0x03, 0x02, 0x01]];
 
-/// Fictional vendor A: ONFI-style, read level through feature `89h`, six levels, suspend `B0h` / resume `D0h`.
+/// Fictional vendor A: ONFI-style, read level through feature `89h`, six levels.
 pub const VENDOR_A: Profile = Profile {
     name: "SimFlash-A (ONFI)",
     id: [0xA5, 0x3C, 0x00, 0x26, 0x64],
-    t_r_ns: T_READ_NS,
-    t_prog_ns: T_PROG_NS,
-    t_bers_ns: T_ERASE_NS,
-    t_cbsy_ns: crate::config::model(3_000),
-    t_dbsy_ns: crate::config::model(500),
-    t_suspend_ns: crate::config::model(20_000),
-    t_resume_ns: crate::config::model(10_000),
-    cmd_suspend: 0xB0,
-    cmd_resume: 0xD0,
     retry_feature: 0x89,
     retry_table: &RETRY_A,
     rber_base_milli: RBER_BASE_MILLI,
@@ -124,24 +98,12 @@ pub const VENDOR_A: Profile = Profile {
     ecc_bits: 8,
     cache_ops: true,
     multi_plane: true,
-    suspend: true,
-    toggle: false,
-    cycle_ns: crate::config::model(10),
 };
 
-/// Fictional vendor B: Toggle interface, a different feature address and table, four levels, other suspend codes, no multi-plane read.
+/// Fictional vendor B: a different feature address and table, four levels.
 pub const VENDOR_B: Profile = Profile {
-    name: "SimFlash-B (Toggle)",
+    name: "SimFlash-B",
     id: [0xB7, 0x4D, 0x10, 0x16, 0x42],
-    t_r_ns: crate::config::model(70_000),
-    t_prog_ns: crate::config::model(600_000),
-    t_bers_ns: crate::config::model(4_500_000),
-    t_cbsy_ns: crate::config::model(4_000),
-    t_dbsy_ns: crate::config::model(700),
-    t_suspend_ns: crate::config::model(30_000),
-    t_resume_ns: crate::config::model(15_000),
-    cmd_suspend: 0xB1,
-    cmd_resume: 0xB2,
     retry_feature: 0xA0,
     retry_table: &RETRY_B,
     rber_base_milli: 300,
@@ -151,9 +113,6 @@ pub const VENDOR_B: Profile = Profile {
     ecc_bits: 8,
     cache_ops: true,
     multi_plane: true,
-    suspend: true,
-    toggle: true,
-    cycle_ns: crate::config::model(5),
 };
 
 /// The profiles this firmware knows, picked by the manufacturer and device bytes of the read ID.
@@ -182,7 +141,7 @@ pub fn build_param_page(p: &Profile) -> [u8; 256] {
     b[4] = 0x20; // revision: 2.x (bit 5 of the 16-bit field)
     let features: u16 = (1 << 1) | (1 << 3) | if p.multi_plane { 1 << 4 } else { 0 }; // multiple LUN, interleaved, multi-plane
     b[6..8].copy_from_slice(&features.to_le_bytes());
-    let opt: u16 = (p.cache_ops as u16) | ((p.cache_ops as u16) << 1) | ((p.suspend as u16) << 7);
+    let opt: u16 = (p.cache_ops as u16) | ((p.cache_ops as u16) << 1);
     b[8..10].copy_from_slice(&opt.to_le_bytes());
     pad_str(&mut b[32..44], "SIMFLASH");
     pad_str(&mut b[44..64], p.name);
@@ -199,9 +158,7 @@ pub fn build_param_page(p: &Profile) -> [u8; 256] {
     b[107] = 1; // guaranteed valid blocks at the beginning
     b[112] = p.ecc_bits;
     b[113] = 1; // multi-plane address bits
-    b[133..135].copy_from_slice(&((p.t_prog_ns / 1000) as u16).to_le_bytes());
-    b[135..137].copy_from_slice(&((p.t_bers_ns / 1000) as u16).to_le_bytes());
-    b[137..139].copy_from_slice(&((p.t_r_ns / 1000) as u16).to_le_bytes());
+    // bytes 133-138 (tPROG, tBERS, tR) stay 0: the simulated die has no timing
     let crc = param_crc(&b[..254]);
     b[254..256].copy_from_slice(&crc.to_le_bytes());
     b
@@ -213,22 +170,10 @@ fn pad_str(dst: &mut [u8], s: &str) {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Kind {
-    Program,
-    Erase,
-}
-
-/// An array operation the die has accepted.
-#[derive(Clone, Copy, Debug)]
-struct Op {
-    kind: Kind,
-    start: u64,
-    end: u64,
-    planes: u8,
-    blk: [u32; PLANES],
-    page: [u16; PLANES],
-    failed: bool,
+/// An operation after the power was gone (see `arm_cut`), to be undone at the power cut.
+enum Undo {
+    Program { blk: usize, page: usize },
+    Erase { blk: usize, st: BlkState, data: Vec<u8>, spare: Vec<u8> },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -291,13 +236,10 @@ pub struct SimChip {
     feat_buf: [u8; 4],
     features: [[u8; 4]; 256],
     level: u8,
-    // timing
-    array_end: u64,
-    reg_ready: u64,
     fail: bool,
     last_read: Option<(u32, u16)>, // block and page the data register holds, for cache read
-    ops: [Option<Op>; 4],
-    suspended: Option<(Op, u64)>,
+    cut: crate::nand::CutArm,
+    undo: Vec<Undo>,
     pub stats: ChipStats,
 }
 
@@ -308,8 +250,6 @@ pub struct ChipStats {
     pub erases: u64,
     pub multi_plane_ops: u64,
     pub cache_ops: u64,
-    pub suspends: u64,
-    pub resumes: u64,
     pub raw_bits_flipped: u64,
 }
 
@@ -341,12 +281,10 @@ impl SimChip {
             feat_buf: [0; 4],
             features: [[0; 4]; 256],
             level: 0,
-            array_end: 0,
-            reg_ready: 0,
             fail: false,
             last_read: None,
-            ops: [None; 4],
-            suspended: None,
+            cut: crate::nand::CutArm::default(),
+            undo: Vec::new(),
             stats: ChipStats::default(),
         };
         for &b in factory_bad {
@@ -376,13 +314,10 @@ impl SimChip {
 
     // ---- the pins ----
 
-    /// A command cycle completed at time `t`.
-    pub fn cmd(&mut self, c: u8, t: u64) {
-        if self.prof.suspend && c == self.prof.cmd_suspend && c != C_ERASE_CONFIRM {
-            return self.suspend(t);
-        }
+    /// A command cycle.
+    pub fn cmd(&mut self, c: u8) {
         match c {
-            C_RESET => self.reset(t),
+            C_RESET => self.reset(),
             C_STATUS => self.out = Out::Status,
             C_READ_ID => {
                 self.mode = Mode::Id;
@@ -410,12 +345,11 @@ impl SimChip {
             C_READ_MP => {
                 self.rows[self.nrows.min(PLANES - 1)] = self.cur_row;
                 self.nrows = (self.nrows + 1).min(PLANES);
-                self.reg_ready = t + self.prof.t_dbsy_ns;
                 self.mode = Mode::Idle;
             }
-            C_READ_CONFIRM => self.start_read(t),
-            C_READ_CACHE_SEQ => self.cache_read(t, true),
-            C_READ_CACHE_END => self.cache_read(t, false),
+            C_READ_CONFIRM => self.start_read(),
+            C_READ_CACHE_SEQ => self.cache_read(true),
+            C_READ_CACHE_END => self.cache_read(false),
             C_COL_CHANGE => {
                 self.mode = Mode::ColAddr;
                 self.addr_n = 0;
@@ -432,27 +366,20 @@ impl SimChip {
                 self.mode = Mode::ProgAddr;
                 self.addr_n = 0;
             }
-            C_PROGRAM_MP => self.queue_program_plane(t),
-            C_PROGRAM_CACHE => self.program(t, true),
-            C_PROGRAM_CONFIRM => self.program(t, false),
+            C_PROGRAM_MP => self.queue_program_plane(),
+            C_PROGRAM_CACHE => self.program(true),
+            C_PROGRAM_CONFIRM => self.program(false),
             C_ERASE => {
                 self.mode = Mode::EraseAddr;
                 self.addr_n = 0;
             }
-            C_ERASE_CONFIRM => {
-                if self.suspended.is_some() && self.prof.cmd_resume == C_ERASE_CONFIRM && self.mode != Mode::EraseAddr && self.nrows == 0 {
-                    self.resume(t);
-                } else {
-                    self.erase(t);
-                }
-            }
-            x if self.prof.suspend && x == self.prof.cmd_resume => self.resume(t),
+            C_ERASE_CONFIRM => self.erase(),
             _ => {}
         }
     }
 
-    /// Address cycles completed at time `t`.
-    pub fn addr(&mut self, a: &[u8], _t: u64) {
+    /// Address cycles.
+    pub fn addr(&mut self, a: &[u8]) {
         for &b in a {
             match self.mode {
                 Mode::ReadAddr | Mode::ProgAddr | Mode::ColAddrMp => {
@@ -515,7 +442,7 @@ impl SimChip {
     }
 
     /// Data into the die (program data, feature parameters).
-    pub fn data_in(&mut self, d: &[u8], t: u64) {
+    pub fn data_in(&mut self, d: &[u8]) {
         match self.mode {
             Mode::ProgAddr => {
                 let plane = (self.cur_row >> ROW_PAGE_BITS) as usize & 1;
@@ -535,7 +462,6 @@ impl SimChip {
                     if self.feat_addr == self.prof.retry_feature {
                         self.level = self.prof.retry_table.iter().position(|e| *e == self.feat_buf).unwrap_or(0) as u8;
                     }
-                    self.array_end = self.array_end.max(t); // tFEAT is short; the controller waits on status
                 }
                 self.mode = Mode::Idle;
             }
@@ -544,11 +470,11 @@ impl SimChip {
     }
 
     /// Data out of the die: status, ID, parameter page, features, or the selected page register from the current column.
-    pub fn data_out(&mut self, o: &mut [u8], t: u64) {
+    pub fn data_out(&mut self, o: &mut [u8]) {
         match self.out {
             Out::Status => {
                 if let Some(b) = o.first_mut() {
-                    *b = self.status(t);
+                    *b = self.status();
                 }
             }
             Out::Id => {
@@ -581,28 +507,13 @@ impl SimChip {
         }
     }
 
-    pub fn status(&self, t: u64) -> u8 {
-        let mut s = ST_WP;
-        if t >= self.reg_ready {
-            s |= ST_RDY;
-        }
-        if t >= self.array_end && self.suspended.is_none() {
-            s |= ST_ARDY;
-        }
+    /// The status byte: always ready (operations complete at once), the fail bit of the last program / erase.
+    pub fn status(&self) -> u8 {
+        let mut s = ST_WP | ST_RDY | ST_ARDY;
         if self.fail {
             s |= ST_FAIL;
         }
         s
-    }
-
-    /// The R/B# pin: when the die can take a new command (array idle, or suspended with the suspend done).
-    pub fn array_ready_at(&self) -> u64 {
-        self.array_end
-    }
-
-    /// When the registers can be read or loaded.
-    pub fn reg_ready_at(&self) -> u64 {
-        self.reg_ready
     }
 
     // ---- the operations ----
@@ -641,7 +552,7 @@ impl SimChip {
         }
     }
 
-    fn start_read(&mut self, t: u64) {
+    fn start_read(&mut self) {
         let (blk0, page0) = Self::row_split(self.cur_row);
         let mut n = self.nrows;
         if n < PLANES {
@@ -649,7 +560,6 @@ impl SimChip {
             n += 1;
         }
         self.nrows = 0;
-        let start = t.max(self.array_end);
         for i in 0..n {
             let (blk, page) = Self::row_split(self.rows[i]);
             if blk < BLOCKS_PER_DIE && page < PAGES_PER_BLOCK {
@@ -664,8 +574,6 @@ impl SimChip {
         }
         self.stats.reads += n as u64;
         self.last_read = Some((blk0 as u32, page0 as u16));
-        self.array_end = start + self.prof.t_r_ns;
-        self.reg_ready = self.array_end;
         self.out_plane = blk0 & 1;
         self.col = self.cur_col;
         self.out = Out::Page;
@@ -673,11 +581,10 @@ impl SimChip {
     }
 
     /// `31h`: move the data register to the cache register and start reading the next page of the block; `3Fh`: just move it.
-    fn cache_read(&mut self, t: u64, next: bool) {
+    fn cache_read(&mut self, next: bool) {
         let Some((blk, page)) = self.last_read else { return };
         let (blk, page) = (blk as usize, page as usize);
         let p = blk & 1;
-        let start = t.max(self.array_end); // the page being read must have finished
         self.creg[p].copy_from_slice(&self.preg[p]);
         self.out_plane = p;
         self.col = 0;
@@ -686,24 +593,19 @@ impl SimChip {
         if next && page + 1 < PAGES_PER_BLOCK {
             self.load_register(p, blk, page + 1);
             self.last_read = Some((blk as u32, page as u16 + 1));
-            self.reg_ready = start + self.prof.t_cbsy_ns;
-            self.array_end = start + self.prof.t_r_ns;
         } else {
             self.last_read = None;
-            self.reg_ready = start + self.prof.t_cbsy_ns;
-            self.array_end = start;
         }
     }
 
-    fn queue_program_plane(&mut self, t: u64) {
+    fn queue_program_plane(&mut self) {
         self.rows[self.nrows.min(PLANES - 1)] = self.cur_row;
         self.nrows = (self.nrows + 1).min(PLANES);
-        self.reg_ready = t + self.prof.t_dbsy_ns;
         self.mode = Mode::Idle;
         self.stats.multi_plane_ops += 1;
     }
 
-    fn program(&mut self, t: u64, cache: bool) {
+    fn program(&mut self, cache: bool) {
         let mut n = self.nrows;
         if n < PLANES {
             self.rows[n] = self.cur_row;
@@ -711,14 +613,13 @@ impl SimChip {
         }
         self.nrows = 0;
         self.mode = Mode::Idle;
-        let start = t.max(self.array_end);
-        let mut op = Op { kind: Kind::Program, start, end: start + self.prof.t_prog_ns, planes: 0, blk: [0; PLANES], page: [0; PLANES], failed: false };
-        self.fail = false;
+        let act = self.cut.op();
+        let mut failed = false;
         for i in 0..n {
             let (blk, page) = Self::row_split(self.rows[i]);
             let plane = blk & 1;
             if blk >= BLOCKS_PER_DIE || page >= PAGES_PER_BLOCK || self.blk[blk].bad || page != self.blk[blk].next_page as usize {
-                op.failed = true; // out of order, bad block, out of range: the chip rejects it
+                failed = true; // out of order, bad block, out of range: the chip rejects it
                 continue;
             }
             let ppn = blk * PAGES_PER_BLOCK + page;
@@ -726,7 +627,7 @@ impl SimChip {
             self.stats.programs += 1;
             if self.blk[blk].fail_next {
                 self.blk[blk].fail_next = false;
-                op.failed = true;
+                failed = true;
             }
             for (d, s) in self.data[ppn * PAGE_SIZE..(ppn + 1) * PAGE_SIZE].iter_mut().zip(&self.creg[plane][..PAGE_SIZE]) {
                 *d = !*s;
@@ -734,38 +635,47 @@ impl SimChip {
             for (d, s) in self.spare[ppn * SPARE_SIZE..(ppn + 1) * SPARE_SIZE].iter_mut().zip(&self.creg[plane][PAGE_SIZE..]) {
                 *d = !*s;
             }
-            op.blk[plane] = blk as u32;
-            op.page[plane] = page as u16;
-            op.planes |= 1 << plane;
+            match act {
+                CutAct::Run => {}
+                CutAct::Tear => {
+                    self.scramble(ppn);
+                    self.cut.report.torn_programs += 1;
+                }
+                CutAct::Undo => self.undo.push(Undo::Program { blk, page }),
+            }
         }
         for r in self.creg.iter_mut() {
             r.fill(0xFF);
         }
-        self.fail = op.failed;
-        self.array_end = op.end;
-        self.reg_ready = if cache { start + self.prof.t_cbsy_ns } else { op.end };
+        self.fail = failed;
         if cache {
             self.stats.cache_ops += 1;
         }
-        self.note(op);
     }
 
-    fn erase(&mut self, t: u64) {
+    fn erase(&mut self) {
         let n = self.nrows;
         self.nrows = 0;
         self.mode = Mode::Idle;
-        let start = t.max(self.array_end);
-        let mut op = Op { kind: Kind::Erase, start, end: start + self.prof.t_bers_ns, planes: 0, blk: [0; PLANES], page: [0; PLANES], failed: false };
-        self.fail = false;
+        let act = self.cut.op();
+        let mut failed = false;
         for i in 0..n {
             let (blk, _) = Self::row_split(self.rows[i]);
             if blk >= BLOCKS_PER_DIE || self.blk[blk].bad {
-                op.failed = true;
+                failed = true;
                 continue;
+            }
+            let b = blk * PAGES_PER_BLOCK;
+            if act == CutAct::Undo {
+                self.undo.push(Undo::Erase {
+                    blk,
+                    st: self.blk[blk],
+                    data: self.data[b * PAGE_SIZE..(b + PAGES_PER_BLOCK) * PAGE_SIZE].to_vec(),
+                    spare: self.spare[b * SPARE_SIZE..(b + PAGES_PER_BLOCK) * SPARE_SIZE].to_vec(),
+                });
             }
             self.blk[blk].pe += 1;
             self.stats.erases += 1;
-            let b = blk * PAGES_PER_BLOCK;
             self.data[b * PAGE_SIZE..(b + PAGES_PER_BLOCK) * PAGE_SIZE].fill(0);
             self.spare[b * SPARE_SIZE..(b + PAGES_PER_BLOCK) * SPARE_SIZE].fill(0);
             self.injected[b..b + PAGES_PER_BLOCK].fill(0);
@@ -773,117 +683,69 @@ impl SimChip {
             self.blk[blk].best_level = 0;
             if self.blk[blk].pe > self.endurance {
                 self.blk[blk].bad = true;
-                op.failed = true;
+                failed = true;
+            } else if act == CutAct::Tear {
+                for p in 0..PAGES_PER_BLOCK {
+                    self.scramble(b + p);
+                }
+                self.blk[blk].next_page = PAGES_PER_BLOCK as u16; // nothing to program until it is erased again
+                self.cut.report.torn_erases += 1;
             }
-            let plane = blk & 1;
-            op.blk[plane] = blk as u32;
-            op.planes |= 1 << plane;
         }
         if n > 1 {
             self.stats.multi_plane_ops += 1;
         }
-        self.fail = op.failed;
-        self.array_end = op.end;
-        self.reg_ready = op.end;
-        self.note(op);
+        self.fail = failed;
     }
 
-    fn note(&mut self, op: Op) {
-        // keep the last four operations for a power cut; an older one has certainly finished
-        for i in (1..4).rev() {
-            self.ops[i] = self.ops[i - 1];
-        }
-        self.ops[0] = Some(op);
-    }
-
-    fn suspend(&mut self, t: u64) {
-        if let Some(op) = self.ops[0] {
-            if t < op.end && t >= op.start && self.suspended.is_none() {
-                self.suspended = Some((op, op.end - t));
-                self.ops[0].as_mut().unwrap().end = u64::MAX; // unknown until resumed: a power cut finds it unfinished
-                self.array_end = t + self.prof.t_suspend_ns;
-                self.reg_ready = self.array_end;
-                self.stats.suspends += 1;
-            }
-        }
-    }
-
-    fn resume(&mut self, t: u64) {
-        if let Some((op, remaining)) = self.suspended.take() {
-            let start = t.max(self.array_end);
-            let end = start + self.prof.t_resume_ns + remaining;
-            if let Some(o) = self.ops[0].as_mut() {
-                o.end = end;
-            }
-            let _ = op;
-            self.array_end = end;
-            self.reg_ready = end;
-            self.stats.resumes += 1;
-        }
-    }
-
-    fn reset(&mut self, t: u64) {
-        self.cut(t); // whatever the array was doing is abandoned
+    fn reset(&mut self) {
         self.mode = Mode::Idle;
         self.out = Out::None;
         self.nrows = 0;
         self.level = 0;
         self.features = [[0; 4]; 256];
-        self.suspended = None;
         self.fail = false;
         self.last_read = None;
-        self.array_end = t + 5_000;
-        self.reg_ready = self.array_end;
     }
 
     // ---- power ----
 
-    /// Power is lost at `t`: what the array was doing is cut short.  Returns (torn programs, reverted programs, torn erases).
-    pub fn power_cut(&mut self, t: u64) -> (u32, u32, u32) {
-        self.cut(t)
+    /// Arm a power cut: the next `n` programs / erases complete, the one after is cut short (a multi-plane operation is one), the later ones are
+    /// undone by [`SimChip::power_cut`].
+    pub fn arm_cut(&mut self, n: u32) {
+        self.cut.arm(n);
+        self.undo.clear();
     }
 
-    fn cut(&mut self, t: u64) -> (u32, u32, u32) {
-        let (mut tp, mut rp, mut te) = (0, 0, 0);
-        let ops = self.ops;
-        for op in ops.iter().flatten() {
-            if op.end <= t {
-                continue;
-            }
-            for plane in 0..PLANES {
-                if op.planes & (1 << plane) == 0 {
-                    continue;
+    /// The power went while another die was working: every later program / erase here is undone at the power cut.
+    pub fn power_gone(&mut self) {
+        self.cut.set_gone();
+        self.undo.clear();
+    }
+
+    /// Power is lost.  Returns (torn programs, reverted programs, torn erases).
+    pub fn power_cut(&mut self) -> (u32, u32, u32) {
+        let mut undo = core::mem::take(&mut self.undo);
+        while let Some(u) = undo.pop() {
+            match u {
+                Undo::Program { blk, page } => {
+                    let ppn = blk * PAGES_PER_BLOCK + page;
+                    self.data[ppn * PAGE_SIZE..(ppn + 1) * PAGE_SIZE].fill(0);
+                    self.spare[ppn * SPARE_SIZE..(ppn + 1) * SPARE_SIZE].fill(0);
+                    self.blk[blk].next_page = self.blk[blk].next_page.min(page as u16);
+                    self.cut.report.reverted_programs += 1;
                 }
-                let blk = op.blk[plane] as usize;
-                match op.kind {
-                    Kind::Program => {
-                        let page = op.page[plane] as usize;
-                        let ppn = blk * PAGES_PER_BLOCK + page;
-                        if op.start >= t {
-                            // never started: the page is still erased
-                            self.data[ppn * PAGE_SIZE..(ppn + 1) * PAGE_SIZE].fill(0);
-                            self.spare[ppn * SPARE_SIZE..(ppn + 1) * SPARE_SIZE].fill(0);
-                            self.blk[blk].next_page = self.blk[blk].next_page.min(page as u16);
-                            rp += 1;
-                        } else {
-                            self.scramble(ppn);
-                            tp += 1;
-                        }
-                    }
-                    Kind::Erase => {
-                        let b = blk * PAGES_PER_BLOCK;
-                        for p in 0..PAGES_PER_BLOCK {
-                            self.scramble(b + p);
-                        }
-                        self.blk[blk].next_page = PAGES_PER_BLOCK as u16; // nothing to program until it is erased again
-                        te += 1;
-                    }
+                Undo::Erase { blk, st, data, spare } => {
+                    let b = blk * PAGES_PER_BLOCK;
+                    self.data[b * PAGE_SIZE..(b + PAGES_PER_BLOCK) * PAGE_SIZE].copy_from_slice(&data);
+                    self.spare[b * SPARE_SIZE..(b + PAGES_PER_BLOCK) * SPARE_SIZE].copy_from_slice(&spare);
+                    self.blk[blk] = st;
+                    self.cut.report.reverted_erases += 1;
                 }
             }
         }
-        self.ops = [None; 4];
-        self.suspended = None;
-        (tp, rp, te)
+        let r = self.cut.take();
+        (r.torn_programs, r.reverted_programs, r.torn_erases)
     }
 
     fn scramble(&mut self, ppn: usize) {
@@ -898,24 +760,20 @@ impl SimChip {
         // the factory marker byte must stay what it was: a cut does not make a block bad
     }
 
-    /// Power cycle: the registers and timing restart, the cells keep their contents.
+    /// Power cycle: the registers restart, the cells keep their contents.
     pub fn power_on(&mut self) {
         self.mode = Mode::Idle;
         self.out = Out::None;
         self.nrows = 0;
         self.level = 0;
         self.features = [[0; 4]; 256];
-        self.array_end = 0;
-        self.reg_ready = 0;
         self.fail = false;
         self.last_read = None;
-        self.suspended = None;
-        self.ops = [None; 4];
     }
 
     // ---- test and model access ----
 
-    /// The page's stored bytes, without errors or timing: (data, spare).
+    /// The page's stored bytes, without errors: (data, spare).
     pub fn peek(&self, blk: usize, page: usize, data: &mut [u8], spare: &mut [u8]) {
         let ppn = blk * PAGES_PER_BLOCK + page;
         for (d, s) in data.iter_mut().zip(&self.data[ppn * PAGE_SIZE..(ppn + 1) * PAGE_SIZE]) {
@@ -966,33 +824,33 @@ impl SimChip {
     }
 }
 
-/// One chip enable of a NAND bus, as the controller sees it: the cycle-level interface.  The controller (`nandctl.rs`) decides *when* each
-/// cycle happens (it owns the bus); the chip says when it is ready.  A driver for real flash implements this over the controller's pins or peripheral;
-/// the hooks at the end are for the simulator and default to doing nothing.
+/// One chip enable of a NAND bus, as the controller sees it: the cycle-level interface.  A driver for real flash implements this over the
+/// controller's pins or peripheral (and waits on the status register or R/B# itself); the hooks at the end are for the simulator and default to
+/// doing nothing.
 pub trait NandChip {
-    /// A command cycle, completed at time `t`.
-    fn cmd(&mut self, c: u8, t: u64);
-    /// Address cycles, completed at `t`.
-    fn addr(&mut self, a: &[u8], t: u64);
+    /// A command cycle.
+    fn cmd(&mut self, c: u8);
+    /// Address cycles.
+    fn addr(&mut self, a: &[u8]);
     /// Data to the chip.
-    fn data_in(&mut self, d: &[u8], t: u64);
+    fn data_in(&mut self, d: &[u8]);
     /// Data from the chip (status, ID, parameter page, a page register).
-    fn data_out(&mut self, o: &mut [u8], t: u64);
-    /// The status byte as read at `t`.
-    fn status(&self, t: u64) -> u8;
-    /// R/B#: when the array is idle and a new command is accepted.
-    fn array_ready_at(&self) -> u64;
-    /// When the page registers may be read or loaded (earlier than the array in cache operations).
-    fn reg_ready_at(&self) -> u64;
+    fn data_out(&mut self, o: &mut [u8]);
+    /// The status byte.
+    fn status(&self) -> u8;
 
     // ---- simulation hooks ----
-    /// Power is lost at `t` (returns torn programs, reverted programs, torn erases).
-    fn power_cut(&mut self, _t: u64) -> (u32, u32, u32) {
+    /// Power is lost (returns torn programs, reverted programs, torn erases).
+    fn power_cut(&mut self) -> (u32, u32, u32) {
         (0, 0, 0)
     }
-    /// Power came back: registers and timing restart.
+    /// Arm a power cut after `n` more programs / erases of this chip.
+    fn arm_cut(&mut self, _n: u32) {}
+    /// The power went (another chip's operation was cut): every later program / erase of this chip is undone at the power cut.
+    fn power_gone(&mut self) {}
+    /// Power came back: the registers restart.
     fn power_on(&mut self) {}
-    /// The stored bytes of a page, free of read errors and without timing.  `false`: the chip cannot (the controller then cannot rebuild its map).
+    /// The stored bytes of a page, free of read errors.  `false`: the chip cannot (the controller then cannot rebuild its map).
     fn peek(&self, _blk: usize, _page: usize, _data: &mut [u8], _spare: &mut [u8]) -> bool {
         false
     }
@@ -1005,29 +863,29 @@ pub trait NandChip {
 }
 
 impl NandChip for SimChip {
-    fn cmd(&mut self, c: u8, t: u64) {
-        SimChip::cmd(self, c, t)
+    fn cmd(&mut self, c: u8) {
+        SimChip::cmd(self, c)
     }
-    fn addr(&mut self, a: &[u8], t: u64) {
-        SimChip::addr(self, a, t)
+    fn addr(&mut self, a: &[u8]) {
+        SimChip::addr(self, a)
     }
-    fn data_in(&mut self, d: &[u8], t: u64) {
-        SimChip::data_in(self, d, t)
+    fn data_in(&mut self, d: &[u8]) {
+        SimChip::data_in(self, d)
     }
-    fn data_out(&mut self, o: &mut [u8], t: u64) {
-        SimChip::data_out(self, o, t)
+    fn data_out(&mut self, o: &mut [u8]) {
+        SimChip::data_out(self, o)
     }
-    fn status(&self, t: u64) -> u8 {
-        SimChip::status(self, t)
+    fn status(&self) -> u8 {
+        SimChip::status(self)
     }
-    fn array_ready_at(&self) -> u64 {
-        SimChip::array_ready_at(self)
+    fn power_cut(&mut self) -> (u32, u32, u32) {
+        SimChip::power_cut(self)
     }
-    fn reg_ready_at(&self) -> u64 {
-        SimChip::reg_ready_at(self)
+    fn arm_cut(&mut self, n: u32) {
+        SimChip::arm_cut(self, n)
     }
-    fn power_cut(&mut self, t: u64) -> (u32, u32, u32) {
-        SimChip::power_cut(self, t)
+    fn power_gone(&mut self) {
+        SimChip::power_gone(self)
     }
     fn power_on(&mut self) {
         SimChip::power_on(self)

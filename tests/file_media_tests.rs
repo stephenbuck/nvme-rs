@@ -153,21 +153,19 @@ fn an_ftl_on_the_file_finds_its_data_after_the_file_is_closed_and_opened_again()
         let nand = Cached::attach(FileNand::create(&t.0).unwrap()).await;
         let mut ftl = Ftl::new(nand);
         let mut x = 5u64;
-        let mut tm = 1_000_000u64;
         for i in 0..3500u32 {
             x ^= x << 13;
             x ^= x >> 7;
             x ^= x << 17;
             let lba = (x % n as u64) as u32;
             let v = (i % 250) as u8 + 1;
-            tm = tm.max(ftl.write(lba, &vec![v; PAGE_SIZE], tm).await.unwrap()) + 1;
+            ftl.write(lba, &vec![v; PAGE_SIZE]).await.unwrap();
             want[lba as usize] = v;
             if i % 30 == 29 {
-                while ftl.bg_needed() && ftl.background(tm).await.is_some() {}
+                while ftl.bg_needed() && ftl.background().await {}
             }
         }
-        tm = ftl.flush_meta(tm).await.unwrap();
-        let _ = tm;
+        ftl.flush_meta().await.unwrap();
         let mut f = ftl.into_nand().into_driver();
         f.sync().unwrap();
         drop(f);
@@ -192,9 +190,8 @@ fn a_page_torn_in_the_file_is_skipped_at_mount() {
     bo(async {
         let nand = Cached::attach(FileNand::create(&t.0).unwrap()).await;
         let mut ftl = Ftl::new(nand);
-        let mut tm = 1_000_000u64;
         for lba in 0..50u32 {
-            tm = tm.max(ftl.write(lba, &vec![lba as u8 + 1; PAGE_SIZE], tm).await.unwrap()) + 1;
+            ftl.write(lba, &vec![lba as u8 + 1; PAGE_SIZE]).await.unwrap();
         }
         let victim = ftl.lookup(49).unwrap();
         let mut f = ftl.into_nand().into_driver();
@@ -237,21 +234,4 @@ fn the_whole_firmware_runs_on_a_file_and_survives_a_power_cycle() {
             assert!(ssd.host_copy_out(hb, 8 * PAGE_SIZE).iter().all(|&b| b == 0x20 + last_round), "region {k}");
         }
     });
-}
-
-#[test]
-fn latency_makes_the_file_behave_like_a_slow_chip_on_the_firmware_clock() {
-    let t = Tmp::new("lat");
-    let nand = bo(Cached::attach(FileNand::create(&t.0).unwrap().with_latency(50_000, 400_000, 3_000_000)));
-    let ssd = Ssd::with_media(Box::new(Ftl::new(nand)), NvmeVersion::default());
-    let spent = common::run(&ssd, async {
-        let hb = ssd.host_alloc(PAGE_SIZE);
-        ssd.host_fill(hb, PAGE_SIZE, 0x77);
-        let t0 = ssd_dma_fw_embassy::time::now_ns();
-        assert_eq!(ssd.write(0, 1, hb).await, Status::Success);
-        assert_eq!(ssd.flush().await, Status::Success);
-        ssd.quiesce().await;
-        ssd_dma_fw_embassy::time::now_ns() - t0
-    });
-    assert!(spent >= 400_000, "a program took {spent} ns of virtual time");
 }

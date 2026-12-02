@@ -9,18 +9,19 @@ This is the behaviour-neutral first step of docs/MULTICORE.md (option B) and the
 * **Maintenance:** `bg_needed`, `background` (one GC / wear-leveling / refresh step), `format_namespace`, `set_wl_params`.
 * **State reported:** `free_blocks`, `erase_spread`, `valid_pages`, the FDP handle queries, and the counters (`stats`, `nand_stats`, and their resets).
 * **Power:** `power_cycle(self: Box<Self>) -> Box<dyn Media>`: the flash survives, volatile state is rebuilt and the mapping recovered from the flash.
-* **Simulation hooks** (default bodies do nothing, so a hardware driver ignores them): `inject_read_errors`, `inject_program_fail`, `set_endurance`.  The shell's `inject` commands and the tests use them.
+* **Simulation hooks** (default bodies do nothing, so a hardware driver ignores them): `inject_read_errors`, `inject_program_fail`, `set_endurance`, and `arm_cut` / `cut_gone` (a power cut armed at the
+  n-th program or erase: that operation is torn, the later ones are undone at the next power cycle).  The shell's `inject` commands and the tests use them.
 * `Ssd` holds `Rc<MediaCell>` (a `RefCell<Box<dyn Media>>` plus an async lock; see below).  `Ssd::new()` uses `media::model()` (the `Ftl` over the NAND model, the only place the default is chosen); **`Ssd::with_media(Box<dyn Media>, ver)`** takes any other.
   `Ssd::power_cycle` calls `Media::power_cycle`, so a wrapper or driver survives it.
 
 ## Asynchronous interface
 
 * **`read`, `write`, `write_ruh`, `peek`, `background` and `format_namespace` are async** (`type MFut<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>`, one box per call: the one deliberate
-  heap allocation on the data path, `HEAP.md`).  They still return completion times; the model's futures complete immediately, so the simulator behaves as before.
+  heap allocation on the data path, `HEAP.md`).  They return the result only: no completion time (the timing model is gone, `TIMING_REMOVAL.md`).
 * **`MediaCell`** (`src/hw/media.rs`) holds the media.  `lock().await` returns a guard (released on drop, waking waiters), so one operation runs at a time; `try_get()` is for readers that must not wait
   (shell display commands print "media busy"), `get()` panics if an operation is in flight (tests, shell inject commands, `ns_identify_nvm`, `admin_set_fdp`, vendor stats: **these would panic with a driver that suspends mid-call**),
   `summary()` / `wear()` give the counters live or from the last time the media was free.
-* **No `RefCell` borrow of `mem` / `wbuf` is held across a media await.**  Each worker takes a bounce page from `fw.pages` (allocated at start) for media transfers; Simple Copy staging is serialised by `fw.copy_gate`; Opal cryptographic erases are queued
+* **No `RefCell` borrow of `mem` is held across a media await.**  Each worker takes a bounce page from `fw.pages` (allocated at start) for media transfers; Simple Copy staging is serialised by `fw.copy_gate`; Opal cryptographic erases are queued
   and run after the data callback.
 * The model's behaviour: the full suite passes with the asynchronous FTL (`tests/media_tests.rs` runs the same workload on the plain model and on a counting wrapper and compares).
 
@@ -29,7 +30,7 @@ This is the behaviour-neutral first step of docs/MULTICORE.md (option B) and the
 1. **Asynchronous, but serialised.**  A real driver can now suspend inside a media call (see above), but the lock admits one operation at a time, so there is no die / channel parallelism and no operation queue; a request / completion form with several operations in flight is not built.
 2. **Debug and bench code reaches through the trait too**, so any implementation must provide `stats()` / `nand_stats()` as `&FtlStats` / `&NandStats` (the model's counters).  A driver has to fill the same structs or those become a separate reporting trait.
 3. **The wear model leaks into the trait** (`erase_spread`, `set_wl_params`, FDP die / handle arguments): they describe the model's `Ftl`, not NAND in general.  A real implementation may have to split the FTL (translation) from the NAND driver (physical operations) into two traits.  The seam is here, that split is not.
-4. **Cost.**  Calls are now virtual (`dyn`) and the media sits behind two indirections (`Rc` and `Box`).  Not measured; against about 31,000 instructions per 4 KiB read (docs/MULTICORE.md) it is expected to be small.
+4. **Cost.**  Calls are virtual (`dyn`) and the media sits behind two indirections (`Rc` and `Box`).  Not measured; against about 31,000 instructions per 4 KiB read (docs/MULTICORE.md) it is expected to be small.
 5. A stack-limit note: `Sqe` / `Cqe` / `Ssd` growth can still trip `migrate_tests` on a 2 MiB thread (docs/NVMCMD.md); this change did not alter `Ssd`'s size in a way that matters there (the suite passes), but it was not measured either.
 
 ## Tests

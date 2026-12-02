@@ -3,17 +3,14 @@
 //! What it does that the behavioural model (`nand.rs`) only pretends to:
 //!
 //! * **Channel driver.**  Every operation is the real command sequence (`00h`..`30h`, `80h`..`10h`, `60h`..`D0h`, status, set features), with its
-//!   command / address cycles and data transfers booked on the channel's bus schedule, so dies of one channel share the bus and overlap their array
-//!   times.  `profile.toggle` selects the Toggle-mode cycle time; the command set is the same here.
+//!   command / address cycles and data transfers.  There is no timing: an operation is done when its sequence is.
 //! * **ECC.**  Each page is eight 512-byte BCH codewords (`bch.rs`, `t` from the chip's parameter page); the 32-byte out-of-band record rides in the
 //!   first codeword, so a bit error in it is corrected like any other.  The parity lives in the spare area.
 //! * **Read retry.**  When a page does not decode, the read is repeated at the next read level of the vendor's table (set through the vendor's
 //!   feature), and the level that worked is remembered per block until the block is erased.
-//! * **Program / erase suspend.**  A read that arrives while a long erase is running suspends it, reads, and resumes it (programs are not suspended: the
-//!   completion time already given to the caller would be wrong).
 //! * **Multi-plane and cache operations.**  `program_multi`, `erase_multi`, `read_multi` (two planes at once), `program_stream` (cache program),
 //!   `read_stream` (cache read).  The FTL does not use them yet: `NandDriver` is one page at a time.
-//! * **Characterisation.**  The vendor profile (`onfi::Profile`: timings, retry table and feature address, suspend codes, error model) is picked by the
+//! * **Characterisation.**  The vendor profile (`onfi::Profile`: retry table and feature address, error model) is picked by the
 //!   read ID; the parameter page is read and checked against the geometry of `config.rs` and the engine's ECC strength.
 //! * **Bad blocks.**  The factory marker is read at attach.  Persistence of blocks that go bad later is `BbtNand`'s job (`bbt.rs`), which can sit on top.
 //!
@@ -25,7 +22,7 @@ use alloc::vec::Vec;
 
 use crate::bch::{Bch, Decoded};
 use crate::config::*;
-use crate::nand::{die_to_ch, Chan, NandStats, NandStatus, Oob, PowerCutReport, ReadResult};
+use crate::nand::{NandStats, NandStatus, Oob, PowerCutReport, ReadResult};
 use crate::nand_driver::NandDriver;
 use crate::onfi::*;
 
@@ -53,34 +50,11 @@ pub enum CtlError {
 pub struct CtlStats {
     pub retry_success: u64,
     pub ecc_fail_attempts: u64,
-    pub suspends: u64,
     pub multi_programs: u64,
     pub multi_erases: u64,
     pub multi_reads: u64,
     pub cache_programs: u64,
     pub cache_reads: u64,
-    pub bus_ns: u64,
-}
-
-/// Policy.
-#[derive(Clone, Copy, Debug)]
-pub struct CtlOpts {
-    /// Suspend a running erase for a read that would otherwise wait for it.
-    pub suspend_reads: bool,
-    /// ... but only when at least this much of the erase is left.
-    pub suspend_min_ns: u64,
-}
-
-impl Default for CtlOpts {
-    fn default() -> Self {
-        CtlOpts { suspend_reads: true, suspend_min_ns: 200_000 }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum OpKind {
-    Prog,
-    Erase,
 }
 
 /// One page of a cache-program or multi-plane request.
@@ -96,20 +70,20 @@ pub struct NandCtl<C: NandChip> {
     prof: Profile,
     bch: Bch,
     pb: usize, // parity bytes per codeword
-    chan: [Chan; NUM_CHANNELS],
     oob: Vec<Oob>,
     nextp: Vec<u16>,
     pe: Vec<u32>,
     mark: Vec<u8>,
     learned: Vec<u8>,
     cur_level: Vec<u8>,
-    die_op: Vec<Option<(OpKind, u64, u64)>>, // kind, start, end of the last long operation
     pending_grp: Option<(u32, u16, u16)>,
+    /// An armed power cut: programs / erases (chip commands) left before the one it falls in.
+    cut_left: Option<u32>,
+    cut_gone: bool,
     rbuf: Vec<u8>,
     wbuf: Vec<u8>,
     stats: NandStats,
     pub c: CtlStats,
-    pub opts: CtlOpts,
 }
 
 fn put32(b: &mut [u8], o: usize, v: u32) {
@@ -167,21 +141,16 @@ fn addr3(blk: usize) -> [u8; 3] {
 
 impl<C: NandChip> NandCtl<C> {
     /// Bring up the dies: reset, read ID, pick the profile, read and check the parameter page, scan the factory bad-block markers, rebuild the map of
-    /// spare areas.  Returns the controller and the time the bring-up ended.
-    pub fn attach(mut chips: Vec<C>, t: u64) -> Result<(Self, u64), CtlError> {
+    /// spare areas.
+    pub fn attach(mut chips: Vec<C>) -> Result<Self, CtlError> {
         assert_eq!(chips.len(), NUM_DIES);
-        let tm = t;
         let mut prof: Option<Profile> = None;
-        let mut t_end = t;
-        for (die, chip) in chips.iter_mut().enumerate() {
-            let ch = die_to_ch(die);
-            let _ = ch;
-            chip.cmd(C_RESET, tm);
-            let ready = chip.array_ready_at();
-            chip.cmd(C_READ_ID, ready);
-            chip.addr(&[0x00], ready);
+        for chip in chips.iter_mut() {
+            chip.cmd(C_RESET);
+            chip.cmd(C_READ_ID);
+            chip.addr(&[0x00]);
             let mut id = [0u8; 5];
-            chip.data_out(&mut id, ready);
+            chip.data_out(&mut id);
             let p = profile_for_id(&id).ok_or(CtlError::UnknownPart)?;
             if let Some(q) = prof {
                 if q.id != p.id {
@@ -190,10 +159,10 @@ impl<C: NandChip> NandCtl<C> {
             }
             prof = Some(*p);
             // parameter page
-            chip.cmd(C_PARAM_PAGE, ready);
-            chip.addr(&[0x00], ready);
+            chip.cmd(C_PARAM_PAGE);
+            chip.addr(&[0x00]);
             let mut pp = [0u8; 256];
-            chip.data_out(&mut pp, ready);
+            chip.data_out(&mut pp);
             let okc = u16::from_le_bytes([pp[254], pp[255]]) == param_crc(&pp[..254]);
             if &pp[0..4] != b"ONFI" || !okc {
                 return Err(CtlError::ParameterPage);
@@ -209,7 +178,6 @@ impl<C: NandChip> NandCtl<C> {
             if ecc == 0 || ecc > crate::bch::MAX_T {
                 return Err(CtlError::ParameterPage); // the chip wants more correction than the engine has
             }
-            t_end = t_end.max(ready + 3 * (p.cycle_ns * 4 + xfer_ns(256, CHANNEL_MBPS)));
         }
         let prof = prof.ok_or(CtlError::UnknownPart)?;
         let bch = Bch::new(prof.ecc_bits as usize);
@@ -221,52 +189,40 @@ impl<C: NandChip> NandCtl<C> {
             prof,
             bch,
             pb,
-            chan: [Chan::new(); NUM_CHANNELS],
             oob: vec![Oob::default(); TOTAL_PAGES],
             nextp: vec![0; TOTAL_BLOCKS],
             pe: vec![0; TOTAL_BLOCKS],
             mark: vec![0xFF; TOTAL_BLOCKS],
             learned: vec![0; TOTAL_BLOCKS],
             cur_level: vec![0; NUM_DIES],
-            die_op: vec![None; NUM_DIES],
             pending_grp: None,
+            cut_left: None,
+            cut_gone: false,
             rbuf: vec![0; PAGE_SIZE + SPARE_SIZE],
             wbuf: vec![0; PAGE_SIZE + SPARE_SIZE],
             stats: NandStats::default(),
             c: CtlStats::default(),
-            opts: CtlOpts::default(),
         };
-        // factory marker scan: read the marker byte of page 0 of every block (a timed read each)
+        // factory marker scan: read the marker byte of page 0 of every block
         for gb in 0..TOTAL_BLOCKS {
             let die = gb / BLOCKS_PER_DIE;
             let blk = gb % BLOCKS_PER_DIE;
-            let ch = die_to_ch(die);
-            let ready = t_end.max(s.chips[die].array_ready_at());
-            let e = s.book(ch, ready, s.cyc(7));
             let chip = &mut s.chips[die];
-            chip.cmd(C_READ, e);
-            chip.addr(&addr5(PAGE_SIZE + MARKER_OFF, blk, 0), e);
-            chip.cmd(C_READ_CONFIRM, e);
-            let r = chip.array_ready_at();
-            let e2 = s.book(ch, r, s.xfer(1));
+            chip.cmd(C_READ);
+            chip.addr(&addr5(PAGE_SIZE + MARKER_OFF, blk, 0));
+            chip.cmd(C_READ_CONFIRM);
             let mut m = [0xFFu8];
-            s.chips[die].data_out(&mut m, e2);
+            chip.data_out(&mut m);
             s.stats.page_senses += 1;
             if m[0] != 0xFF {
                 s.mark[gb] = 0x00;
                 s.stats.bad_blocks += 1;
             }
-            if blk == BLOCKS_PER_DIE - 1 {
-                t_end = t_end.max(e2);
-            }
         }
         if !s.rebuild() {
             return Err(CtlError::NoMirror);
         }
-        for d in 0..NUM_DIES {
-            t_end = t_end.max(s.chips[d].array_ready_at());
-        }
-        Ok((s, t_end))
+        Ok(s)
     }
 
     pub fn profile(&self) -> &Profile {
@@ -281,26 +237,28 @@ impl<C: NandChip> NandCtl<C> {
         self.chips
     }
 
-    /// The bus time of the bring-up and every operation so far, for reporting.
+    /// The controller's own counters.
     pub fn ctl_stats(&self) -> CtlStats {
         self.c
     }
 
-    // ---- bus ----
-
-    fn cyc(&self, n: u64) -> u64 {
-        n * self.prof.cycle_ns
-    }
-
-    fn xfer(&self, bytes: usize) -> u64 {
-        xfer_ns(bytes, CHANNEL_MBPS)
-    }
-
-    /// Book `dur` on channel `ch` no earlier than `ready`; returns the end.
-    fn book(&mut self, ch: usize, ready: u64, dur: u64) -> u64 {
-        let s = self.chan[ch].reserve(ready, dur);
-        self.c.bus_ns += dur;
-        s + dur
+    /// A program or erase command is about to go to die `die`: if the armed cut falls in it, the die tears it and every other die loses power.
+    fn cut_tick(&mut self, die: usize) {
+        match self.cut_left {
+            Some(0) => {
+                self.cut_left = None;
+                self.cut_gone = true;
+                for (d, c) in self.chips.iter_mut().enumerate() {
+                    if d == die {
+                        c.arm_cut(0);
+                    } else {
+                        c.power_gone();
+                    }
+                }
+            }
+            Some(k) => self.cut_left = Some(k - 1),
+            None => {}
+        }
     }
 
     fn split(ppn: u32) -> (usize, usize, usize, usize) {
@@ -413,66 +371,36 @@ impl<C: NandChip> NandCtl<C> {
 
     // ---- read ----
 
-    fn set_level(&mut self, die: usize, level: u8, ready: u64) -> u64 {
+    fn set_level(&mut self, die: usize, level: u8) {
         if self.cur_level[die] == level {
-            return ready;
+            return;
         }
-        let ch = die_to_ch(die);
-        let e = self.book(ch, ready, self.cyc(3) + self.xfer(4));
         let (feat, tbl) = (self.prof.retry_feature, self.prof.retry_table[level as usize]);
         let chip = &mut self.chips[die];
-        chip.cmd(C_SET_FEATURES, e);
-        chip.addr(&[feat], e);
-        chip.data_in(&tbl, e);
+        chip.cmd(C_SET_FEATURES);
+        chip.addr(&[feat]);
+        chip.data_in(&tbl);
         self.cur_level[die] = level;
-        e.max(chip.array_ready_at()) + 1_000 // tFEAT, invented
     }
 
-    /// One sense of a page at a read level: the raw image lands in `rb`; returns when the transfer ended.
-    fn sense(&mut self, die: usize, blk: usize, page: usize, level: u8, t: u64, rb: &mut [u8]) -> u64 {
-        let ch = die_to_ch(die);
+    /// One sense of a page at a read level: the raw image lands in `rb`.
+    fn sense(&mut self, die: usize, blk: usize, page: usize, level: u8, rb: &mut [u8]) {
         let n = self.img_len();
-        let mut tm = t.max(self.chips[die].array_ready_at());
-        let mut suspended = false;
-        if let (true, true, Some((OpKind::Erase, start, end))) = (self.opts.suspend_reads, self.prof.suspend, self.die_op[die]) {
-            if t >= start && end > t + self.opts.suspend_min_ns && self.chips[die].array_ready_at() == end {
-                let e = self.book(ch, t, self.cyc(1));
-                self.chips[die].cmd(self.prof.cmd_suspend, e);
-                tm = e.max(self.chips[die].array_ready_at());
-                suspended = true;
-                self.c.suspends += 1;
-            }
-        }
-        tm = self.set_level(die, level, tm);
-        let e = self.book(ch, tm, self.cyc(7));
+        self.set_level(die, level);
         let chip = &mut self.chips[die];
-        chip.cmd(C_READ, e);
-        chip.addr(&addr5(0, blk, page), e);
-        chip.cmd(C_READ_CONFIRM, e);
-        let ready = chip.array_ready_at();
-        let e2 = self.book(ch, ready, self.xfer(n));
-        self.chips[die].data_out(&mut rb[..n], e2);
+        chip.cmd(C_READ);
+        chip.addr(&addr5(0, blk, page));
+        chip.cmd(C_READ_CONFIRM);
+        chip.data_out(&mut rb[..n]);
         self.stats.page_senses += 1;
-        let mut end = e2;
-        if suspended {
-            let e3 = self.book(ch, e2, self.cyc(1));
-            self.chips[die].cmd(self.prof.cmd_resume, e3);
-            let resumed = self.chips[die].array_ready_at();
-            if let Some(op) = self.die_op[die].as_mut() {
-                op.2 = resumed;
-            }
-            end = e3;
-        }
-        end
     }
 
     /// Read one page with ECC and read retry.
-    fn read_page(&mut self, ppn: u32, buf: &mut [u8], t: u64) -> ReadResult {
+    fn read_page(&mut self, ppn: u32, buf: &mut [u8]) -> ReadResult {
         let (gb, die, blk, page) = Self::split(ppn);
         let mut rb = core::mem::take(&mut self.rbuf);
         let levels = self.prof.retry_table.len() as u8;
         let first = self.learned[gb].min(levels - 1);
-        let mut tm = t;
         let mut result = None;
         for attempt in 0..levels {
             let level = if attempt == 0 { first } else {
@@ -480,8 +408,7 @@ impl<C: NandChip> NandCtl<C> {
                 let l = attempt - 1;
                 if l >= first { attempt } else { l }
             };
-            tm = self.sense(die, blk, page, level, tm, &mut rb);
-            tm += ECC_DECODE_NS;
+            self.sense(die, blk, page, level, &mut rb);
             match self.decode(&mut rb) {
                 Some((bits, total, erased)) => {
                     if attempt > 0 {
@@ -502,13 +429,13 @@ impl<C: NandChip> NandCtl<C> {
         let r = match result {
             Some(bits) => {
                 buf[..PAGE_SIZE].copy_from_slice(&rb[..PAGE_SIZE]);
-                ReadResult { done: tm, status: NandStatus::Ok, corrected_bits: bits }
+                ReadResult { status: NandStatus::Ok, corrected_bits: bits }
             }
             None => {
                 self.stats.read_retries += levels as u64 - 1;
                 self.stats.uncorrectable += 1;
                 buf[..PAGE_SIZE].fill(0);
-                ReadResult { done: tm, status: NandStatus::Uncorrectable, corrected_bits: 0 }
+                ReadResult { status: NandStatus::Uncorrectable, corrected_bits: 0 }
             }
         };
         self.rbuf = rb;
@@ -534,51 +461,41 @@ impl<C: NandChip> NandCtl<C> {
         Oob { lba, seq, programmed: true, torn: false, grp, grp_idx, grp_n }
     }
 
-    fn program_page(&mut self, ppn: u32, data: &[u8], lba: u32, seq: u64, t: u64) -> (u64, NandStatus) {
+    fn program_page(&mut self, ppn: u32, data: &[u8], lba: u32, seq: u64) -> NandStatus {
         let (gb, die, blk, page) = Self::split(ppn);
         if self.mark[gb] != 0xFF {
-            return (t, NandStatus::BadBlock);
+            return NandStatus::BadBlock;
         }
         assert_eq!(page, self.nextp[gb] as usize, "NAND: pages must be programmed in order");
         let n = self.img_len();
         let mut wb = core::mem::take(&mut self.wbuf);
         let oob = self.take_oob(lba, seq);
         self.build_image(&mut wb[..n], data, &oob);
-        let ch = die_to_ch(die);
-        let ready = t.max(self.chips[die].array_ready_at());
-        let e = self.book(ch, ready, self.cyc(7) + self.xfer(n));
+        self.cut_tick(die);
         let chip = &mut self.chips[die];
-        chip.cmd(C_PROGRAM, e);
-        chip.addr(&addr5(0, blk, page), e);
-        chip.data_in(&wb[..n], e);
-        chip.cmd(C_PROGRAM_CONFIRM, e);
-        let done = chip.array_ready_at();
-        self.die_op[die] = Some((OpKind::Prog, e, done));
+        chip.cmd(C_PROGRAM);
+        chip.addr(&addr5(0, blk, page));
+        chip.data_in(&wb[..n]);
+        chip.cmd(C_PROGRAM_CONFIRM);
+        let failed = chip.status() & ST_FAIL != 0;
         self.wbuf = wb;
-        let e2 = self.book(ch, done, self.cyc(2) + self.xfer(1)); // status
-        let failed = self.chips[die].status(done) & ST_FAIL != 0;
         self.finish_program(ppn, lba, seq, failed);
-        (e2, if failed { NandStatus::ProgramFail } else { NandStatus::Ok })
+        if failed { NandStatus::ProgramFail } else { NandStatus::Ok }
     }
 
-    fn erase_block(&mut self, gb: usize, t: u64) -> (u64, NandStatus) {
+    fn erase_block(&mut self, gb: usize) -> NandStatus {
         if self.mark[gb] != 0xFF {
-            return (t, NandStatus::BadBlock);
+            return NandStatus::BadBlock;
         }
         let (die, blk) = (gb / BLOCKS_PER_DIE, gb % BLOCKS_PER_DIE);
-        let ch = die_to_ch(die);
-        let ready = t.max(self.chips[die].array_ready_at());
-        let e = self.book(ch, ready, self.cyc(5));
+        self.cut_tick(die);
         let chip = &mut self.chips[die];
-        chip.cmd(C_ERASE, e);
-        chip.addr(&addr3(blk), e);
-        chip.cmd(C_ERASE_CONFIRM, e);
-        let done = chip.array_ready_at();
-        self.die_op[die] = Some((OpKind::Erase, e, done));
-        let e2 = self.book(ch, done, self.cyc(2) + self.xfer(1));
-        let failed = self.chips[die].status(done) & ST_FAIL != 0;
+        chip.cmd(C_ERASE);
+        chip.addr(&addr3(blk));
+        chip.cmd(C_ERASE_CONFIRM);
+        let failed = chip.status() & ST_FAIL != 0;
         self.after_erase(gb, failed);
-        (e2, if failed { NandStatus::EraseFail } else { NandStatus::Ok })
+        if failed { NandStatus::EraseFail } else { NandStatus::Ok }
     }
 
     fn after_erase(&mut self, gb: usize, failed: bool) {
@@ -599,221 +516,171 @@ impl<C: NandChip> NandCtl<C> {
 
     // ---- multi-plane and cache operations ----
 
-    /// Program two pages, one in each plane of a die, with one array time.  Both must be page `p` of blocks in different planes of the same die, each
-    /// the next page of its block.  `ProgramFail` means at least one of them failed.
-    pub fn program_multi(&mut self, a: PageOp<'_>, b: PageOp<'_>, t: u64) -> (u64, NandStatus) {
+    /// Program two pages, one in each plane of a die, with one program command.  Both must be page `p` of blocks in different planes of the same
+    /// die, each the next page of its block.  `ProgramFail` means at least one of them failed.
+    pub fn program_multi(&mut self, a: PageOp<'_>, b: PageOp<'_>) -> NandStatus {
         let (gba, die, blka, pa) = Self::split(a.ppn);
         let (gbb, dieb, blkb, pb) = Self::split(b.ppn);
         assert!(self.prof.multi_plane && die == dieb && blka & 1 != blkb & 1 && pa == pb, "multi-plane program: same die, other plane, same page");
         if self.mark[gba] != 0xFF || self.mark[gbb] != 0xFF {
-            return (t, NandStatus::BadBlock);
+            return NandStatus::BadBlock;
         }
         assert!(pa == self.nextp[gba] as usize && pb == self.nextp[gbb] as usize, "NAND: pages must be programmed in order");
         let n = self.img_len();
-        let ch = die_to_ch(die);
         let mut wb = core::mem::take(&mut self.wbuf);
-        let mut tm = t.max(self.chips[die].array_ready_at());
         let mut grp = self.pending_grp;
+        self.cut_tick(die); // the pair is one program command
         for (i, op) in [&a, &b].into_iter().enumerate() {
             let oob = { let (g, gi, gn) = grp.unwrap_or((0, 0, 0)); Oob { lba: op.lba, seq: op.seq, programmed: true, torn: false, grp: g, grp_idx: gi, grp_n: gn } };
             self.build_image(&mut wb[..n], op.data, &oob);
             let (_, _, blk, page) = Self::split(op.ppn);
-            let e = self.book(ch, tm, self.cyc(7) + self.xfer(n));
             let chip = &mut self.chips[die];
-            chip.cmd(C_PROGRAM, e);
-            chip.addr(&addr5(0, blk, page), e);
-            chip.data_in(&wb[..n], e);
-            chip.cmd(if i == 0 { C_PROGRAM_MP } else { C_PROGRAM_CONFIRM }, e);
-            tm = e.max(chip.reg_ready_at());
+            chip.cmd(C_PROGRAM);
+            chip.addr(&addr5(0, blk, page));
+            chip.data_in(&wb[..n]);
+            chip.cmd(if i == 0 { C_PROGRAM_MP } else { C_PROGRAM_CONFIRM });
             if i == 0 {
-                if let Some((g, gi, gn)) = grp.as_mut() {
-                    let _ = (g, gn);
+                if let Some((_, gi, _)) = grp.as_mut() {
                     *gi += 1; // the second page of the pair is the next of the group
                 }
             }
         }
         self.wbuf = wb;
-        let done = self.chips[die].array_ready_at();
-        self.die_op[die] = Some((OpKind::Prog, tm, done));
-        let e2 = self.book(ch, done, self.cyc(2) + self.xfer(1));
-        let failed = self.chips[die].status(done) & ST_FAIL != 0;
+        let failed = self.chips[die].status() & ST_FAIL != 0;
         // the pair is accounted as two programs; the group tag (if any) covers the first page, the second takes the next index
         let g0 = self.pending_grp;
         self.finish_program(a.ppn, a.lba, a.seq, failed);
         self.pending_grp = g0.map(|(g, i, n)| (g, i + 1, n));
         self.finish_program(b.ppn, b.lba, b.seq, failed);
         self.c.multi_programs += 1;
-        (e2, if failed { NandStatus::ProgramFail } else { NandStatus::Ok })
+        if failed { NandStatus::ProgramFail } else { NandStatus::Ok }
     }
 
-    /// Erase two blocks of different planes of one die with one erase time.
-    pub fn erase_multi(&mut self, gba: usize, gbb: usize, t: u64) -> (u64, NandStatus) {
+    /// Erase two blocks of different planes of one die with one erase command.
+    pub fn erase_multi(&mut self, gba: usize, gbb: usize) -> NandStatus {
         let (die, blka) = (gba / BLOCKS_PER_DIE, gba % BLOCKS_PER_DIE);
         let (dieb, blkb) = (gbb / BLOCKS_PER_DIE, gbb % BLOCKS_PER_DIE);
         assert!(self.prof.multi_plane && die == dieb && blka & 1 != blkb & 1, "multi-plane erase: same die, other plane");
         if self.mark[gba] != 0xFF || self.mark[gbb] != 0xFF {
-            return (t, NandStatus::BadBlock);
+            return NandStatus::BadBlock;
         }
-        let ch = die_to_ch(die);
-        let ready = t.max(self.chips[die].array_ready_at());
-        let e = self.book(ch, ready, self.cyc(9));
+        self.cut_tick(die);
         let chip = &mut self.chips[die];
-        chip.cmd(C_ERASE, e);
-        chip.addr(&addr3(blka), e);
-        chip.cmd(C_ERASE, e);
-        chip.addr(&addr3(blkb), e);
-        chip.cmd(C_ERASE_CONFIRM, e);
-        let done = chip.array_ready_at();
-        self.die_op[die] = Some((OpKind::Erase, e, done));
-        let e2 = self.book(ch, done, self.cyc(2) + self.xfer(1));
-        let failed = self.chips[die].status(done) & ST_FAIL != 0;
+        chip.cmd(C_ERASE);
+        chip.addr(&addr3(blka));
+        chip.cmd(C_ERASE);
+        chip.addr(&addr3(blkb));
+        chip.cmd(C_ERASE_CONFIRM);
+        let failed = chip.status() & ST_FAIL != 0;
         self.after_erase(gba, failed);
         self.after_erase(gbb, failed);
         self.c.multi_erases += 1;
-        (e2, if failed { NandStatus::EraseFail } else { NandStatus::Ok })
+        if failed { NandStatus::EraseFail } else { NandStatus::Ok }
     }
 
-    /// Cache program: consecutive pages of one block, the next page's data moving over the bus while the previous one is programmed.
-    pub fn program_stream(&mut self, pages: &[PageOp<'_>], t: u64) -> (u64, NandStatus) {
+    /// Cache program: consecutive pages of one block, one cache-program command each and a program command for the last.
+    pub fn program_stream(&mut self, pages: &[PageOp<'_>]) -> NandStatus {
         assert!(self.prof.cache_ops && !pages.is_empty());
         let (gb, die, blk, p0) = Self::split(pages[0].ppn);
         if self.mark[gb] != 0xFF {
-            return (t, NandStatus::BadBlock);
+            return NandStatus::BadBlock;
         }
         assert_eq!(p0, self.nextp[gb] as usize, "NAND: pages must be programmed in order");
         let n = self.img_len();
-        let ch = die_to_ch(die);
         let mut wb = core::mem::take(&mut self.wbuf);
-        let mut tm = t.max(self.chips[die].array_ready_at());
-        let mut start = tm;
         for (i, op) in pages.iter().enumerate() {
             assert_eq!(op.ppn, pages[0].ppn + i as u32, "cache program: consecutive pages of one block");
             let oob = self.take_oob(op.lba, op.seq);
             self.build_image(&mut wb[..n], op.data, &oob);
-            let e = self.book(ch, tm, self.cyc(7) + self.xfer(n));
-            if i == 0 {
-                start = e;
-            }
             let last = i + 1 == pages.len();
+            self.cut_tick(die); // each page's (cache) program command
             let chip = &mut self.chips[die];
-            chip.cmd(C_PROGRAM, e);
-            chip.addr(&addr5(0, blk, p0 + i), e);
-            chip.data_in(&wb[..n], e);
-            chip.cmd(if last { C_PROGRAM_CONFIRM } else { C_PROGRAM_CACHE }, e);
-            tm = e.max(chip.reg_ready_at());
-            self.die_op[die] = Some((OpKind::Prog, start, chip.array_ready_at()));
+            chip.cmd(C_PROGRAM);
+            chip.addr(&addr5(0, blk, p0 + i));
+            chip.data_in(&wb[..n]);
+            chip.cmd(if last { C_PROGRAM_CONFIRM } else { C_PROGRAM_CACHE });
         }
         self.wbuf = wb;
-        let done = self.chips[die].array_ready_at();
-        let e2 = self.book(ch, done, self.cyc(2) + self.xfer(1));
-        let failed = self.chips[die].status(done) & ST_FAIL != 0;
+        let failed = self.chips[die].status() & ST_FAIL != 0;
         for op in pages {
             self.finish_program(op.ppn, op.lba, op.seq, failed);
         }
         self.c.cache_programs += 1;
-        (e2, if failed { NandStatus::ProgramFail } else { NandStatus::Ok })
+        if failed { NandStatus::ProgramFail } else { NandStatus::Ok }
     }
 
-    /// Read two pages, one per plane of a die, with one array time.
-    pub fn read_multi(&mut self, a: u32, b: u32, out_a: &mut [u8], out_b: &mut [u8], t: u64) -> (ReadResult, ReadResult) {
+    /// Read two pages, one per plane of a die, with one read command.
+    pub fn read_multi(&mut self, a: u32, b: u32, out_a: &mut [u8], out_b: &mut [u8]) -> (ReadResult, ReadResult) {
         let (_, die, blka, pa) = Self::split(a);
         let (_, dieb, blkb, pbb) = Self::split(b);
         assert!(self.prof.multi_plane && die == dieb && blka & 1 != blkb & 1 && pa == pbb, "multi-plane read: same die, other plane, same page");
         let n = self.img_len();
-        let ch = die_to_ch(die);
-        let tm = self.set_level(die, 0, t.max(self.chips[die].array_ready_at()));
-        let e = self.book(ch, tm, self.cyc(14));
+        self.set_level(die, 0);
         let chip = &mut self.chips[die];
-        chip.cmd(C_READ, e);
-        chip.addr(&addr5(0, blka, pa), e);
-        chip.cmd(C_READ_MP, e);
-        let tm2 = e.max(chip.reg_ready_at());
-        let e = self.book(ch, tm2, self.cyc(7));
-        let chip = &mut self.chips[die];
-        chip.cmd(C_READ, e);
-        chip.addr(&addr5(0, blkb, pa), e);
-        chip.cmd(C_READ_CONFIRM, e);
-        let ready = chip.array_ready_at();
+        chip.cmd(C_READ);
+        chip.addr(&addr5(0, blka, pa));
+        chip.cmd(C_READ_MP);
+        chip.cmd(C_READ);
+        chip.addr(&addr5(0, blkb, pa));
+        chip.cmd(C_READ_CONFIRM);
         self.stats.page_senses += 2;
         let mut rb = core::mem::take(&mut self.rbuf);
-        let mut tt = ready;
-        let mut res = [None, None];
+        let mut res = [ReadResult { status: NandStatus::Uncorrectable, corrected_bits: 0 }; 2];
         for (i, (blk, out)) in [(blka, &mut *out_a), (blkb, &mut *out_b)].into_iter().enumerate() {
-            let e = self.book(ch, tt, self.cyc(12) + self.xfer(n));
             let chip = &mut self.chips[die];
-            chip.cmd(C_COL_CHANGE_MP, e);
-            chip.addr(&addr5(0, blk, pa), e);
-            chip.cmd(C_COL_CONFIRM, e);
-            chip.data_out(&mut rb[..n], e);
-            tt = e + ECC_DECODE_NS;
-            res[i] = Some(match self.decode(&mut rb) {
-                Some((bits, _, _)) => {
-                    out[..PAGE_SIZE].copy_from_slice(&rb[..PAGE_SIZE]);
-                    ReadResult { done: tt, status: NandStatus::Ok, corrected_bits: bits }
-                }
-                None => ReadResult { done: tt, status: NandStatus::Uncorrectable, corrected_bits: 0 },
-            });
+            chip.cmd(C_COL_CHANGE_MP);
+            chip.addr(&addr5(0, blk, pa));
+            chip.cmd(C_COL_CONFIRM);
+            chip.data_out(&mut rb[..n]);
+            if let Some((bits, _, _)) = self.decode(&mut rb) {
+                out[..PAGE_SIZE].copy_from_slice(&rb[..PAGE_SIZE]);
+                res[i] = ReadResult { status: NandStatus::Ok, corrected_bits: bits };
+            }
         }
         self.rbuf = rb;
         self.c.multi_reads += 1;
-        // Both slots are filled by the loop above; the fallback is never taken.
-        let miss = || ReadResult { done: tt, status: NandStatus::Uncorrectable, corrected_bits: 0 };
-        let [a, b] = res;
-        (a.unwrap_or_else(miss), b.unwrap_or_else(miss))
+        (res[0], res[1])
     }
 
-    /// Cache read of `n` consecutive pages of one block starting at `ppn`: the next page is sensed while the previous one is transferred.  A page that
-    /// does not decode is read again with the full retry procedure.
-    pub fn read_stream(&mut self, ppn: u32, n: usize, out: &mut [u8], t: u64) -> (u64, NandStatus) {
+    /// Cache read of `n` consecutive pages of one block starting at `ppn`.  A page that does not decode is read again with the full retry
+    /// procedure.
+    pub fn read_stream(&mut self, ppn: u32, n: usize, out: &mut [u8]) -> NandStatus {
         assert!(self.prof.cache_ops && n >= 1 && out.len() >= n * PAGE_SIZE);
-        let (gb, die, blk, p0) = Self::split(ppn);
+        let (_, die, blk, p0) = Self::split(ppn);
         assert!(p0 + n <= PAGES_PER_BLOCK);
-        let _ = gb;
         let len = self.img_len();
-        let ch = die_to_ch(die);
-        let tm = self.set_level(die, 0, t.max(self.chips[die].array_ready_at()));
-        let e = self.book(ch, tm, self.cyc(7));
+        self.set_level(die, 0);
         let chip = &mut self.chips[die];
-        chip.cmd(C_READ, e);
-        chip.addr(&addr5(0, blk, p0), e);
-        chip.cmd(C_READ_CONFIRM, e);
+        chip.cmd(C_READ);
+        chip.addr(&addr5(0, blk, p0));
+        chip.cmd(C_READ_CONFIRM);
         self.stats.page_senses += 1;
-        let mut tt = chip.array_ready_at();
         let mut rb = core::mem::take(&mut self.rbuf);
         let mut status = NandStatus::Ok;
         let mut redo: Vec<usize> = Vec::new();
         for i in 0..n {
             let last = i + 1 == n;
-            let e = self.book(ch, tt, self.cyc(1));
             let chip = &mut self.chips[die];
-            chip.cmd(if last { C_READ_CACHE_END } else { C_READ_CACHE_SEQ }, e);
+            chip.cmd(if last { C_READ_CACHE_END } else { C_READ_CACHE_SEQ });
             if !last {
                 self.stats.page_senses += 1;
             }
-            let rdy = chip.reg_ready_at();
-            let e2 = self.book(ch, e.max(rdy), self.xfer(len));
-            self.chips[die].data_out(&mut rb[..len], e2);
-            tt = e2 + ECC_DECODE_NS;
-            // the next page's array time runs while this one transfers; the next command waits for it
-            let arr = self.chips[die].array_ready_at();
+            self.chips[die].data_out(&mut rb[..len]);
             match self.decode(&mut rb) {
                 Some(_) => out[i * PAGE_SIZE..(i + 1) * PAGE_SIZE].copy_from_slice(&rb[..PAGE_SIZE]),
                 None => redo.push(i),
             }
-            tt = tt.max(arr);
             self.c.cache_reads += 1;
         }
         self.rbuf = rb;
         for i in redo {
             let mut page = vec![0u8; PAGE_SIZE];
-            let r = self.read_page(ppn + i as u32, &mut page, tt);
-            tt = tt.max(r.done);
-            if r.status != NandStatus::Ok {
+            if self.read_page(ppn + i as u32, &mut page).status != NandStatus::Ok {
                 status = NandStatus::Uncorrectable;
             }
             out[i * PAGE_SIZE..(i + 1) * PAGE_SIZE].copy_from_slice(&page);
         }
-        (tt, status)
+        status
     }
 }
 
@@ -822,16 +689,16 @@ impl<C: NandChip> NandDriver for NandCtl<C> {
     fn kind(&self) -> &'static str {
         "flash controller over raw NAND chips (BCH ECC, read retry)"
     }
-    async fn read(&mut self, ppn: u32, buf: &mut [u8], t: u64) -> ReadResult {
-        self.read_page(ppn, buf, t)
+    async fn read(&mut self, ppn: u32, buf: &mut [u8]) -> ReadResult {
+        self.read_page(ppn, buf)
     }
 
-    async fn program(&mut self, ppn: u32, data: &[u8], lba: u32, seq: u64, t: u64) -> (u64, NandStatus) {
-        self.program_page(ppn, data, lba, seq, t)
+    async fn program(&mut self, ppn: u32, data: &[u8], lba: u32, seq: u64) -> NandStatus {
+        self.program_page(ppn, data, lba, seq)
     }
 
-    async fn erase(&mut self, gb: usize, t: u64) -> (u64, NandStatus) {
-        self.erase_block(gb, t)
+    async fn erase(&mut self, gb: usize) -> NandStatus {
+        self.erase_block(gb)
     }
 
     async fn peek(&mut self, ppn: u32, buf: &mut [u8]) {
@@ -866,25 +733,29 @@ impl<C: NandChip> NandDriver for NandCtl<C> {
         self.stats.bad_blocks = bad;
     }
 
-    fn reset_timing(&mut self) {
-        self.chan = [Chan::new(); NUM_CHANNELS];
-        for d in 0..NUM_DIES {
-            self.chips[d].power_on();
-            self.die_op[d] = None;
-            self.cur_level[d] = 0;
-        }
-    }
-
-    fn power_cut(&mut self, t: u64) -> PowerCutReport {
+    fn power_cut(&mut self) -> PowerCutReport {
         let mut r = PowerCutReport::default();
         for c in self.chips.iter_mut() {
-            let (tp, rp, te) = c.power_cut(t);
+            let (tp, rp, te) = c.power_cut();
             r.torn_programs += tp;
             r.reverted_programs += rp;
             r.torn_erases += te;
+            c.power_on();
         }
+        self.cut_left = None;
+        self.cut_gone = false;
+        self.cur_level.fill(0);
         self.rebuild();
         r
+    }
+
+    /// Arm a power cut after `n` more program / erase commands (a multi-plane one counts once, a cache program once per page).
+    fn arm_cut(&mut self, n: u32) {
+        self.cut_left = Some(n);
+        self.cut_gone = false;
+    }
+    fn cut_gone(&self) -> bool {
+        self.cut_gone
     }
 
     fn tag_next_program(&mut self, id: u32, idx: u16, n: u16) {

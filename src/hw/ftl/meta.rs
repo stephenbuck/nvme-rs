@@ -214,9 +214,8 @@ impl<N: NandDriver> Ftl<N> {
         self.meta.mount
     }
 
-    /// Program one meta page into the open meta block (opening one if needed).  Returns when it is durable.
-    async fn meta_program(&mut self, page: &[u8], kind: u8, t: u64) -> Result<u64, FtlError> {
-        let mut t = t;
+    /// Program one meta page into the open meta block (opening one if needed).
+    async fn meta_program(&mut self, page: &[u8], kind: u8) -> Result<(), FtlError> {
         for _ in 0..4 {
             let (gb, next) = match self.meta.wp {
                 Some(w) => w,
@@ -231,28 +230,25 @@ impl<N: NandDriver> Ftl<N> {
             let ppn = (gb * PAGES_PER_BLOCK + next) as u32;
             let seq = self.seq_counter;
             self.seq_counter += 1;
-            let (done, st) = self.nand.program(ppn, page, META_LBA + kind as u32, seq, t).await;
+            let st = self.nand.program(ppn, page, META_LBA + kind as u32, seq).await;
             self.meta.wp = if next + 1 >= PAGES_PER_BLOCK { None } else { Some((gb, next + 1)) };
             if st == NandStatus::Ok {
-                self.prog_done = self.prog_done.max(done);
-                return Ok(done);
+                return Ok(());
             }
             // the page is burnt and carries no valid header; try the next one (a different block after a failure of this one)
             self.stats.program_failures += 1;
             self.meta.wp = None;
-            t = done;
         }
         Err(FtlError::NoSpace)
     }
 
-    /// Write a complete checkpoint of the mapping; returns the time it is durable (the commit page).  On failure the previous checkpoint
-    /// stays the live one.
-    pub async fn checkpoint(&mut self, t: u64) -> Result<u64, FtlError> {
+    /// Write a complete checkpoint of the mapping (durable once the commit page is).  On failure the previous checkpoint stays the live one.
+    pub async fn checkpoint(&mut self) -> Result<(), FtlError> {
         if !FTL_META {
-            return Ok(t);
+            return Ok(());
         }
         let mut buf = core::mem::take(&mut self.bounce);
-        let r = self.checkpoint_with(t, &mut buf).await;
+        let r = self.checkpoint_with(&mut buf).await;
         self.bounce = buf;
         if r.is_err() {
             self.meta.stats.checkpoint_failures += 1;
@@ -260,14 +256,13 @@ impl<N: NandDriver> Ftl<N> {
         r
     }
 
-    async fn checkpoint_with(&mut self, t0: u64, buf: &mut [u8]) -> Result<u64, FtlError> {
+    async fn checkpoint_with(&mut self, buf: &mut [u8]) -> Result<(), FtlError> {
         self.meta.id_hwm += 1;
         let id = self.meta.id_hwm;
         let ckpt_seq = self.seq_counter;
         // the live checkpoint's blocks move to `old`; both lists are preallocated so a checkpoint never touches the heap
         core::mem::swap(&mut self.meta.blocks, &mut self.meta.old);
         self.meta.wp = None; // the new checkpoint starts in a block of its own, so the old blocks can be erased whole
-        let mut done = t0;
         let nl2p = FTL_LBAS.div_ceil(ENT_PER_PAGE);
         let npe = TOTAL_BLOCKS.div_ceil(ENT_PER_PAGE);
         let mut res: Result<(), FtlError> = Ok(());
@@ -280,8 +275,8 @@ impl<N: NandDriver> Ftl<N> {
                     buf[HDR + 4 * k..HDR + 4 * k + 4].copy_from_slice(&v.to_le_bytes());
                 }
                 put_hdr(buf, K_L2P, id, c as u16, nl2p as u16, (hi - lo) as u32, ckpt_seq);
-                match self.meta_program(buf, K_L2P, t0).await {
-                    Ok(d) => done = done.max(d),
+                match self.meta_program(buf, K_L2P).await {
+                    Ok(()) => {}
                     Err(e) => {
                         res = Err(e);
                         break 'write;
@@ -295,21 +290,19 @@ impl<N: NandDriver> Ftl<N> {
                     buf[HDR + 4 * k..HDR + 4 * k + 4].copy_from_slice(&self.nand.pe_cycles(gb).to_le_bytes());
                 }
                 put_hdr(buf, K_PE, id, c as u16, npe as u16, (hi - lo) as u32, ckpt_seq);
-                match self.meta_program(buf, K_PE, t0).await {
-                    Ok(d) => done = done.max(d),
+                match self.meta_program(buf, K_PE).await {
+                    Ok(()) => {}
                     Err(e) => {
                         res = Err(e);
                         break 'write;
                     }
                 }
             }
-            // the commit page goes out only when every chunk is durable
+            // the commit page goes out after every chunk (and every data page the snapshot points to) is on the flash
             buf.fill(0);
             put_hdr(buf, K_COMMIT, id, nl2p as u16, npe as u16, 0, ckpt_seq);
-            // ... and every data page the snapshot points to (programmed earlier, possibly on another die) is durable
-            match self.meta_program(buf, K_COMMIT, done.max(self.prog_done)).await {
-                Ok(d) => done = done.max(d),
-                Err(e) => res = Err(e),
+            if let Err(e) = self.meta_program(buf, K_COMMIT).await {
+                res = Err(e);
             }
         }
         if let Err(e) = res {
@@ -327,8 +320,7 @@ impl<N: NandDriver> Ftl<N> {
         self.meta.stats.checkpoints += 1;
         // the superseded checkpoint and its journal can go now that the new one is durable
         while let Some(gb) = self.meta.old.pop() {
-            let (ed, st) = self.nand.erase(gb, done).await;
-            let _ = ed;
+            let st = self.nand.erase(gb).await;
             self.blk[gb].meta = false;
             if st == NandStatus::Ok {
                 self.blk[gb].state = BlkState::Free;
@@ -338,7 +330,7 @@ impl<N: NandDriver> Ftl<N> {
                 self.blk[gb].state = BlkState::Bad;
             }
         }
-        Ok(done)
+        Ok(())
     }
 
     /// Remember a TRIM for the journal (called by `trim`).
@@ -355,17 +347,16 @@ impl<N: NandDriver> Ftl<N> {
         self.meta.jbuf.push(JRec { op: OP_TRIM, lba, seq });
     }
 
-    /// Make the metadata durable: write the pending TRIM records as a journal page (or a checkpoint if the buffer overflowed).  Returns
-    /// the time they are on the flash.
-    pub async fn flush_meta(&mut self, t: u64) -> Result<u64, FtlError> {
+    /// Make the metadata durable: write the pending TRIM records as a journal page (or a checkpoint if the buffer overflowed).
+    pub async fn flush_meta(&mut self) -> Result<(), FtlError> {
         if !FTL_META {
-            return Ok(t);
+            return Ok(());
         }
         if self.meta.jover {
-            return self.checkpoint(t).await;
+            return self.checkpoint().await;
         }
         if self.meta.jbuf.is_empty() {
-            return Ok(t);
+            return Ok(());
         }
         let mut buf = core::mem::take(&mut self.bounce);
         buf.fill(0);
@@ -377,27 +368,25 @@ impl<N: NandDriver> Ftl<N> {
             buf[o + 8..o + 16].copy_from_slice(&r.seq.to_le_bytes());
         }
         put_hdr(&mut buf, K_JOURNAL, self.meta.ckpt_id, 0, 0, n as u32, 0);
-        let r = self.meta_program(&buf, K_JOURNAL, t).await;
+        let r = self.meta_program(&buf, K_JOURNAL).await;
         self.bounce = buf;
-        let done = r?;
+        r?;
         self.meta.stats.journal_pages += 1;
         self.meta.stats.journal_records += n as u64;
         self.meta.jbuf.clear();
-        Ok(done)
+        Ok(())
     }
 
     /// Checkpoint when enough has been programmed since the last one (bounds the next mount), flush a full journal page.
-    pub(super) async fn maybe_checkpoint(&mut self, t: u64) -> u64 {
+    pub(super) async fn maybe_checkpoint(&mut self) {
         if !FTL_META || self.free_blocks <= GC_FREE_MIN || self.grp.is_some() {
-            return t;
+            return;
         }
         if self.meta.since_ckpt >= CKPT_INTERVAL_PAGES || self.meta.jover {
-            return self.checkpoint(t).await.unwrap_or(t);
+            let _ = self.checkpoint().await;
+        } else if self.meta.jbuf.len() >= JREC_PER_PAGE {
+            let _ = self.flush_meta().await;
         }
-        if self.meta.jbuf.len() >= JREC_PER_PAGE {
-            return self.flush_meta(t).await.unwrap_or(t);
-        }
-        t
     }
 
     /// Mount after a power loss or at boot: rebuild the mapping from the flash in time that does not depend on how much data it holds
@@ -409,14 +398,13 @@ impl<N: NandDriver> Ftl<N> {
         self.free_blocks = 0;
         self.erases_since_wl = 0;
         self.meta = MetaState::new();
-        self.prog_done = 0;
         self.reset_write_points();
         let mut max_seq = 0u64;
         let mut metas: Vec<usize> = Vec::new();
 
         // 1. classify the blocks by their first page; find the highest sequence number from the last pages
         for gb in 0..TOTAL_BLOCKS {
-            self.blk[gb] = Blk { state: BlkState::Free, reloc: false, retire: false, valid: 0, ruh: NO_RUH, meta: false, dep: 0 };
+            self.blk[gb] = Blk { state: BlkState::Free, reloc: false, retire: false, valid: 0, ruh: NO_RUH, meta: false };
             if self.nand.is_bad(gb) {
                 self.blk[gb].state = BlkState::Bad;
                 continue;

@@ -159,41 +159,20 @@ impl Default for FwStats {
 // Firmware state
 // ---------------------------------------------------------------------------
 
-/// Write-cache slot: a timing token modelling controller write-cache capacity.
-#[derive(Clone, Copy)]
-pub(crate) struct WbufSlot {
-    pub free_at: u64,
-    pub lba: Option<u32>,
-}
-
-/// Slot that frees up earliest (first one on ties).
-pub(crate) fn wbuf_pick(slots: &[WbufSlot]) -> usize {
-    slots
-        .iter()
-        .enumerate()
-        .min_by_key(|(_, s)| s.free_at)
-        .map(|(i, _)| i)
-        .unwrap_or(0)
-}
-
 pub struct FwState {
     /// Submission queue (host -> dispatcher).
     /// Ids of idle workers.
     pub(crate) free_ctx: Channel<Rm, usize, SSD_NUM_CTX>,
     /// Command hand-off to each worker.
     pub(crate) ctx_cmd: [Signal<Rm, Sqe>; SSD_NUM_CTX],
-    pub(crate) wbuf: RefCell<Vec<WbufSlot>>,
     /// Free bounce pages for media operations: a page being read from / programmed to the media is not borrowed from controller DRAM while the operation waits.
     pub(crate) pages: RefCell<Vec<Vec<u8>>>,
     /// The Simple Copy staging area is shared by all workers: one copy at a time.
     pub(crate) copy_gate: crate::media::Gate,
     pub(crate) busy_until: Cell<u64>, // single firmware core timeline
     pub(crate) inflight: Cell<usize>,
-    /// The subsystem's view (`subsystem.rs`): commands in flight everywhere, the write cache epoch, the last program end.
+    /// The subsystem's view (`subsystem.rs`): commands in flight everywhere.
     pub(crate) sub_inflight: Rc<Cell<usize>>,
-    pub(crate) wbuf_epoch: Rc<Cell<u32>>,
-    wbuf_seen: Cell<u32>,
-    pub(crate) sub_prog: Rc<Cell<u64>>,
     pub(crate) writes_in_flight: Cell<usize>,
     /// Writes that had to wait for the journal because of FUA.
     pub(crate) fua_waits: Cell<u64>,
@@ -227,7 +206,6 @@ impl FwState {
         let fw = FwState {
             free_ctx: Channel::new(),
             ctx_cmd: core::array::from_fn(|_| Signal::new()),
-            wbuf: RefCell::new(alloc::vec![WbufSlot { free_at: 0, lba: None }; WRITE_BUF_SLOTS]),
             // one bounce page per worker up front, room to hold more: the data path takes and gives them back without allocating
             pages: RefCell::new({
                 let mut v = Vec::with_capacity(4 * SSD_NUM_CTX);
@@ -238,9 +216,6 @@ impl FwState {
             busy_until: Cell::new(0),
             inflight: Cell::new(0),
             sub_inflight: sub.io_inflight.clone(),
-            wbuf_epoch: sub.wbuf_epoch.clone(),
-            wbuf_seen: Cell::new(sub.wbuf_epoch.get()),
-            sub_prog: sub.prog_done.clone(),
             writes_in_flight: Cell::new(0),
             fua_waits: Cell::new(0),
             bg: Signal::new(),
@@ -261,34 +236,6 @@ impl FwState {
             let _ = fw.free_ctx.try_send(i); // all workers start idle
         }
         fw
-    }
-
-    /// Is `lba` still in the write cache (its slot is busy at `now`)?
-    pub(crate) fn wbuf_hit(&self, lba: u32, now: u64) -> bool {
-        if self.wbuf_seen.get() != self.wbuf_epoch.get() {
-            // another controller formatted the media: what this cache held is gone
-            self.wbuf_seen.set(self.wbuf_epoch.get());
-            for s in self.wbuf.borrow_mut().iter_mut() {
-                s.lba = None;
-            }
-        }
-        self.wbuf.borrow().iter().any(|s| s.lba == Some(lba) && s.free_at > now)
-    }
-
-    /// A program of this controller (or any other) ends at `t`.
-    pub(crate) fn note_prog(&self, t: u64) {
-        if t > self.sub_prog.get() {
-            self.sub_prog.set(t);
-        }
-    }
-
-    /// When every program of the whole subsystem that was issued so far has ended (Flush covers all controllers' writes).
-    pub(crate) fn subsystem_drain_time(&self) -> u64 {
-        self.wbuf_drain_time().max(self.sub_prog.get())
-    }
-
-    pub(crate) fn wbuf_drain_time(&self) -> u64 {
-        self.wbuf.borrow().iter().map(|s| s.free_at).max().unwrap_or(0)
     }
 }
 
@@ -699,7 +646,7 @@ impl Ssd {
                 let mut s = sqe;
                 let mut r = self.do_copy(id, &mut s, ns_base, ns_size).await;
                 if Self::fua(&sqe) && matches!(r.0, Status::Success) {
-                    r.1 = r.1.max(self.fua_durable(self.fw.wbuf_drain_time()).await); // the copy's own programs end by the time the buffer drains
+                    r.1 = r.1.max(self.fua_durable().await); // the copy's own programs are done: make the mapping durable
                 }
                 sqe = s;
                 r
@@ -728,13 +675,11 @@ impl Ssd {
                 while self.fw.writes_in_flight.get() > 0 {
                     sleep_ns(1000).await;
                 }
-                // ... and for their NAND programs and the journal; with power-fail protection the cache is safe once the data is in it
-                if self.fw.plp.enabled() {
-                    (Status::Success, now_ns())
-                } else {
-                    let d = self.fw.subsystem_drain_time().max(now_ns()); // every controller's earlier writes, not only this one's
-                    (Status::Success, self.ftl.lock().await.flush_meta(d).await.unwrap_or(d))
+                // ... the programs are done when a write completes; what is left is the journal (nothing with power-fail protection)
+                if !self.fw.plp.enabled() {
+                    let _ = self.ftl.lock().await.flush_meta().await;
                 }
+                (Status::Success, now_ns())
             }
             // with feature `rsv` these were handled above
             Op::RsvRegister | Op::RsvReport | Op::RsvAcquire | Op::RsvRelease | Op::IoMgmtRecv | Op::IoMgmtSend => (Status::Other(NvmeStatus::INVALID_OPCODE), now_ns()),
@@ -781,19 +726,14 @@ impl Ssd {
                     if status == Status::Success {
                         status = Status::Other(NvmeStatus::DEALLOCATED_OR_UNWRITTEN);
                     }
-                } else if !Self::fua(sqe) && self.fw.wbuf_hit(lba, now) {
-                    // Still in the write cache: DRAM hit.
-                    self.ftl.lock().await.peek(lba, &mut page).await;
-                    self.mem.borrow_mut().dev[off..off + PAGE_SIZE].copy_from_slice(&page);
-                    ready[i] = Some(now + BUF_HIT_NS);
                 } else {
-                    let (r, res) = self.ftl.lock().await.read(lba, &mut page, now).await;
+                    let res = self.ftl.lock().await.read(lba, &mut page).await;
                     self.mem.borrow_mut().dev[off..off + PAGE_SIZE].copy_from_slice(&page);
                     if res.is_err() {
                         status = Status::MediaError; // uncorrectable: nothing to send
                         t_err = now + self.nvme.err.recovery_ns(sqe.nsid); // the controller tried to recover it first (RRL, TLER)
                     } else {
-                        ready[i] = Some(r);
+                        ready[i] = Some(now);
                     }
                 }
             }
@@ -830,7 +770,7 @@ impl Ssd {
 
     /// Force Unit Access (CDW12 bit 30 of Read, Write, Write Zeroes and Copy).  A write with FUA completes only when its data is on the media and the
     /// mapping that finds it again is durable (the journal is flushed), as a Flush right behind it would; with power-fail protection the cache is
-    /// already safe and nothing is waited for.  A read with FUA does not take the data from the write cache.
+    /// already safe and nothing is waited for.
     /// Commands that waited for durability because of FUA (none with power-fail protection).
     pub fn fua_waits(&self) -> u64 {
         self.fw.fua_waits.get()
@@ -840,16 +780,13 @@ impl Ssd {
         sqe.cdw[12] & CDW12_FUA != 0
     }
 
-    /// The time a write whose NAND programs end at `programs_done` is durable.
-    pub(crate) async fn fua_durable(&self, programs_done: u64) -> u64 {
-        let now = now_ns();
-        if self.fw.plp.enabled() {
-            return now;
+    /// Make a write whose programs are done durable (flush the journal); the time it is.
+    pub(crate) async fn fua_durable(&self) -> u64 {
+        if !self.fw.plp.enabled() {
+            let _ = self.ftl.lock().await.flush_meta().await;
+            self.fw.fua_waits.set(self.fw.fua_waits.get() + 1);
         }
-        let d = programs_done.max(now);
-        let t = self.ftl.lock().await.flush_meta(d).await.unwrap_or(d);
-        self.fw.fua_waits.set(self.fw.fua_waits.get() + 1);
-        t.max(d)
+        now_ns()
     }
 
     // ---- WRITE ---------------------------------------------------------------
@@ -877,17 +814,12 @@ impl Ssd {
         if r.is_err() {
             status = Status::DmaError;
         } else {
-            // Volatile Write Cache feature: with the cache disabled the command
-            // completes only after the NAND program finishes (write-through).
+            // The data is programmed before the command completes, with or without the Volatile Write Cache feature.
             // Write Atomicity Normal: with DN set the blocks are stored one at a time with a gap in between,
             // so other commands (and a power loss) can see part of the write.  Otherwise the whole command is
             // stored in one step without yielding: atomic for every other command and for power loss.
             let fua = Self::fua(sqe);
-            let mut prog_done = 0u64; // when the last of this command's programs ends
-            let (write_cache, tearing) = {
-                let f = self.nvme.features.borrow();
-                (f.vwc, f.write_atomicity_dn && n > 1)
-            };
+            let tearing = self.nvme.features.borrow().write_atomicity_dn && n > 1;
             let fmt = self.ns_fmt(sqe.nsid);
             if fmt.ms() > 0 {
                 match self.pi_write_prepare(id, sqe, fmt) {
@@ -910,12 +842,6 @@ impl Ssd {
                 if tearing && i > 0 {
                     sleep_ns(NONATOMIC_GAP_NS).await;
                 }
-                let now = now_ns();
-                let (s, issue) = {
-                    let wbuf = self.fw.wbuf.borrow();
-                    let s = wbuf_pick(&wbuf);
-                    (s, now.max(wbuf[s].free_at)) // back-pressure
-                };
                 let lba = sqe.lba as u32 + i as u32;
                 let off = self.buf_off(id) + i * PAGE_SIZE;
                 let mut page = self.fw.page_take();
@@ -931,34 +857,23 @@ impl Ssd {
                     };
                     #[cfg(feature = "fdp")]
                     let w = match &place {
-                        Some(p) => ftl.write_ruh(lba, &page, issue, p.ruh, p.first_die, p.ndies).await,
-                        None => ftl.write(lba, &page, issue).await,
+                        Some(p) => ftl.write_ruh(lba, &page, p.ruh, p.first_die, p.ndies).await,
+                        None => ftl.write(lba, &page).await,
                     };
                     #[cfg(not(feature = "fdp"))]
-                    let w = ftl.write(lba, &page, issue).await;
+                    let w = ftl.write(lba, &page).await;
                     w
                 };
                 self.fw.page_give(page);
-                match w {
-                    Ok(done) => {
-                        let mut wbuf = self.fw.wbuf.borrow_mut();
-                        wbuf[s].free_at = done; // slot busy until NAND program ends
-                        self.fw.note_prog(done);
-                        wbuf[s].lba = Some(lba);
-                        t_ok = t_ok.max(issue); // host sees completion once buffered
-                        prog_done = prog_done.max(done);
-                        if !write_cache {
-                            t_ok = t_ok.max(done); // write-through
-                        }
-                    }
-                    Err(_) => status = Status::NoSpace,
+                if w.is_err() {
+                    status = Status::NoSpace;
                 }
             }
             if let Some(mut g) = held.take() {
                 g.end_group();
             }
             if fua && status == Status::Success {
-                t_ok = t_ok.max(self.fua_durable(prog_done).await);
+                t_ok = t_ok.max(self.fua_durable().await);
             }
         }
         if status == Status::Success {
@@ -1060,19 +975,10 @@ impl Ssd {
                     self.fw.bg_busy.set(true);
                     continue;
                 }
-                let now = now_ns();
-                let res = self.ftl.lock().await.background(now).await;
-                match res {
-                    Some(done) => {
-                        // Pacing: while the pool is low issue the next job right
-                        // away (per-die NAND queues give the back-pressure);
-                        // otherwise wait for this job to finish.
-                        let low = self.ftl.lock().await.free_blocks() < GC_FREE_HIGH;
-                        let next = if low { now + 1000 } else { done };
-                        sleep_until_ns(next.max(now + 1)).await;
-                    }
-                    None => break,
+                if !self.ftl.lock().await.background().await {
+                    break;
                 }
+                embassy_futures::yield_now().await; // host commands get the media between jobs
             }
             self.fw.bg_busy.set(false);
         }

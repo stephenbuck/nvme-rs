@@ -90,18 +90,16 @@ fn crc(b: &[u8]) -> u32 {
 }
 
 impl<N: NandDriver> BbtNand<N> {
-    /// Attach to `inner`: read the table, or scan the markers of every block and write a new table.  Returns the wrapper and the time the work
-    /// ended (the scan is timed: two page reads per block, the dies in parallel).
-    pub async fn attach(inner: N, t: u64) -> Result<(Self, u64), BbtError> {
+    /// Attach to `inner`: read the table, or scan the markers of every block and write a new table.
+    pub async fn attach(inner: N) -> Result<Self, BbtError> {
         let mut s = BbtNand { inner, tab: vec![GOOD; TOTAL_BLOCKS], blocks: [0; 2], cur: (0, 0), version: 0, bbt: BbtStats::default(), view: NandStats::default() };
-        let mut t = t;
         if s.load().await {
             s.bbt.loaded = true;
         } else {
-            t = s.scan_and_create(t).await?;
+            s.scan_and_create().await?;
         }
         s.finish_counts();
-        Ok((s, t))
+        Ok(s)
     }
 
     /// The table blocks are the last good blocks of die 0 (by marker); find the newest valid table page in them.
@@ -156,13 +154,11 @@ impl<N: NandDriver> BbtNand<N> {
         v
     }
 
-    async fn scan_and_create(&mut self, t: u64) -> Result<u64, BbtError> {
+    async fn scan_and_create(&mut self) -> Result<(), BbtError> {
         for gb in 0..TOTAL_BLOCKS {
             self.bbt.markers_scanned += 1;
             self.tab[gb] = if self.inner.block_marker(gb) != 0xFF { FACTORY } else { GOOD };
         }
-        // first page and last page of every block, one die after the other in parallel: the blocks of a die are read one after the other
-        let t = t + 2 * BLOCKS_PER_DIE as u64 * T_READ_NS;
         // enough good blocks everywhere?
         for die in 0..NUM_DIES {
             let good = (die * BLOCKS_PER_DIE..(die + 1) * BLOCKS_PER_DIE).filter(|&g| self.tab[g] == GOOD).count();
@@ -176,21 +172,18 @@ impl<N: NandDriver> BbtNand<N> {
         self.tab[a] = RESERVED;
         self.tab[b] = RESERVED;
         self.blocks = [a, b];
-        let mut t = t;
         for gb in [a, b] {
-            let (d, st) = self.inner.erase(gb, t).await;
-            if st != NandStatus::Ok {
+            if self.inner.erase(gb).await != NandStatus::Ok {
                 return Err(BbtError::NoTableBlocks);
             }
-            t = t.max(d);
         }
         self.cur = (0, 0);
         self.version = 0;
-        self.persist(t).await
+        self.persist().await
     }
 
-    /// Append the table to the log (a new version).  Returns the time it is durable.
-    async fn persist(&mut self, t: u64) -> Result<u64, BbtError> {
+    /// Append the table to the log (a new version).
+    async fn persist(&mut self) -> Result<(), BbtError> {
         self.version += 1;
         let mut page = vec![0xFFu8; PAGE_SIZE];
         page[0..4].copy_from_slice(&MAGIC.to_le_bytes());
@@ -199,26 +192,22 @@ impl<N: NandDriver> BbtNand<N> {
         page[HDR..HDR + TOTAL_BLOCKS].copy_from_slice(&self.tab);
         let c = crc(&page[HDR..HDR + TOTAL_BLOCKS]);
         page[12..16].copy_from_slice(&c.to_le_bytes());
-        let mut t = t;
         for _ in 0..6 {
             if self.cur.1 >= PAGES_PER_BLOCK {
                 // the other block takes over: erase it (it holds only older versions), the full one keeps the newest until this page is written
                 let other = 1 - self.cur.0;
-                let (d, st) = self.inner.erase(self.blocks[other], t).await;
-                if st != NandStatus::Ok {
+                if self.inner.erase(self.blocks[other]).await != NandStatus::Ok {
                     self.bbt.table_write_failures += 1;
                     return Err(BbtError::Io);
                 }
-                t = t.max(d);
                 self.cur = (other, 0);
             }
             let gb = self.blocks[self.cur.0];
-            let (d, st) = self.inner.program(ppn(gb, self.cur.1), &page, BBT_LBA, self.version as u64, t).await;
+            let st = self.inner.program(ppn(gb, self.cur.1), &page, BBT_LBA, self.version as u64).await;
             self.cur.1 += 1;
-            t = t.max(d);
             if st == NandStatus::Ok {
                 self.bbt.table_writes += 1;
-                return Ok(t);
+                return Ok(());
             }
             self.bbt.table_write_failures += 1; // a burnt page: the next one
         }
@@ -245,14 +234,14 @@ impl<N: NandDriver> BbtNand<N> {
         (die * BLOCKS_PER_DIE..(die + 1) * BLOCKS_PER_DIE).filter(|&g| self.tab[g] == GOOD).count()
     }
 
-    /// Record a grown bad block and make the table durable.  Returns the time the table is on the flash.
-    pub async fn record_grown(&mut self, gb: usize, t: u64) -> Result<u64, BbtError> {
+    /// Record a grown bad block and make the table durable.
+    pub async fn record_grown(&mut self, gb: usize) -> Result<(), BbtError> {
         if self.tab[gb] != GOOD {
-            return Ok(t);
+            return Ok(());
         }
         self.tab[gb] = GROWN;
         self.inner.mark_block_bad(gb).await;
-        let r = self.persist(t).await;
+        let r = self.persist().await;
         self.finish_counts();
         r
     }
@@ -278,24 +267,24 @@ impl<N: NandDriver> NandDriver for BbtNand<N> {
     fn kind(&self) -> &'static str {
         self.inner.kind()
     }
-    async fn read(&mut self, ppn: u32, buf: &mut [u8], t: u64) -> ReadResult {
-        self.inner.read(ppn, buf, t).await
+    async fn read(&mut self, ppn: u32, buf: &mut [u8]) -> ReadResult {
+        self.inner.read(ppn, buf).await
     }
-    async fn program(&mut self, ppn: u32, data: &[u8], lba: u32, seq: u64, t: u64) -> (u64, NandStatus) {
-        self.inner.program(ppn, data, lba, seq, t).await
+    async fn program(&mut self, ppn: u32, data: &[u8], lba: u32, seq: u64) -> NandStatus {
+        self.inner.program(ppn, data, lba, seq).await
     }
-    async fn erase(&mut self, gb: usize, t: u64) -> (u64, NandStatus) {
+    async fn erase(&mut self, gb: usize) -> NandStatus {
         if self.tab[gb] != GOOD {
             self.bbt.erases_refused += 1;
-            return (t, NandStatus::BadBlock);
+            return NandStatus::BadBlock;
         }
-        let (d, st) = self.inner.erase(gb, t).await;
+        let st = self.inner.erase(gb).await;
         if st != NandStatus::Ok {
             // a block that cannot be erased any more: bad from now on, and the table says so
-            let _ = self.record_grown(gb, d).await;
+            let _ = self.record_grown(gb).await;
             self.finish_counts();
         }
-        (d, st)
+        st
     }
     async fn peek(&mut self, ppn: u32, buf: &mut [u8]) {
         self.inner.peek(ppn, buf).await
@@ -319,18 +308,20 @@ impl<N: NandDriver> NandDriver for BbtNand<N> {
         self.inner.stats_reset();
         self.finish_counts();
     }
-    fn reset_timing(&mut self) {
-        self.inner.reset_timing()
+    fn power_cut(&mut self) -> PowerCutReport {
+        self.inner.power_cut()
     }
-    fn power_cut(&mut self, t: u64) -> PowerCutReport {
-        self.inner.power_cut(t)
+    fn arm_cut(&mut self, n: u32) {
+        self.inner.arm_cut(n)
+    }
+    fn cut_gone(&self) -> bool {
+        self.inner.cut_gone()
     }
     fn block_marker(&self, gb: usize) -> u8 {
         self.inner.block_marker(gb)
     }
     async fn mark_block_bad(&mut self, gb: usize) {
-        let now = crate::time::now_ns();
-        let _ = self.record_grown(gb, now).await;
+        let _ = self.record_grown(gb).await;
     }
     fn tag_next_program(&mut self, id: u32, idx: u16, n: u16) {
         self.inner.tag_next_program(id, idx, n)

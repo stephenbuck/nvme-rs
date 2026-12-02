@@ -249,7 +249,6 @@ pub const EXT_CMDS: &[(&str, &str)] = &[
     ("wl", "wear levelling: erase-count spread, coldest and hottest blocks, whether a move is due"),
     ("gcstat", "free / open / full / bad blocks per die, GC thresholds, cheapest victim, write amplification"),
     ("qd", "queue depths, commands in flight per queue, oldest command, PRP pool"),
-    ("die", "per die: how long it is busy still (flash work queued), channel"),
     ("nand", "the media backend (FTL or RAM disk) and the NAND driver under it, with the geometry"),
     ("nandctl", "flash controller ECC: corrected pages and bits, read retries, uncorrectable pages, failed programs and erases"),
     ("heap", "[mark | reset]: heap allocations, live and peak bytes (needs the counting allocator), allocations since `heap mark`"),
@@ -1059,7 +1058,6 @@ impl Ssd {
             "cmp" => self.sh_cmp(a, o).await,
             "wl" => self.sh_wl(o),
             "gcstat" => self.sh_gcstat(o),
-            "die" => self.sh_die(o),
             "nand" => self.sh_nand(o),
             "nandctl" => self.sh_nandctl(o),
             "heap" => self.sh_heap(a, o),
@@ -2333,8 +2331,7 @@ impl Ssd {
             scanned += 1;
             let mapped = self.ftl.lock().await.is_mapped(at);
             if mapped {
-                let t = now_ns();
-                let r = self.ftl.lock().await.read(at, &mut page, t).await.1;
+                let r = self.ftl.lock().await.read(at, &mut page).await;
                 self.host_copy_in(buf, &page);
                 read += 1;
                 if r.is_err() {
@@ -2675,9 +2672,6 @@ impl Ssd {
         if self.fw.poison.borrow().contains(flba as u32) {
             o.push_str("  marked uncorrectable (Write Uncorrectable or injected)\n");
         }
-        if self.fw.wbuf_hit(flba as u32, now_ns()) {
-            o.push_str("  in the write cache of this controller (not yet on the flash)\n");
-        }
         let Some(ftl) = self.ftl.try_get() else { return o.push_str("  media busy (a flash operation is in flight): try again\n") };
         let Some(ppn) = ftl.lookup(flba as u32) else { return o.push_str("  not mapped (never written or deallocated): reads as zeros\n") };
         let gb = ppn as usize / PAGES_PER_BLOCK;
@@ -2934,7 +2928,7 @@ fn onoff(v: bool) -> &'static str {
     if v { "locked" } else { "unlocked" }
 }
 
-// ---- the rest: `cmp`, `wl`, `gcstat`, `qd`, `cut`, `fault`, `ctl`, `events`, `export`, `expect`, `die`, `nandctl`, `heap` (and the live part of `mem`).
+// ---- the rest: `cmp`, `wl`, `gcstat`, `qd`, `cut`, `fault`, `ctl`, `events`, `export`, `expect`, `nandctl`, `heap` (and the live part of `mem`).
 // `cut` cannot power-cycle the drive itself (a power cycle consumes the controller): it records a request; the shell session ends when it is due
 // (checked when a command line has finished) and whoever owns the drive (`src/bin/shell.rs`, a test) takes it with `Ssd::cut_take` and calls `power_cycle`.
 
@@ -3089,25 +3083,7 @@ impl Ssd {
         w!(o, "GC runs {}  pages moved {}  foreground stalls {}  write amplification {}.{:02}\n", s.gc_runs, s.gc_pages_moved, s.fg_gc_stalls, all / host, all * 100 / host % 100);
     }
 
-    // ---- die, nandctl, heap ----
-
-    fn sh_die(&self, o: &mut ShellOut) {
-        let Some(ftl) = self.ftl.try_get() else { return o.push_str(NO_FTL) };
-        if ftl.die_free_at(0).is_none() {
-            return o.push_str("this media does not report die timing\n");
-        }
-        let now = now_ns();
-        let mut total = 0u64;
-        for die in 0..NUM_DIES {
-            let busy = ftl.die_free_at(die).unwrap_or(0).saturating_sub(now);
-            total += busy;
-            w!(o, "die {die:>2} (channel {}): {}\n", crate::nand::die_to_ch(die), if busy == 0 { "idle" } else { "busy" });
-            if busy > 0 {
-                w!(o, "         work queued: {} us\n", busy / 1000);
-            }
-        }
-        w!(o, "flash work queued over all dies: {} us\n", total / 1000);
-    }
+    // ---- nandctl, heap ----
 
     fn sh_nand(&self, o: &mut ShellOut) {
         let Some(m) = self.ftl.try_get() else { return o.push_str(NO_FTL) };
@@ -3621,7 +3597,7 @@ const CATEGORIES: &[(&str, &str, &[&str])] = &[
     ("data", "data path and namespaces:\n", &["bench", "cmp", "compute", "fill", "hexdump", "kv", "lba", "pi", "read", "sanitize", "scrub", "streams", "trim", "verify", "write", "zones", "zrwa"]),
     ("firmware", "firmware and persistence:\n", &["boot", "fw", "fwactivate", "fwslot", "nor", "otp", "rot"]),
     ("hardware", "transports and hardware:\n", &["fdp", "hmb", "pcie", "pmr", "rsv", "smbus", "telnet", "uart", "usb"]),
-    ("health", "health and performance:\n", &["aer", "bad", "blocks", "die", "diff", "dma", "errors", "ftl", "gc", "gcstat", "lat", "nand", "nandctl", "power", "smart", "snap", "stats", "temp", "wear", "wl"]),
+    ("health", "health and performance:\n", &["aer", "bad", "blocks", "diff", "dma", "errors", "ftl", "gc", "gcstat", "lat", "nand", "nandctl", "power", "smart", "snap", "stats", "temp", "wear", "wl"]),
     ("shell", "the shell itself:\n", &["alias", "echo", "expect", "help", "more", "repeat", "run", "source", "unalias", "watch"]),
     ("system", "system:\n", &["config", "debug", "dumpstate", "export", "flr", "heap", "mem", "panic", "pf", "powerfail", "reset", "status", "tasks", "time", "uptime", "version", "watchdog"]),
     ("test", "fault injection and self-test:\n", &["cut", "fault", "inject", "selftest"]),
@@ -4230,7 +4206,7 @@ impl Ssd {
 
     async fn sh_gc(&self, a: &[&str], o: &mut ShellOut) {
         if a.first() == Some(&"run") {
-            let moved = self.ftl.lock().await.background(now_ns()).await.is_some();
+            let moved = self.ftl.lock().await.background().await;
             w!(o, "{}\n", if moved { "one background pass done" } else { "nothing to do" });
         }
         let Some(f) = self.ftl.try_get() else { return o.push_str("media busy (a flash operation is in flight): try again\n") };

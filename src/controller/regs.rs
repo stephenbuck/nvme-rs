@@ -44,7 +44,7 @@ use crate::config::*;
 use crate::fw::Rm;
 use crate::nvme::*;
 use crate::system::Ssd;
-use crate::time::{now_ns, sleep_ns, sleep_until_ns};
+use crate::time::{now_ns, sleep_ns};
 use crate::types::*;
 
 pub const REG_CAP: u32 = 0x00;
@@ -505,11 +505,7 @@ impl Ssd {
                 r.resetting.set(false);
             } else if self.regs.shutdown_req.replace(false) {
                 self.wait_idle().await;
-                let t = self.fw.wbuf_drain_time();
-                sleep_until_ns(t).await;
-                let d = now_ns();
-                let tm = self.ftl.lock().await.flush_meta(d).await.unwrap_or(d); // the TRIM journal
-                sleep_until_ns(tm).await;
+                let _ = self.ftl.lock().await.flush_meta().await; // the TRIM journal
                 if self.nor.attached() {
                     let _ = self.nor_clean_shutdown().await;
                 }

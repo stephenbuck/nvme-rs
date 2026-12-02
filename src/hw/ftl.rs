@@ -43,7 +43,6 @@ struct Blk {
     valid: u16,   // number of valid pages
     ruh: u8,      // reclaim unit handle the block was opened for (`NO_RUH` = not placed by FDP)
     meta: bool,   // holds checkpoint / journal pages (`meta.rs`): never garbage collected
-    dep: u64,     // the block may be erased once the programs that replaced its pages (`program_lba`) are done: the latest of their completion times
 }
 
 /// The die of a lane: lanes go round the dies first, so neighbouring writes use different dies (and channels), then the next plane.
@@ -143,8 +142,7 @@ pub struct Ftl<N: NandDriver = Nand> {
     pub stats: FtlStats,
     meta: MetaState,
     /// When the last program issued so far completes.  A block is erased, and a checkpoint committed, only after this time: an old copy
-    /// must outlive the new copy it is replaced by until that one is on the flash (a power loss in between must not lose both).
-    prog_done: u64,
+
     /// An atomic multi-block host write in progress: (group id, index of the next page, pages in the group).  Its pages are tagged in the
     /// out-of-band area so mount can tell a group a power loss cut in two; no checkpoint is taken while one is open.
     grp: Option<(u32, u16, u16)>,
@@ -158,7 +156,7 @@ impl<N: NandDriver> Ftl<N> {
             l2p: L2p::new(FTL_LBAS),
             page_valid: BitSet::new(TOTAL_PAGES),
             bounce: vec![0u8; PAGE_SIZE].into_boxed_slice(),
-            blk: vec![Blk { state: BlkState::Free, reloc: false, retire: false, valid: 0, ruh: NO_RUH, meta: false, dep: 0 }; TOTAL_BLOCKS],
+            blk: vec![Blk { state: BlkState::Free, reloc: false, retire: false, valid: 0, ruh: NO_RUH, meta: false }; TOTAL_BLOCKS],
             free_blocks: 0,
             wp_host: [Wp::NONE; NUM_LANES],
             wp_gc: [Wp::NONE; NUM_LANES],
@@ -177,7 +175,6 @@ impl<N: NandDriver> Ftl<N> {
             erases_since_wl: 0,
             stats: FtlStats::default(),
             meta: MetaState::new(),
-            prog_done: 0,
             grp: None,
         };
         f.format();
@@ -204,7 +201,6 @@ impl<N: NandDriver> Ftl<N> {
                 valid: 0,
                 ruh: NO_RUH,
                 meta: false,
-                dep: 0,
             };
             if !bad {
                 self.free_blocks += 1;
@@ -212,7 +208,6 @@ impl<N: NandDriver> Ftl<N> {
         }
         self.reset_write_points();
         self.meta = MetaState::new();
-        self.prog_done = 0;
         self.grp = None;
         self.seq_counter = 1;
         self.rr_die = 0;
@@ -354,7 +349,7 @@ impl<N: NandDriver> Ftl<N> {
 
     /// Program one LBA via a write stream.  Handles program failure: the
     /// failing block is closed and flagged for retirement, and the write is
-    /// retried in another block.  Returns the program completion time.
+    /// retried in another block.
     async fn program_lba(
         &mut self,
         lba: u32,
@@ -362,8 +357,7 @@ impl<N: NandDriver> Ftl<N> {
         s: Stream,
         die_hint: Option<usize>,
         worn: bool,
-        mut t: u64,
-    ) -> Result<u64, FtlError> {
+    ) -> Result<(), FtlError> {
         for _ in 0..4 {
             let ppn = self.wp_get(s, die_hint, worn).ok_or(FtlError::NoSpace)?;
             let gb = ppn_to_gb(ppn);
@@ -373,28 +367,24 @@ impl<N: NandDriver> Ftl<N> {
             if let (true, Some((id, idx, n))) = (tagged, self.grp) {
                 self.nand.tag_next_program(id, idx, n);
             }
-            let (done, st) = self.nand.program(ppn, data, lba, seq, t).await;
+            let st = self.nand.program(ppn, data, lba, seq).await;
             if st == NandStatus::Ok {
                 if let (true, Some(g)) = (tagged, self.grp.as_mut()) {
                     g.1 += 1;
                 }
                 if let Some(old) = self.l2p.get(lba as usize) {
                     self.invalidate(old); // out-of-place update
-                    let og = ppn_to_gb(old);
-                    self.blk[og].dep = self.blk[og].dep.max(done); // the old copy must outlive this program
                 }
                 self.l2p.set(lba as usize, Some(ppn));
                 self.page_valid.insert(ppn);
                 self.blk[gb].valid += 1;
                 self.meta.since_ckpt += 1;
-                self.prog_done = self.prog_done.max(done);
                 self.wp_advance(s);
-                return Ok(done);
+                return Ok(());
             }
             self.stats.program_failures += 1; // bad-block handling
             self.blk[gb].retire = true;
             self.wp_abandon(s);
-            t = done;
         }
         Err(FtlError::NoSpace)
     }
@@ -402,21 +392,17 @@ impl<N: NandDriver> Ftl<N> {
     // ---- garbage collection / relocation -----------------------------------
 
     /// Move all valid pages out of block `gb` into the destination stream(s)
-    /// (round-robin across dies for GC so programs run in parallel), then
-    /// erase it (or retire it).  Reads are issued back-to-back (the die
-    /// timelines model the overlap); each program starts when its own read
-    /// completes.  Returns `(completed_ok, done_time, pages_moved)`;
-    /// `completed_ok == false` means relocation aborted (no space).
-    async fn relocate_block(&mut self, gb: usize, dst: RelocDst, t: u64) -> (bool, u64, u32) {
+    /// (round-robin across dies for GC), then erase it (or retire it).
+    /// Returns `(completed_ok, pages_moved)`; `completed_ok == false` means
+    /// relocation aborted (no space).
+    async fn relocate_block(&mut self, gb: usize, dst: RelocDst) -> (bool, u32) {
         let mut buf = core::mem::take(&mut self.bounce); // the preallocated page; `program_lba` needs `&mut self`
-        let r = self.relocate_with(gb, dst, t, &mut buf).await;
+        let r = self.relocate_with(gb, dst, &mut buf).await;
         self.bounce = buf;
         r
     }
 
-    async fn relocate_with(&mut self, gb: usize, dst: RelocDst, t: u64, buf: &mut [u8]) -> (bool, u64, u32) {
-        let mut t_all = t;
-        let mut t_reads = t;
+    async fn relocate_with(&mut self, gb: usize, dst: RelocDst, buf: &mut [u8]) -> (bool, u32) {
         let mut moved = 0u32;
 
         for p in 0..PAGES_PER_BLOCK {
@@ -425,14 +411,12 @@ impl<N: NandDriver> Ftl<N> {
                 continue;
             }
             let lba = self.nand.oob(ppn).lba;
-            let r = self.nand.read(ppn, buf, t).await;
-            t_reads = t_reads.max(r.done);
+            let r = self.nand.read(ppn, buf).await;
             if r.status != NandStatus::Ok {
                 // Data lost: unmap it so the host sees zeros, not stale data.
                 self.invalidate(ppn);
                 self.l2p.set(lba as usize, None);
                 self.stats.lost_pages += 1;
-                t_all = t_all.max(r.done);
                 continue;
             }
             let (stream, hint, worn) = match dst {
@@ -448,12 +432,9 @@ impl<N: NandDriver> Ftl<N> {
                 }
                 RelocDst::Wl => (Stream::Wl, None, true),
             };
-            match self.program_lba(lba, buf, stream, hint, worn, r.done).await {
-                Ok(pd) => {
-                    moved += 1;
-                    t_all = t_all.max(pd);
-                }
-                Err(_) => return (false, t_all.max(r.done), moved),
+            match self.program_lba(lba, buf, stream, hint, worn).await {
+                Ok(()) => moved += 1,
+                Err(_) => return (false, moved),
             }
         }
 
@@ -465,13 +446,10 @@ impl<N: NandDriver> Ftl<N> {
             self.stats.blocks_retired += 1;
             self.nand.mark_block_bad(gb).await;
         } else {
-            // the victim goes only when every copy of its pages is on the flash (a power loss in between must not lose the data)
-            let (ed, st) = self.nand.erase(gb, t_all.max(self.blk[gb].dep)).await;
-            t_all = t_all.max(ed);
-            if st == NandStatus::Ok {
+            // every copy of its pages is on the flash by now (the programs completed): the victim can go
+            if self.nand.erase(gb).await == NandStatus::Ok {
                 self.blk[gb].state = BlkState::Free;
                 self.blk[gb].reloc = false;
-                self.blk[gb].dep = 0;
                 self.free_blocks += 1;
                 self.erases_since_wl += 1;
             } else {
@@ -479,7 +457,7 @@ impl<N: NandDriver> Ftl<N> {
                 self.blk[gb].reloc = false;
             }
         }
-        (true, t_all, moved)
+        (true, moved)
     }
 
     /// Victim policy: flagged (refresh/retire) blocks first, else greedy
@@ -506,18 +484,14 @@ impl<N: NandDriver> Ftl<N> {
         best
     }
 
-    /// One GC job.  `Some(done_time)` on success, `None` if nothing to do or
+    /// One GC job.  `true` on success, `false` if nothing to do or
     /// relocation had to be aborted.
-    async fn gc_one(&mut self, t: u64) -> Option<u64> {
-        let v = self.pick_victim()?;
+    async fn gc_one(&mut self) -> bool {
+        let Some(v) = self.pick_victim() else { return false };
         self.stats.gc_runs += 1;
-        let (ok, done, moved) = self.relocate_block(v, RelocDst::Gc, t).await;
+        let (ok, moved) = self.relocate_block(v, RelocDst::Gc).await;
         self.stats.gc_pages_moved += moved as u64;
-        if ok {
-            Some(done)
-        } else {
-            None
-        }
+        ok
     }
 
     // ---- static wear leveling ------------------------------------------------
@@ -548,17 +522,13 @@ impl<N: NandDriver> Ftl<N> {
         Some(c)
     }
 
-    async fn wl_one(&mut self, t: u64) -> Option<u64> {
-        let v = self.wl_candidate()?;
+    async fn wl_one(&mut self) -> bool {
+        let Some(v) = self.wl_candidate() else { return false };
         self.stats.wl_runs += 1;
-        let (ok, done, moved) = self.relocate_block(v, RelocDst::Wl, t).await;
+        let (ok, moved) = self.relocate_block(v, RelocDst::Wl).await;
         self.stats.wl_pages_moved += moved as u64;
         self.erases_since_wl = 0;
-        if ok {
-            Some(done)
-        } else {
-            None
-        }
+        ok
     }
 
     fn has_flagged(&self) -> bool {
@@ -572,63 +542,58 @@ impl<N: NandDriver> Ftl<N> {
         self.free_blocks < GC_FREE_HIGH || self.has_flagged() || self.wl_candidate().is_some()
     }
 
-    /// One unit of background work.  `Some(done_time)` if work was done.
-    pub async fn background(&mut self, t: u64) -> Option<u64> {
+    /// One unit of background work.  `true` if work was done.
+    pub async fn background(&mut self) -> bool {
         if self.free_blocks < GC_FREE_HIGH || self.has_flagged() {
-            self.gc_one(t).await
+            self.gc_one().await
         } else {
-            self.wl_one(t).await
+            self.wl_one().await
         }
     }
 
     // ---- host-facing operations ----------------------------------------------
 
-    /// Write one LBA (`data` is one page).  Returns the program completion
-    /// time.  If the free pool is nearly empty the write first waits for
-    /// foreground GC.
-    pub async fn write(&mut self, lba: u32, data: &[u8], t: u64) -> Result<u64, FtlError> {
+    /// Write one LBA (`data` is one page).  If the free pool is nearly empty
+    /// the write first runs foreground GC.
+    pub async fn write(&mut self, lba: u32, data: &[u8]) -> Result<(), FtlError> {
         if self.fdp.is_some() {
-            return self.write_ruh(lba, data, t, 0, 0, NUM_DIES).await; // no placement given: handle 0, any die
+            return self.write_ruh(lba, data, 0, 0, NUM_DIES).await; // no placement given: handle 0, any die
         }
-        self.write_plain(lba, data, t).await
+        self.write_plain(lba, data).await
     }
 
     /// Write with FDP placement: `ruh` is the reclaim unit handle, the data goes to one of the `ndies` dies starting at die
     /// `first_die` (the reclaim group), round robin.
-    pub async fn write_ruh(&mut self, lba: u32, data: &[u8], mut t: u64, ruh: usize, first_die: usize, ndies: usize) -> Result<u64, FtlError> {
+    pub async fn write_ruh(&mut self, lba: u32, data: &[u8], ruh: usize, first_die: usize, ndies: usize) -> Result<(), FtlError> {
         assert!((lba as usize) < FTL_LBAS && ruh < MAX_RUH && ndies > 0 && first_die + ndies <= NUM_DIES);
-        t = self.foreground_gc(t).await;
-        t = self.maybe_checkpoint(t).await;
+        self.foreground_gc().await;
+        self.maybe_checkpoint().await;
         self.stats.host_writes += 1;
         self.ruh_pages[ruh] += 1;
         let die = first_die + self.rr_die % ndies;
         self.rr_die += 1;
-        self.program_lba(lba, data, Stream::Ruh(ruh, die), Some(die), false, t).await
+        self.program_lba(lba, data, Stream::Ruh(ruh, die), Some(die), false).await
     }
 
     /// Write one LBA to die `die` (zone-to-die mapping: the zoned namespace keeps a zone's blocks on one die).  Garbage collection may
     /// later move survivors to other dies.
-    pub async fn write_die(&mut self, lba: u32, data: &[u8], mut t: u64, die: usize) -> Result<u64, FtlError> {
+    pub async fn write_die(&mut self, lba: u32, data: &[u8], die: usize) -> Result<(), FtlError> {
         assert!((lba as usize) < FTL_LBAS && die < NUM_DIES);
-        t = self.foreground_gc(t).await;
-        t = self.maybe_checkpoint(t).await;
+        self.foreground_gc().await;
+        self.maybe_checkpoint().await;
         self.stats.host_writes += 1;
-        self.program_lba(lba, data, Stream::Zone(die), Some(die), false, t).await
+        self.program_lba(lba, data, Stream::Zone(die), Some(die), false).await
     }
 
-    async fn foreground_gc(&mut self, mut t: u64) -> u64 {
+    async fn foreground_gc(&mut self) {
         let mut guard = 0;
         while self.free_blocks <= GC_FREE_MIN && guard < 8 {
             guard += 1;
-            match self.gc_one(t).await {
-                Some(d) => {
-                    t = t.max(d);
-                    self.stats.fg_gc_stalls += 1;
-                }
-                None => break,
+            if !self.gc_one().await {
+                break;
             }
+            self.stats.fg_gc_stalls += 1;
         }
-        t
     }
 
     /// The next `n` host page writes form one atomic group (a multi-block write that must survive a power loss all or nothing).  The caller
@@ -643,49 +608,37 @@ impl<N: NandDriver> Ftl<N> {
         self.grp = None;
     }
 
-    async fn write_plain(&mut self, lba: u32, data: &[u8], mut t: u64) -> Result<u64, FtlError> {
+    async fn write_plain(&mut self, lba: u32, data: &[u8]) -> Result<(), FtlError> {
         assert!((lba as usize) < FTL_LBAS);
-        let mut guard = 0;
-        while self.free_blocks <= GC_FREE_MIN && guard < 8 {
-            guard += 1;
-            match self.gc_one(t).await {
-                Some(d) => {
-                    t = t.max(d);
-                    self.stats.fg_gc_stalls += 1;
-                }
-                None => break,
-            }
-        }
-        t = self.maybe_checkpoint(t).await;
+        self.foreground_gc().await;
+        self.maybe_checkpoint().await;
         self.stats.host_writes += 1;
         let lane = self.rr_die % NUM_LANES; // consecutive writes go to different dies first, then to the other plane of each
         self.rr_die += 1;
-        self.program_lba(lba, data, Stream::Host(lane), Some(lane_die(lane)), false, t).await
+        self.program_lba(lba, data, Stream::Host(lane), Some(lane_die(lane)), false).await
     }
 
-    /// Timed read of one LBA into `buf`.  Returns `(completion_time, result)`.
-    /// Unmapped LBAs read as zeros immediately.
-    pub async fn read(&mut self, lba: u32, buf: &mut [u8], t: u64) -> (u64, Result<(), FtlError>) {
+    /// Read one LBA into `buf`.  Unmapped LBAs read as zeros.
+    pub async fn read(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), FtlError> {
         assert!((lba as usize) < FTL_LBAS);
         self.stats.host_reads += 1;
         let ppn = match self.l2p.get(lba as usize) {
             Some(p) => p,
             None => {
                 buf[..PAGE_SIZE].fill(0);
-                return (t, Ok(()));
+                return Ok(());
             }
         };
-        let r = self.nand.read(ppn, buf, t).await;
+        let r = self.nand.read(ppn, buf).await;
         let gb = ppn_to_gb(ppn);
         if r.corrected_bits >= ECC_REFRESH_BITS && !self.blk[gb].reloc {
             self.blk[gb].reloc = true; // read-disturb / retention refresh
             self.stats.refresh_flagged += 1;
         }
-        let res = if r.status == NandStatus::Ok { Ok(()) } else { Err(FtlError::Media) };
-        (r.done, res)
+        if r.status == NandStatus::Ok { Ok(()) } else { Err(FtlError::Media) }
     }
 
-    /// Untimed read, no ECC side effects (used for write-cache hits).
+    /// Read without ECC side effects (the stored data).
     pub async fn peek(&mut self, lba: u32, buf: &mut [u8]) {
         match self.l2p.get(lba as usize) {
             None => buf[..PAGE_SIZE].fill(0),
@@ -715,9 +668,9 @@ impl<N: NandDriver> Ftl<N> {
     /// Format NVM: drop every mapping.  With `erase` all used blocks are
     /// physically erased (secure-erase style) and returned to the free pool;
     /// otherwise pages are just invalidated and GC reclaims the space later.
-    /// Blocks flagged for retirement are retired.  Returns the completion
-    /// time.  The caller must have quiesced host I/O.
-    pub async fn format_namespace(&mut self, t: u64, erase: bool) -> u64 {
+    /// Blocks flagged for retirement are retired.  The caller must have
+    /// quiesced host I/O.
+    pub async fn format_namespace(&mut self, erase: bool) {
         if FTL_LBAS == LOGICAL_BLOCKS {
             self.l2p.clear();
             self.page_valid.clear();
@@ -739,7 +692,6 @@ impl<N: NandDriver> Ftl<N> {
         }
         self.reset_write_points();
 
-        let mut done = t;
         if erase {
             for gb in 0..TOTAL_BLOCKS {
                 if self.blk[gb].state != BlkState::Full || self.blk[gb].meta || self.blk[gb].valid > 0 {
@@ -752,9 +704,7 @@ impl<N: NandDriver> Ftl<N> {
                     self.nand.mark_block_bad(gb).await;
                     continue;
                 }
-                let (d, st) = self.nand.erase(gb, t.max(self.prog_done)).await;
-                done = done.max(d);
-                if st == NandStatus::Ok {
+                if self.nand.erase(gb).await == NandStatus::Ok {
                     self.blk[gb].state = BlkState::Free;
                     self.blk[gb].reloc = false;
                     self.free_blocks += 1;
@@ -767,11 +717,8 @@ impl<N: NandDriver> Ftl<N> {
         }
         // the mapping is empty now: make that durable, or the old data would come back at the next mount
         if FTL_META {
-            if let Ok(d) = self.checkpoint(done).await {
-                done = done.max(d);
-            }
+            let _ = self.checkpoint().await;
         }
-        done
     }
 
     // ---- introspection -----------------------------------------------------------

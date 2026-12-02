@@ -133,15 +133,16 @@ impl Ssd {
             sleep_ns(1000).await;
         }
         let dma_done = self.fw.writes_in_flight.get() == 0;
-        // 3. the buffered programs finish
-        let drained = self.fw.wbuf_drain_time().max(now_ns());
+        // 3. the programs are done when a write completes
+        let drained = now_ns();
         // 4. the journal, after the data it describes
-        let (end, records) = {
+        let records = {
             let mut f = self.ftl.lock().await;
             let records = f.meta_stats().journal_pending;
-            let end = f.flush_meta(drained).await.unwrap_or(drained);
-            (end, records)
+            let _ = f.flush_meta().await;
+            records
         };
+        let end = now_ns();
         let in_budget = dma_done && end <= deadline;
         // the energy lasts until the work is done or the budget ends, whichever comes first
         sleep_until_ns(end.min(deadline)).await;

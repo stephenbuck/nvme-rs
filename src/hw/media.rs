@@ -1,13 +1,13 @@
 //! The media interface the controller firmware uses: logical-block read / write / trim, background work, and the counters.
 //!
-//! Everything the controller does with flash goes through [`Media`]; nothing outside `hw/` names `Ftl` or `Nand`.  The model
-//! (`Ftl` over `Nand`, with a virtual clock) is the only implementation.  A real NAND driver, or a proxy that forwards
-//! these calls to another core, implements the same trait (docs/MEDIA.md).
+//! Everything the controller does with flash goes through [`Media`]; nothing outside `hw/` names `Ftl` or `Nand`.  The implementations are
+//! `Ftl` over a NAND driver and `RamMedia`; a real NAND driver, or a proxy that forwards these calls to another core, implements the same
+//! trait (docs/MEDIA.md).
 //!
-//! The operations that reach the flash (`read`, `write`, `write_ruh`, `peek`, `background`, `format_namespace`) are **asynchronous**: they return a boxed
-//! future (the trait is used as `dyn Media`), which resolves when the NAND driver's operations have completed.  The model's driver completes at once
-//! and reports the virtual time at which the flash would be done (the caller sleeps until then); a driver for real flash suspends until its completion
-//! interrupt, and the executor runs other tasks meanwhile.  Everything else (mapping lookups, trim, counters) is synchronous.
+//! The operations that reach the flash (`read`, `write`, `write_ruh`, `peek`, `background`, `format_namespace`) are **asynchronous**: they
+//! resolve when the NAND driver's operations have completed.  They return a boxed future (the trait is used as `dyn Media`).  The model's
+//! driver completes at once; a driver for real flash suspends until its completion interrupt, and the executor runs other tasks meanwhile.  Everything else (mapping lookups, trim,
+//! counters) is synchronous.
 //!
 //! The controller holds the media in a [`MediaCell`]: an operation that reaches the flash takes it with `lock().await` and keeps it until it is done, so
 //! two operations never interleave inside the FTL; synchronous readers use `try_get()` and see `None` while an operation is in flight.
@@ -28,19 +28,19 @@ pub type MFut<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
 pub trait Media {
     // ---- data path ---------------------------------------------------------------
-    /// Read logical block `lba` into `buf` (one page); returns (time the data is ready, result).
-    fn read<'a>(&'a mut self, lba: u32, buf: &'a mut [u8], t: u64) -> MFut<'a, (u64, Result<(), FtlError>)>;
-    /// Write one page; returns the time the program completes.
-    fn write<'a>(&'a mut self, lba: u32, data: &'a [u8], t: u64) -> MFut<'a, Result<u64, FtlError>>;
+    /// Read logical block `lba` into `buf` (one page).
+    fn read<'a>(&'a mut self, lba: u32, buf: &'a mut [u8]) -> MFut<'a, Result<(), FtlError>>;
+    /// Write one page; resolves when it is programmed.
+    fn write<'a>(&'a mut self, lba: u32, data: &'a [u8]) -> MFut<'a, Result<(), FtlError>>;
     /// Write into reclaim unit handle `ruh` across `ndies` dies from `first_die` (Flexible Data Placement).
-    fn write_ruh<'a>(&'a mut self, lba: u32, data: &'a [u8], t: u64, ruh: usize, first_die: usize, ndies: usize) -> MFut<'a, Result<u64, FtlError>>;
+    fn write_ruh<'a>(&'a mut self, lba: u32, data: &'a [u8], ruh: usize, first_die: usize, ndies: usize) -> MFut<'a, Result<(), FtlError>>;
     /// Write one page to die `die` (zone-to-die mapping).  A medium without placement control writes it anywhere.
-    fn write_die<'a>(&'a mut self, lba: u32, data: &'a [u8], t: u64, _die: usize) -> MFut<'a, Result<u64, FtlError>> {
-        self.write(lba, data, t)
+    fn write_die<'a>(&'a mut self, lba: u32, data: &'a [u8], _die: usize) -> MFut<'a, Result<(), FtlError>> {
+        self.write(lba, data)
     }
     /// Deallocate one logical block.
     fn trim(&mut self, lba: u32);
-    /// The stored data of `lba` without timing or error injection (zeros if unmapped).
+    /// The stored data of `lba` without error injection (zeros if unmapped).
     fn peek<'a>(&'a mut self, lba: u32, buf: &'a mut [u8]) -> MFut<'a, ()>;
     fn is_mapped(&self, lba: u32) -> bool;
     /// Physical page holding `lba`.
@@ -48,10 +48,10 @@ pub trait Media {
 
     // ---- background work and maintenance ----------------------------------------------
     fn bg_needed(&self) -> bool;
-    /// One step of garbage collection / wear leveling / refresh; the time it ends, or `None` if there was nothing to do.
-    fn background(&mut self, t: u64) -> MFut<'_, Option<u64>>;
-    /// Format NVM / Sanitize: forget every mapping (and optionally erase); returns the completion time.
-    fn format_namespace(&mut self, t: u64, erase: bool) -> MFut<'_, u64>;
+    /// One step of garbage collection / wear leveling / refresh; `false` if there was nothing to do.
+    fn background(&mut self) -> MFut<'_, bool>;
+    /// Format NVM / Sanitize: forget every mapping (and optionally erase).
+    fn format_namespace(&mut self, erase: bool) -> MFut<'_, ()>;
     fn set_wl_params(&mut self, enabled: bool, delta: u32, interval: u32);
 
     // ---- state the controller reports -------------------------------------------------
@@ -85,24 +85,21 @@ pub trait Media {
     fn backend(&self) -> (&'static str, Option<&'static str>) {
         ("media", None)
     }
-    /// When die `die` finishes the work it has (virtual ns); `None` when the medium does not report it.
-    fn die_free_at(&self, _die: usize) -> Option<u64> {
-        None
-    }
     fn nand_stats_reset(&mut self);
 
     // ---- power ---------------------------------------------------------------------
-    /// Power cycle: what is on the flash survives, everything volatile (timing, caches) is rebuilt, the mapping is recovered from the flash.
+    /// Power cycle: what is on the flash survives, everything volatile (caches) is rebuilt, the mapping is recovered from the flash.  An armed
+    /// power cut ([`Media::arm_cut`]) has torn the operation it fell in; the later ones are undone.
     fn power_cycle(self: Box<Self>) -> Box<dyn Media>;
 
     // ---- metadata on flash (checkpoint, journal; `hw/ftl/meta.rs`) --------------------
-    /// Make the metadata durable (pending TRIM journal records); returns the time they are on the flash.  A medium without metadata returns `t`.
-    fn flush_meta<'a>(&'a mut self, t: u64) -> MFut<'a, Result<u64, FtlError>> {
-        Box::pin(async move { Ok(t) })
+    /// Make the metadata durable (pending TRIM journal records).  A medium without metadata has nothing to do.
+    fn flush_meta(&mut self) -> MFut<'_, Result<(), FtlError>> {
+        Box::pin(async { Ok(()) })
     }
-    /// Write a complete checkpoint of the mapping now; returns the time it is durable.
-    fn checkpoint<'a>(&'a mut self, t: u64) -> MFut<'a, Result<u64, FtlError>> {
-        Box::pin(async move { Ok(t) })
+    /// Write a complete checkpoint of the mapping now.
+    fn checkpoint(&mut self) -> MFut<'_, Result<(), FtlError>> {
+        Box::pin(async { Ok(()) })
     }
     fn meta_stats(&self) -> MetaStats {
         MetaStats::default()
@@ -123,6 +120,12 @@ pub trait Media {
     fn inject_program_fail(&mut self, _block: usize) {}
     /// Set the program / erase endurance limit of every block.
     fn set_endurance(&mut self, _pe_cycles: u32) {}
+    /// Arm a power cut after `n` more programs / erases of the flash: the next power cycle finds that operation torn and the later ones undone.
+    fn arm_cut(&mut self, _n: u32) {}
+    /// Has the armed power cut happened (the flash lost power; what is programmed from now on is undone)?
+    fn cut_gone(&self) -> bool {
+        false
+    }
 }
 
 use crate::ftl::Ftl;
@@ -133,17 +136,17 @@ impl<N: NandDriver + 'static> Media for Ftl<N> {
     fn backend(&self) -> (&'static str, Option<&'static str>) {
         ("FTL", Some(self.nand.kind()))
     }
-    fn read<'a>(&'a mut self, lba: u32, buf: &'a mut [u8], t: u64) -> MFut<'a, (u64, Result<(), FtlError>)> {
-        Box::pin(Ftl::<N>::read(self, lba, buf, t))
+    fn read<'a>(&'a mut self, lba: u32, buf: &'a mut [u8]) -> MFut<'a, Result<(), FtlError>> {
+        Box::pin(Ftl::<N>::read(self, lba, buf))
     }
-    fn write<'a>(&'a mut self, lba: u32, data: &'a [u8], t: u64) -> MFut<'a, Result<u64, FtlError>> {
-        Box::pin(Ftl::<N>::write(self, lba, data, t))
+    fn write<'a>(&'a mut self, lba: u32, data: &'a [u8]) -> MFut<'a, Result<(), FtlError>> {
+        Box::pin(Ftl::<N>::write(self, lba, data))
     }
-    fn write_ruh<'a>(&'a mut self, lba: u32, data: &'a [u8], t: u64, ruh: usize, first_die: usize, ndies: usize) -> MFut<'a, Result<u64, FtlError>> {
-        Box::pin(Ftl::<N>::write_ruh(self, lba, data, t, ruh, first_die, ndies))
+    fn write_ruh<'a>(&'a mut self, lba: u32, data: &'a [u8], ruh: usize, first_die: usize, ndies: usize) -> MFut<'a, Result<(), FtlError>> {
+        Box::pin(Ftl::<N>::write_ruh(self, lba, data, ruh, first_die, ndies))
     }
-    fn write_die<'a>(&'a mut self, lba: u32, data: &'a [u8], t: u64, die: usize) -> MFut<'a, Result<u64, FtlError>> {
-        Box::pin(Ftl::<N>::write_die(self, lba, data, t, die))
+    fn write_die<'a>(&'a mut self, lba: u32, data: &'a [u8], die: usize) -> MFut<'a, Result<(), FtlError>> {
+        Box::pin(Ftl::<N>::write_die(self, lba, data, die))
     }
     fn trim(&mut self, lba: u32) {
         Ftl::<N>::trim(self, lba)
@@ -166,11 +169,11 @@ impl<N: NandDriver + 'static> Media for Ftl<N> {
     fn bg_needed(&self) -> bool {
         Ftl::<N>::bg_needed(self)
     }
-    fn background(&mut self, t: u64) -> MFut<'_, Option<u64>> {
-        Box::pin(Ftl::<N>::background(self, t))
+    fn background(&mut self) -> MFut<'_, bool> {
+        Box::pin(Ftl::<N>::background(self))
     }
-    fn format_namespace(&mut self, t: u64, erase: bool) -> MFut<'_, u64> {
-        Box::pin(Ftl::<N>::format_namespace(self, t, erase))
+    fn format_namespace(&mut self, erase: bool) -> MFut<'_, ()> {
+        Box::pin(Ftl::<N>::format_namespace(self, erase))
     }
     fn set_wl_params(&mut self, enabled: bool, delta: u32, interval: u32) {
         Ftl::<N>::set_wl_params(self, enabled, delta, interval)
@@ -211,26 +214,17 @@ impl<N: NandDriver + 'static> Media for Ftl<N> {
     fn nand_stats(&self) -> &NandStats {
         self.nand.stats()
     }
-    fn die_free_at(&self, die: usize) -> Option<u64> {
-        self.nand.die_free_at(die)
-    }
     fn nand_stats_reset(&mut self) {
         self.nand.stats_reset()
     }
     fn power_cycle(self: Box<Self>) -> Box<dyn Media> {
-        let mut nand = (*self).into_nand();
-        // power is lost now: the operations still running on the flash are cut short (torn pages, interrupted erases)
-        nand.power_cut(crate::time::now_ns());
-        nand.reset_timing();
-        let mut ftl = Ftl::new(nand);
-        ftl.rebuild();
-        Box::new(ftl)
+        Box::new((*self).power_cycled())
     }
-    fn flush_meta<'a>(&'a mut self, t: u64) -> MFut<'a, Result<u64, FtlError>> {
-        Box::pin(Ftl::<N>::flush_meta(self, t))
+    fn flush_meta(&mut self) -> MFut<'_, Result<(), FtlError>> {
+        Box::pin(Ftl::<N>::flush_meta(self))
     }
-    fn checkpoint<'a>(&'a mut self, t: u64) -> MFut<'a, Result<u64, FtlError>> {
-        Box::pin(Ftl::<N>::checkpoint(self, t))
+    fn checkpoint(&mut self) -> MFut<'_, Result<(), FtlError>> {
+        Box::pin(Ftl::<N>::checkpoint(self))
     }
     fn meta_stats(&self) -> MetaStats {
         Ftl::<N>::meta_stats(self)
@@ -253,19 +247,36 @@ impl<N: NandDriver + 'static> Media for Ftl<N> {
     fn set_endurance(&mut self, pe_cycles: u32) {
         self.nand.set_endurance(pe_cycles)
     }
+    fn arm_cut(&mut self, n: u32) {
+        self.nand.arm_cut(n)
+    }
+    fn cut_gone(&self) -> bool {
+        self.nand.cut_gone()
+    }
+}
+
+impl<N: NandDriver> Ftl<N> {
+    /// Power cycle: what is on the flash survives, the mapping is rebuilt from it.
+    pub fn power_cycled(self) -> Self {
+        let mut nand = self.into_nand();
+        // power is lost: an armed cut tore its operation and the later ones never reached the cells
+        nand.power_cut();
+        let mut ftl = Ftl::new(nand);
+        ftl.rebuild();
+        ftl
+    }
+}
+
+/// A RAM disk of the full logical capacity (`RamMedia`): no FTL, no flash model.
+pub fn ram() -> Box<dyn Media> {
+    Box::new(crate::ram_media::RamMedia::new())
 }
 
 /// A new drive on the simulated media (fixed seed, `INITIAL_BAD_BLOCKS` factory bad blocks).  The only place the default
 /// implementation is chosen: to put a driver under the firmware, pass your own `Box<dyn Media>` to `Ssd::with_media`.
-/// A RAM disk of the full logical capacity (`RamMedia`): no FTL, no flash model.
-pub fn ram() -> Box<dyn Media> {
-    crate::ram_media::RamMedia::new().boxed()
-}
-
 pub fn model() -> Box<dyn Media> {
     Box::new(Ftl::new(crate::nand::Nand::new(0xC0FFEE, crate::config::INITIAL_BAD_BLOCKS)))
 }
-
 
 /// The media shared by the controllers of a subsystem: an asynchronous exclusive lock around `Box<dyn Media>`.
 ///

@@ -401,11 +401,6 @@ path = "tests/panic_tests.rs"
 required-features = ["sim"]
 
 [[test]]
-name = "parallel_tests"
-path = "tests/parallel_tests.rs"
-required-features = ["sim"]
-
-[[test]]
 name = "rsv_multictrl_tests"
 path = "tests/rsv_multictrl_tests.rs"
 required-features = ["sim", "rsv"]

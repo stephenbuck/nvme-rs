@@ -259,9 +259,9 @@ impl ZnsState {
 /// Write block `p` of zone `z`: to the zone's die with the zone-to-die mapping, anywhere (striped) without it.
 async fn zone_write(g: &mut dyn crate::media::Media, z: usize, p: u64, data: &[u8], t: u64) -> Result<u64, crate::ftl::FtlError> {
     if ZNS_DIE_MAP {
-        g.write_die(data_lba(z, p), data, t, zns_zone_die(z)).await
+        g.write_die(data_lba(z, p), data, zns_zone_die(z)).await.map(|()| t)
     } else {
-        g.write(data_lba(z, p), data, t).await
+        g.write(data_lba(z, p), data).await.map(|()| t)
     }
 }
 
@@ -637,18 +637,16 @@ impl Ssd {
             // blocks at or beyond the end of the data were never written: they read as zeros; the others come from the flash (issued together)
             let mut g = self.ftl.lock().await;
             let t0 = now_ns().max(zns.busy.get()) + ZNS_SETUP_NS;
-            let mut done = t0 + len as u64 * 1000 / KV_BYTES_PER_US;
+            let done = t0 + len as u64 * 1000 / KV_BYTES_PER_US;
             let o = self.buf_off(id);
             for i in 0..n {
                 let p = slba + i - z0 as u64 * ZNS_ZONE_SIZE;
                 let dst = o + i as usize * PAGE_SIZE;
                 if p < written {
                     let mut b = zns.store.bounce.borrow_mut();
-                    let (d, r) = g.read(data_lba(z0, p), &mut b, t0).await;
-                    if r.is_err() {
+                    if g.read(data_lba(z0, p), &mut b).await.is_err() {
                         return fail(NvmeStatus::UNRECOVERED_READ);
                     }
-                    done = done.max(d);
                     self.mem.borrow_mut().dev[dst..dst + PAGE_SIZE].copy_from_slice(&b);
                 } else {
                     let zs = zns.zones.borrow();
@@ -1000,9 +998,8 @@ impl Ssd {
                     self.zns_trim_zone(&mut **g, z);
                 }
             }
-            match g.flush_meta(t0).await {
-                Ok(d) => done = done.max(d),
-                Err(_) => return fail(NvmeStatus::WRITE_FAULT),
+            if g.flush_meta().await.is_err() {
+                return fail(NvmeStatus::WRITE_FAULT);
             }
         }
         match self.zns_sync_table(&mut **g, done).await {
