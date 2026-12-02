@@ -8,8 +8,8 @@
 //! ```
 //! Programs work on *memory ranges* of the SLM namespace.  A program is either
 //! **device-defined** (indexes `0..CP_DEVICE_PROGRAMS`, built in: CRC-32, count
-//! byte, fill, sum of words) or **downloadable** (indexes above; type C0h; a
-//! CSVM image, see [`crate::csvm`]).  Life cycle: Load Program (in pieces) ->
+//! byte, fill, sum of words) or **downloadable** (indexes above; type 01h, an
+//! eBPF image, see `ebpf.rs`, feature `cs-ebpf`).  Life cycle: Load Program (in pieces) ->
 //! Program Activation Management (activate) -> Execute Program (any number of
 //! times, on a Memory Range Set created with Memory Range Set Management, or on
 //! ranges listed in the command's own data buffer) -> deactivate / unload.
@@ -32,8 +32,6 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use crate::config::*;
-#[cfg(feature = "cs-csvm")]
-use crate::csvm::{self, Insn};
 use crate::nvme::*;
 use crate::system::Ssd;
 use crate::time::{now_ns, sleep_until_ns};
@@ -51,8 +49,6 @@ pub trait Mem {
 
 /// Specification Version Descriptor of both command sets: revision 1.3.0.
 pub const CS_SPEC_VERSION: u32 = 0x0001_0300;
-/// Program type: downloadable CSVM image (vendor specific range C0h-FFh).
-pub const PTYPE_CSVM: u8 = 0xC0;
 /// Program type: eBPF (see [`crate::ebpf`]).
 pub const PTYPE_EBPF: u8 = 0x01;
 
@@ -113,8 +109,6 @@ pub struct ProgramSlot {
     pub filled: Vec<bool>,
     /// Fully received, validated and decoded.
     pub loaded: bool,
-    #[cfg(feature = "cs-csvm")]
-    pub code: Vec<Insn>,
     #[cfg(feature = "cs-ebpf")]
     pub bpf: Vec<crate::ebpf::Insn>,
     pub active: bool,
@@ -539,7 +533,7 @@ pub fn parse_program_list(b: &[u8]) -> Vec<ProgramInfo> {
 }
 
 /// Downloadable Program Types (LID 83h): 32-byte header, 32-byte descriptors
-/// `(PTYPE, VER, type specific)`.  The type-specific dword carries the CSVM ISA version.
+/// `(PTYPE, VER, type specific)`.  The type-specific dword carries the eBPF instruction set revision.
 #[cfg(feature = "host")]
 pub fn build_program_types() -> Vec<u8> {
     let mut b = vec![0u8; 32 + 32 * N_PROGRAM_TYPES];
@@ -547,25 +541,18 @@ pub fn build_program_types() -> Vec<u8> {
     b
 }
 
-/// Downloadable program types compiled in: CSVM (feature `cs-csvm`), eBPF (`cs-ebpf`).
-pub const N_PROGRAM_TYPES: usize = cfg!(feature = "cs-csvm") as usize + cfg!(feature = "cs-ebpf") as usize;
+/// Downloadable program types compiled in: eBPF (feature `cs-ebpf`), or none.
+pub const N_PROGRAM_TYPES: usize = cfg!(feature = "cs-ebpf") as usize;
 
 /// Fill the Program Types log page (header and one descriptor per compiled-in type); returns its length.
 pub(crate) fn write_program_types(b: &mut [u8]) -> usize {
     let total = 32 + 32 * N_PROGRAM_TYPES;
     put_u32(b, 0, (total / 4) as u32);
-    #[cfg(feature = "cs-csvm")]
-    {
-        b[32] = PTYPE_CSVM;
-        b[33] = 0;
-        put_u32(b, 36, csvm::ISA_VERSION as u32);
-    }
     #[cfg(feature = "cs-ebpf")]
     {
-        let o = 32 + 32 * cfg!(feature = "cs-csvm") as usize;
-        b[o] = PTYPE_EBPF;
-        b[o + 1] = 0;
-        put_u32(b, o + 4, 1); // eBPF: instruction set revision 1 (this crate's verifier)
+        b[32] = PTYPE_EBPF;
+        b[33] = 0;
+        put_u32(b, 36, 1); // eBPF: instruction set revision 1 (this crate's verifier)
     }
     total
 }
@@ -712,7 +699,7 @@ impl Ssd {
         if pind < CP_DEVICE_PROGRAMS {
             return (NvmeStatus::PROGRAM_INDEX_NOT_DOWNLOADABLE, 0);
         }
-        if !(cfg!(feature = "cs-csvm") && ptype == PTYPE_CSVM || cfg!(feature = "cs-ebpf") && ptype == PTYPE_EBPF) {
+        if !(cfg!(feature = "cs-ebpf") && ptype == PTYPE_EBPF) {
             return (NvmeStatus::INVALID_PROGRAM_TYPE, 0);
         }
         if psize == 0 || psize % gran != 0 {
@@ -774,8 +761,6 @@ impl Ssd {
                 let ok = match ptype {
                     #[cfg(feature = "cs-ebpf")]
                     PTYPE_EBPF => crate::ebpf::decode(&s.image).map(|c| s.bpf = c).is_ok(),
-                    #[cfg(feature = "cs-csvm")]
-                    PTYPE_CSVM => csvm::decode(&s.image).map(|c| s.code = c).is_ok(),
                     _ => false, // (the type was checked on the first piece)
                 };
                 if ok {
@@ -1019,7 +1004,7 @@ impl Ssd {
         let numr = c[3] as usize;
         let dlen = c[4] as usize;
         let p1 = c[10] as u64 | ((c[11] as u64) << 32);
-        #[cfg_attr(not(any(feature = "cs-csvm", feature = "cs-ebpf")), allow(unused_variables))]
+        #[cfg_attr(not(feature = "cs-ebpf"), allow(unused_variables))]
         let p2 = c[12] as u64 | ((c[13] as u64) << 32);
 
         if (rsid != 0 && numr != 0) || dlen > SLM_MAX_XFER || (dlen as u64) < (MRD_LEN * numr) as u64 {
@@ -1062,7 +1047,7 @@ impl Ssd {
                 return fail(NvmeStatus::PROGRAM_NOT_ACTIVATED);
             }
         }
-        #[cfg_attr(not(any(feature = "cs-csvm", feature = "cs-ebpf")), allow(unused_variables))]
+        #[cfg_attr(not(feature = "cs-ebpf"), allow(unused_variables))]
         let pdata = &buf[MRD_LEN * numr..];
 
         self.nvme.cs.programs.borrow_mut()[pind].running += 1;
@@ -1094,11 +1079,6 @@ impl Ssd {
                     }
                 }
                 }
-                #[cfg(feature = "cs-csvm")]
-                PTYPE_CSVM => match csvm::run(&progs[pind].code, &mut mem, pdata, p1, p2, CP_MAX_STEPS) {
-                    Ok(o) => Ok((o.value, o.steps)),
-                    Err(e) => Err(e.steps),
-                },
                 _ => Err(0), // (no program of a compiled-out type can be loaded)
                 }
             }

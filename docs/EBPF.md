@@ -1,8 +1,8 @@
 # eBPF programs (Computational Programs command set)
 
-`src/cmdset/cs/ebpf.rs` adds a second program type to the Computational Programs command set: **eBPF** (`PTYPE_EBPF` = 0x01,
-revision 1), next to the crate's own CSVM (`PTYPE_CSVM` = 0xC0). Both are downloaded with Load Program, activated
-with Activate, and run with Execute Program; the Program Types log (LID 83h) lists both.
+`src/cmdset/cs/ebpf.rs` is the downloadable program type of the Computational Programs command set: **eBPF** (`PTYPE_EBPF` =
+0x01, revision 1; feature `cs-ebpf`).  Programs are downloaded with Load Program, activated with Activate, and run with Execute
+Program; the Program Types log (LID 83h) lists it.  (An earlier vendor-specific bytecode type, CSVM C0h, has been removed.)
 
 ## Image format
 

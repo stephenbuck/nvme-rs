@@ -44,7 +44,7 @@ revisions: NSID 2 / 3, Load Program, Program Activation Management, Memory Range
 Set Management, Execute Program, SLM Read/Write/Fill/Copy, the Program List /
 Downloadable Program Types / Memory Range Set List logs, per-command-set Identify
 and effects logs.  Four built-in programs (CRC-32, count byte, fill, sum) plus
-downloadable programs for a small register VM (`csvm.rs`), with a compute-engine
+downloadable eBPF programs (verifier and interpreter, `ebpf.rs`), with a compute-engine
 timing model.  Design, my assumptions and what is not implemented:
 **`docs/COMPUTE.md`**.
 
@@ -230,7 +230,6 @@ src/controller/host/          host API: mod.rs (HostState), memory.rs, submit.rs
 src/controller/system.rs      Ssd (owns everything), power_cycle
 src/controller/nvme.rs        NvmeVersion (1.4..2.4), opcodes, status codes, Identify / log page layouts (pure data)
 src/cmdset/cs/compute.rs     Computational Programs + SLM command sets (state, commands, logs, host API)
-src/cmdset/cs/csvm.rs        register VM for downloadable programs
 src/cmdset/kv/real.rs          Key Value command set
 src/cmdset/zns/real.rs         Zoned Namespace command set
 src/firmware/fwupdate.rs    firmware download / commit, slots, activation
@@ -241,7 +240,7 @@ src/hw/{pcie,hmb,cmb,otp,rot}.rs  src/features/rsv.rs  src/transport/nvmf/{fabri
 src/hw/watchdog.rs    hardware watchdog feeder, stuck-command detection, SimWatchdog
 src/log.rs            log macros (defmt with feature `defmt`, otherwise nothing)
 
-Directories: `controller/` (Ssd, registers, admin and I/O paths, namespaces, service supervisor), `transport/` (`dataptr/` PRP and SGL, `nvmf/` fabrics, TCP and RDMA, `mgmt/` MCTP and SMBus, `pciem`), `cmdset/` (one directory per set: `nvm/`, `pi/`, `kv/`, `zns/`, `cs/` compute + CSVM + eBPF, `tcg/` Opal, `vendor/`),
+Directories: `controller/` (Ssd, registers, admin and I/O paths, namespaces, service supervisor), `transport/` (`dataptr/` PRP and SGL, `nvmf/` fabrics, TCP and RDMA, `mgmt/` MCTP and SMBus, `pciem`), `cmdset/` (one directory per set: `nvm/`, `pi/`, `kv/`, `zns/`, `cs/` compute + eBPF, `tcg/` Opal, `vendor/`),
 `features/` (feature / log-page modules), `hw/` (media, DMA, sensors, LEDs, PCIe, fuses, watchdog), `firmware/` (image update, boot), `virtualization/`, `console/` (shell, UART, USB, telnet), `crypto/` (SHA-256, HMAC, PBKDF2 over RustCrypto);
 `config`, `types`, `sync`, `time`, `workload`, `sim`, `tasks` stay at the root. Every module is re-exported at the crate root, so `ssd_dma_fw_embassy::ftl` and `crate::ftl` work.
 src/hw/adc.rs         ADC temperature sensing

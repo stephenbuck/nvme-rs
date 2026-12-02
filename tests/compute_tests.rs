@@ -9,7 +9,8 @@
 use embassy_futures::join::join;
 use ssd_dma_fw_embassy::compute::*;
 use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::csvm::{self, *};
+use ssd_dma_fw_embassy::ebpf::asm::*;
+use ssd_dma_fw_embassy::ebpf::Insn;
 use ssd_dma_fw_embassy::nvme::*;
 use ssd_dma_fw_embassy::{AdminCmd, Op, Ssd, Status};
 
@@ -41,27 +42,36 @@ fn pattern(n: usize, seed: u32) -> Vec<u8> {
         .collect()
 }
 
-/// sum of all mapped bytes
+/// sum of all mapped bytes (5 instructions per byte)
 fn prog_sum_bytes() -> Vec<Insn> {
-    vec![
-        movi(4, 0),
-        movi(5, 0),
-        jge(5, 2, 7),
-        ldb(6, 5),
-        add(4, 4, 6),
-        addi(5, 5, 1),
-        jmp(2),
-        halt(4),
-    ]
+    sum_bytes().to_vec()
 }
 
 fn image(code: &[Insn]) -> Vec<u8> {
-    assemble(code)
+    encode(code)
 }
 
-/// Load program `pind` (type CSVM) and activate it.
+/// A program that returns `v`.
+fn ret(v: i32) -> Vec<Insn> {
+    vec![mov64_imm(0, v), exit()]
+}
+
+// The context R1 points at: memory pointer, memory length, program data pointer, program data length, CPARAM1, CPARAM2.
+const CTX_MEM: i16 = 0;
+const CTX_MEM_LEN: i16 = 8;
+const CTX_DATA: i16 = 16;
+const CTX_DATA_LEN: i16 = 24;
+const CTX_P1: i16 = 32;
+const CTX_P2: i16 = 40;
+
+/// An endless loop (stopped by the step limit).
+fn forever() -> Vec<Insn> {
+    vec![ja(-1)]
+}
+
+/// Load program `pind` (type eBPF) and activate it.
 async fn install(ssd: &Ssd, pind: u16, code: &[Insn]) {
-    ssd.cp_load_program(pind, PTYPE_CSVM, None, &image(code)).await.unwrap();
+    ssd.cp_load_program(pind, PTYPE_EBPF, None, &image(code)).await.unwrap();
     ssd.cp_activate(pind).await.unwrap();
 }
 
@@ -115,8 +125,8 @@ fn log_page_wire_formats() {
     assert_eq!(parse_program_list(&b), v);
 
     let t = build_program_types();
-    assert_eq!(parse_program_types(&t), vec![(PTYPE_CSVM, 0, csvm::ISA_VERSION as u32), (PTYPE_EBPF, 0, 1)]);
-    assert_eq!(t[32], PTYPE_CSVM);
+    assert_eq!(parse_program_types(&t), vec![(PTYPE_EBPF, 0, 1)]);
+    assert_eq!(t[32], PTYPE_EBPF);
 
     let sets = vec![
         (1u16, vec![MemRange::slm(0, 64), MemRange::slm(4096, 16)]),
@@ -136,28 +146,6 @@ fn log_page_wire_formats() {
     assert_eq!(&bytes[4..8], &64u32.to_le_bytes());
     assert_eq!(&bytes[8..16], &0x1234u64.to_le_bytes());
     assert_eq!(MemRange::from_bytes(&bytes), r);
-}
-
-#[test]
-fn csvm_image_roundtrip_and_validation() {
-    let code = prog_sum_bytes();
-    let img = assemble(&code);
-    assert_eq!(img.len(), 12 + 8 * code.len());
-    assert_eq!(&img[0..4], b"CSVM");
-    assert_eq!(decode(&img).unwrap(), code);
-
-    let mut bad = img.clone();
-    bad[0] = b'X';
-    assert!(decode(&bad).is_err());
-    assert!(decode(&img[..img.len() - 4]).is_err()); // truncated
-    assert!(decode(&img[..12]).is_err()); // no instructions
-    let mut bad = img.clone();
-    bad[12] = 0xFF; // unknown opcode
-    assert!(decode(&bad).is_err());
-    let bad = assemble(&[jmp(99), halt(0)]); // jump out of the program
-    assert!(decode(&bad).is_err());
-    let bad = assemble(&[movi(16, 0), halt(0)]); // register out of range
-    assert!(decode(&bad).is_err());
 }
 
 // ---- discovery ------------------------------------------------------------------------------
@@ -222,7 +210,7 @@ fn nothing_exists_before_nvme_2_0() {
         assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![1]);
         assert_eq!(ssd.identify_ns_descriptors(2).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
         assert_eq!(ssd.identify_io_ns_list(CSI_NVM, 0).await.unwrap_err(), NvmeStatus::INVALID_FIELD);
-        assert_eq!(ssd.cp_load_program(4, PTYPE_CSVM, None, &image(&[halt(0)])).await.unwrap_err(), NvmeStatus::INVALID_OPCODE);
+        assert_eq!(ssd.cp_load_program(4, PTYPE_EBPF, None, &image(&ret(0))).await.unwrap_err(), NvmeStatus::INVALID_OPCODE);
         assert_eq!(ssd.cp_activate(0).await.unwrap_err(), NvmeStatus::INVALID_OPCODE);
         assert_eq!(ssd.cp_create_range_set(&[(0, 64)]).await.unwrap_err(), NvmeStatus::INVALID_OPCODE);
         assert_eq!(ssd.cp_program_list().await.unwrap_err(), NvmeStatus::INVALID_LOG_PAGE);
@@ -279,7 +267,7 @@ fn log_pages_and_effects() {
             assert_eq!(p.peocc, if i < CP_DEVICE_PROGRAMS { PEOCC_DEVICE } else { PEOCC_EMPTY });
             assert!(!p.act);
         }
-        assert_eq!(ssd.cp_program_types().await.unwrap(), vec![(PTYPE_CSVM, 0, 1), (PTYPE_EBPF, 0, 1)]);
+        assert_eq!(ssd.cp_program_types().await.unwrap(), vec![(PTYPE_EBPF, 0, 1)]);
         // Memory Range Set List holds set 0 even when nothing was created
         assert_eq!(ssd.cp_range_set_list(false).await.unwrap(), vec![(0, vec![])]);
 
@@ -320,24 +308,12 @@ fn log_pages_and_effects() {
 fn program_lifecycle_chunked_load() {
     let ssd = Ssd::new();
     run(&ssd, async {
-        // > 4096 bytes: needs several Load Program commands
-        let mut code = vec![mov(7, 7); 600];
+        // more than one admin transfer: needs several Load Program commands (eBPF jumps are relative: the prefix moves nothing)
+        let mut code = vec![mov64_reg(7, 7); ADMIN_BUF_SIZE / 8 + 100];
         code.extend(prog_sum_bytes());
-        // the jump targets in prog_sum_bytes are relative to its own start
-        let off = 600;
-        let code: Vec<Insn> = code
-            .into_iter()
-            .enumerate()
-            .map(|(i, mut x)| {
-                if i >= off && matches!(x.op, OpCode::Jmp | OpCode::Jge) {
-                    x.imm += off as i32;
-                }
-                x
-            })
-            .collect();
         let img = image(&code);
         assert!(img.len() > ADMIN_BUF_SIZE);
-        ssd.cp_load_program(5, PTYPE_CSVM, Some(0xABCD_0001), &img).await.unwrap();
+        ssd.cp_load_program(5, PTYPE_EBPF, Some(0xABCD_0001), &img).await.unwrap();
 
         let p = ssd.cp_program_list().await.unwrap()[5];
         assert_eq!((p.peocc, p.act, p.pit, p.pid), (PEOCC_DOWNLOADABLE, false, 1, 0xABCD_0001));
@@ -356,7 +332,7 @@ fn program_lifecycle_chunked_load() {
         // in use: neither reload nor unload while active
         assert_eq!(ssd.cp_unload_program(5).await.unwrap_err(), NvmeStatus::PROGRAM_IN_USE);
         assert_eq!(
-            ssd.cp_load_program(5, PTYPE_CSVM, None, &image(&[halt(0)])).await.unwrap_err(),
+            ssd.cp_load_program(5, PTYPE_EBPF, None, &image(&ret(0))).await.unwrap_err(),
             NvmeStatus::PROGRAM_IN_USE
         );
         ssd.cp_deactivate(5).await.unwrap();
@@ -370,8 +346,8 @@ fn program_lifecycle_chunked_load() {
         );
 
         // replacing an inactive program with a different one
-        ssd.cp_load_program(5, PTYPE_CSVM, None, &image(&[movi(1, 7), halt(1)])).await.unwrap();
-        ssd.cp_load_program(5, PTYPE_CSVM, None, &image(&[movi(1, 9), halt(1)])).await.unwrap();
+        ssd.cp_load_program(5, PTYPE_EBPF, None, &image(&ret(7))).await.unwrap();
+        ssd.cp_load_program(5, PTYPE_EBPF, None, &image(&ret(9))).await.unwrap();
         ssd.cp_activate(5).await.unwrap();
         assert_eq!(ssd.cp_execute(5, RangeSel::Ranges(&[(0, 8)]), &[], 0, 0).await, Ok(9));
     });
@@ -381,10 +357,10 @@ fn program_lifecycle_chunked_load() {
 fn load_program_errors() {
     let ssd = Ssd::new();
     run(&ssd, async {
-        let img = image(&[movi(1, 7), halt(1)]);
+        let img = image(&ret(7));
         let n = img.len() as u32;
         let cd = |pind: u32, ptype: u32, pit: u32| pind | (ptype << 16) | (pit << 25);
-        let t = PTYPE_CSVM as u32;
+        let t = PTYPE_EBPF as u32;
 
         let sc = |c: AdminCqe| c.status;
         assert_eq!(sc(ssd.cp_load_piece(cd(8, t, 0), n, &img, 0).await), NvmeStatus::INVALID_PROGRAM_INDEX);
@@ -409,7 +385,7 @@ fn load_program_errors() {
 
         // corrupt image: rejected when complete, and the index is empty again
         let mut bad = img.clone();
-        bad[12] = 0xFE;
+        bad[8] = 0xFE; // unknown opcode
         assert_eq!(sc(ssd.cp_load_piece(cd(4, t, 0), n, &bad, 0).await), NvmeStatus::INVALID_PROGRAM_DATA);
         assert_eq!(ssd.cp_program_list().await.unwrap()[4].peocc, PEOCC_EMPTY);
 
@@ -443,7 +419,7 @@ fn activation_limits_and_errors() {
             ssd.cp_activate(p).await.unwrap();
         }
         ssd.cp_activate(1).await.unwrap(); // idempotent, not counted twice
-        ssd.cp_load_program(4, PTYPE_CSVM, None, &image(&[halt(0)])).await.unwrap();
+        ssd.cp_load_program(4, PTYPE_EBPF, None, &image(&ret(0))).await.unwrap();
         assert_eq!(ssd.cp_activate(4).await.unwrap_err(), NvmeStatus::MAX_PROGRAMS_ACTIVATED);
         ssd.cp_deactivate(0).await.unwrap();
         ssd.cp_activate(4).await.unwrap();
@@ -593,18 +569,22 @@ fn downloaded_programs_compute() {
         // memory is the concatenation of the ranges
         assert_eq!(ssd.cp_execute(4, RangeSel::Ranges(&[(0, 4), (64, 4)]), &[], 0, 0).await, Ok(104));
 
-        // r0/r1 = CPARAM1/2, r2 = bytes of memory, r3 = bytes of program data, LDP reads it
+        // the context: CPARAM1/2, bytes of memory, bytes of program data, and the program data itself
         install(
             &ssd,
             5,
             &[
-                movi(5, 1),
-                ldp(4, 5), // pdata[1]
-                add(4, 4, 0),
-                add(4, 4, 1),
-                add(4, 4, 2),
-                add(4, 4, 3),
-                halt(4),
+                ldx(DW, 2, 1, CTX_DATA),
+                ldx(B, 0, 2, 1), // pdata[1]
+                ldx(DW, 3, 1, CTX_P1),
+                alu64_reg(ADD, 0, 3),
+                ldx(DW, 3, 1, CTX_P2),
+                alu64_reg(ADD, 0, 3),
+                ldx(DW, 3, 1, CTX_MEM_LEN),
+                alu64_reg(ADD, 0, 3),
+                ldx(DW, 3, 1, CTX_DATA_LEN),
+                alu64_reg(ADD, 0, 3),
+                exit(),
             ],
         )
         .await;
@@ -612,13 +592,26 @@ fn downloaded_programs_compute() {
         assert_eq!(r, Ok(100 + 1000 + 20_000 + 8 + 3));
 
         // stores: write CPARAM1 into byte 0 and dword CPARAM2 at offset 4
-        install(&ssd, 6, &[movi(5, 0), stb(0, 5), movi(5, 4), stw(1, 5), halt(5)]).await;
+        install(
+            &ssd,
+            6,
+            &[
+                ldx(DW, 2, 1, CTX_MEM),
+                ldx(DW, 3, 1, CTX_P1),
+                stx(B, 2, 0, 3),
+                ldx(DW, 3, 1, CTX_P2),
+                stx(W, 2, 4, 3),
+                mov64_imm(0, 4),
+                exit(),
+            ],
+        )
+        .await;
         ssd.slm_fill(256, 16).await.unwrap();
         ssd.cp_execute(6, RangeSel::Ranges(&[(256, 16)]), &[], 0xAB, 0x1122_3344).await.unwrap();
         assert_eq!(ssd.slm_read(256, 8).await.unwrap(), vec![0xAB, 0, 0, 0, 0x44, 0x33, 0x22, 0x11]);
 
         // 64-bit arithmetic: (0x7FFF_FFFF << 4) squared, wrapping
-        install(&ssd, 7, &[movi(1, 0x7FFF_FFFF), movi(2, 4), shl(1, 1, 2), mul(3, 1, 1), halt(3)]).await;
+        install(&ssd, 7, &[mov64_imm(3, 0x7FFF_FFFF), alu64_imm(LSH, 3, 4), alu64_reg(MUL, 3, 3), mov64_reg(0, 3), exit()]).await;
         let x = 0x7FFF_FFFFu64 << 4;
         assert_eq!(
             ssd.cp_execute(7, RangeSel::Ranges(&[(0, 4)]), &[], 0, 0).await,
@@ -631,23 +624,25 @@ fn downloaded_programs_compute() {
 fn program_faults_fail_the_command_and_leave_the_engine_usable() {
     let ssd = Ssd::new();
     run(&ssd, async {
-        install(&ssd, 4, &[ldb(4, 2), halt(4)]).await; // reads mem[len]: one past the end
+        // reads mem[len]: one past the end
+        install(&ssd, 4, &[ldx(DW, 2, 1, CTX_MEM), ldx(DW, 3, 1, CTX_MEM_LEN), alu64_reg(ADD, 2, 3), ldx(B, 0, 2, 0), exit()]).await;
         assert_eq!(
             ssd.cp_execute(4, RangeSel::Ranges(&[(0, 8)]), &[], 0, 0).await,
             Err(NvmeStatus::INTERNAL_ERROR)
         );
-        install(&ssd, 5, &[movi(4, 0), ldp(4, 4), halt(4)]).await; // program data read with no data
+        install(&ssd, 5, &[ldx(DW, 2, 1, CTX_DATA), ldx(B, 0, 2, 0), exit()]).await; // program data read with no data
         assert_eq!(
             ssd.cp_execute(5, RangeSel::Ranges(&[(0, 8)]), &[], 0, 0).await,
             Err(NvmeStatus::INTERNAL_ERROR)
         );
-        install(&ssd, 6, &[movi(4, 1)]).await; // falls off the end
+        // falls off the end: the verifier refuses it at load, the index stays empty
         assert_eq!(
-            ssd.cp_execute(6, RangeSel::Ranges(&[(0, 8)]), &[], 0, 0).await,
-            Err(NvmeStatus::INTERNAL_ERROR)
+            ssd.cp_load_program(6, PTYPE_EBPF, None, &image(&[mov64_imm(0, 1)])).await.unwrap_err(),
+            NvmeStatus::INVALID_PROGRAM_DATA
         );
+        assert_eq!(ssd.cp_program_list().await.unwrap()[6].peocc, PEOCC_EMPTY);
         // endless loop: stopped by the step limit, which also costs time
-        install(&ssd, 7, &[jmp(0)]).await;
+        install(&ssd, 7, &forever()).await;
         let t0 = ssd_dma_fw_embassy::time::now_ns();
         assert_eq!(
             ssd.cp_execute(7, RangeSel::Ranges(&[(0, 8)]), &[], 0, 0).await,
@@ -716,7 +711,7 @@ fn execute_validation() {
 fn in_use_resources_cannot_change_while_a_program_runs() {
     let ssd = Ssd::new();
     run(&ssd, async {
-        install(&ssd, 4, &[jmp(0)]).await; // runs for the full step budget (~40 ms)
+        install(&ssd, 4, &forever()).await; // runs for the full step budget (~40 ms)
         let set = ssd.cp_create_range_set(&[(0, 8)]).await.unwrap();
         let ex = async { ssd.cp_execute(4, RangeSel::Set(set), &[], 0, 0).await };
         let admin = async {
@@ -865,7 +860,7 @@ fn execution_time_follows_steps_and_the_engine_is_serialised() {
         };
         let small = lat(64).await;
         let large = lat(4096).await;
-        // 5 steps per byte (jge, ldb, add, addi, jmp): 4032 more bytes at CP_STEP_NS each
+        // 5 steps per byte (jge, ldx, add, add, ja): 4032 more bytes at CP_STEP_NS each
         let extra = large - small;
         let expect = 4032 * 5 * CP_STEP_NS;
         assert!(extra >= expect * 9 / 10 && extra <= expect * 11 / 10, "extra {extra} expect {expect}");
@@ -941,7 +936,8 @@ fn counters_and_the_compute_shell_command() {
         ssd.cp_activate(DP_CRC32 as u16).await.unwrap();
         ssd.cp_execute(DP_CRC32 as u16, RangeSel::Ranges(&[(0, 4096)]), &[], 0, 0).await.unwrap();
         // a program that faults is counted as run and as faulted
-        install(&ssd, 4, &[movi(5, 100_000), ldb(6, 5), halt(6)]).await; // reads beyond the ranges
+        // reads beyond the ranges
+        install(&ssd, 4, &[ldx(DW, 2, 1, CTX_MEM), mov64_imm(3, 100_000), alu64_reg(ADD, 2, 3), ldx(B, 0, 2, 0), exit()]).await;
         let _ = ssd.cp_execute(4, RangeSel::Ranges(&[(0, 64)]), &[], 0, 0).await;
         let s = ssd.cs_stats();
         assert_eq!((s.slm_writes, s.slm_reads, s.slm_fills, s.slm_copies), (1, 1, 1, 1));
@@ -962,7 +958,7 @@ fn sanitize_deletes_downloaded_programs_and_clears_slm() {
     let ssd = Ssd::new();
     run(&ssd, async {
         ssd.cp_activate(DP_SUM32 as u16).await.unwrap();
-        install(&ssd, 4, &[movi(1, 5), halt(1)]).await;
+        install(&ssd, 4, &ret(5)).await;
         let set = ssd.cp_create_range_set(&[(0, 16)]).await.unwrap();
         ssd.slm_write(0, &[0xFF; 64]).await.unwrap();
 
@@ -978,7 +974,7 @@ fn sanitize_deletes_downloaded_programs_and_clears_slm() {
         assert_eq!(ssd.cp_create_range_set(&[(0, 4)]).await.unwrap_err(), NvmeStatus::SANITIZE_IN_PROGRESS);
         assert_eq!(ssd.cp_delete_range_set(set).await.unwrap_err(), NvmeStatus::SANITIZE_IN_PROGRESS);
         assert_eq!(
-            ssd.cp_load_program(5, PTYPE_CSVM, None, &image(&[halt(0)])).await.unwrap_err(),
+            ssd.cp_load_program(5, PTYPE_EBPF, None, &image(&ret(0))).await.unwrap_err(),
             NvmeStatus::SANITIZE_IN_PROGRESS
         );
         // log pages can still be read
@@ -995,7 +991,7 @@ fn sanitize_deletes_downloaded_programs_and_clears_slm() {
         assert_eq!(ssd.cp_range_set_list(true).await.unwrap().len(), 2, "range sets are not affected");
         assert_eq!(ssd.cp_execute(DP_SUM32 as u16, RangeSel::Set(set), &[], 0, 0).await, Ok(0));
         // the program slot is reusable
-        install(&ssd, 4, &[movi(1, 6), halt(1)]).await;
+        install(&ssd, 4, &ret(6)).await;
         assert_eq!(ssd.cp_execute(4, RangeSel::Set(set), &[], 0, 0).await, Ok(6));
     });
 }
@@ -1025,7 +1021,7 @@ fn sanitize_while_a_program_runs() {
         let pl = ssd.cp_program_list().await.unwrap();
         assert_eq!(pl[4].peocc, PEOCC_EMPTY);
         // the slot and the range set are usable and no use count is left behind
-        install(&ssd, 4, &[movi(1, 3), halt(1)]).await;
+        install(&ssd, 4, &ret(3)).await;
         assert_eq!(ssd.cp_execute(4, RangeSel::Set(set), &[], 0, 0).await, Ok(3));
         ssd.cp_deactivate(4).await.unwrap();
         ssd.cp_unload_program(4).await.unwrap();
@@ -1037,7 +1033,7 @@ fn sanitize_while_a_program_runs() {
 fn power_cycle_loses_all_computational_state() {
     let ssd = Ssd::new();
     run(&ssd, async {
-        install(&ssd, 4, &[halt(0)]).await;
+        install(&ssd, 4, &ret(0)).await;
         ssd.cp_activate(0).await.unwrap();
         ssd.cp_create_range_set(&[(0, 16)]).await.unwrap();
         ssd.slm_write(0, &[0x77; 16]).await.unwrap();
@@ -1096,7 +1092,7 @@ fn compute_runs_alongside_normal_io() {
 fn long_programs_do_not_hold_the_workers() {
     let ssd = Ssd::new();
     run(&ssd, async {
-        install(&ssd, 4, &[jmp(0)]).await; // ~40 ms each, one after the other on the single compute engine
+        install(&ssd, 4, &forever()).await; // ~40 ms each, one after the other on the single compute engine
         let buf = ssd.host_alloc(4096);
         let cdw = exec_cdw(4, 0, 0, 0, 0, 0);
         let n = SSD_NUM_CTX + 2; // more programs than workers
@@ -1125,7 +1121,7 @@ fn long_programs_do_not_hold_the_workers() {
 fn abort_cancels_an_execute_on_the_engine() {
     let ssd = Ssd::new();
     run(&ssd, async {
-        install(&ssd, 4, &[jmp(0)]).await;
+        install(&ssd, 4, &forever()).await;
         let buf = ssd.host_alloc(4096);
         let cdw = exec_cdw(4, 0, 0, 0, 0, 0);
         let a = ssd.submit_cmd(1, Op::Execute, NSID_COMPUTE, cdw, buf).unwrap();

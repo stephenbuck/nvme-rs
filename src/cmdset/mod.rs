@@ -6,7 +6,7 @@
 //! | `pi/` | protection information | `pi` (run time) |
 //! | `kv/` | Key Value | `kv` |
 //! | `zns/` | Zoned Namespace | `zns` |
-//! | `cs/` | Computational Storage: `compute`, `csvm`, `ebpf` | `cs`, `cs-csvm`, `cs-ebpf` |
+//! | `cs/` | Computational Storage: `compute`, `ebpf` | `cs`, `cs-ebpf` |
 //! | `tcg/` | TCG Opal | `tcg` |
 //! | `vendor/` | vendor commands | `vendor` |
 //!

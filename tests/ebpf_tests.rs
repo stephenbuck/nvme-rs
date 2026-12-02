@@ -6,7 +6,6 @@ use std::future::Future;
 
 use ssd_dma_fw_embassy::compute::*;
 use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::csvm::{self, Mem};
 use ssd_dma_fw_embassy::ebpf::asm::*;
 use ssd_dma_fw_embassy::ebpf::*;
 use ssd_dma_fw_embassy::nvme::*;
@@ -495,29 +494,10 @@ fn ebpf_load_rejects_unverifiable_images_and_leaves_the_slot_empty() {
         assert_eq!(ssd.cp_load_program(4, PTYPE_EBPF, None, &bad).await.unwrap_err(), NvmeStatus::INVALID_PROGRAM_DATA);
         let pl = ssd.cp_program_list().await.unwrap();
         assert_eq!(pl[4].peocc, PEOCC_EMPTY);
-        // a CSVM image is not an eBPF image and vice versa
+        // not an eBPF image at all
         assert!(ssd.cp_load_program(4, PTYPE_EBPF, None, &[1, 2, 3]).await.is_err());
         // and the good one loads into the same index
         ssd.cp_load_program(4, PTYPE_EBPF, None, &encode(&[mov64_imm(0, 1), exit()])).await.unwrap();
-    });
-}
-
-#[test]
-fn ebpf_and_csvm_programs_coexist() {
-    let ssd = Ssd::new();
-    run_ssd(&ssd, async {
-        ssd.cp_load_program(4, PTYPE_EBPF, None, &encode(&[mov64_imm(0, 11), exit()])).await.unwrap();
-        ssd.cp_load_program(5, PTYPE_CSVM, None, &csvm::assemble(&[csvm::movi(1, 22), csvm::halt(1)])).await.unwrap();
-        ssd.cp_activate(4).await.unwrap();
-        ssd.cp_activate(5).await.unwrap();
-        assert_eq!(ssd.cp_execute(4, RangeSel::Ranges(&[(0, 8)]), &[], 0, 0).await, Ok(11));
-        assert_eq!(ssd.cp_execute(5, RangeSel::Ranges(&[(0, 8)]), &[], 0, 0).await, Ok(22));
-        // reloading index 4 as CSVM replaces the eBPF code
-        ssd.cp_deactivate(4).await.unwrap();
-        ssd.cp_unload_program(4).await.unwrap();
-        ssd.cp_load_program(4, PTYPE_CSVM, None, &csvm::assemble(&[csvm::movi(1, 33), csvm::halt(1)])).await.unwrap();
-        ssd.cp_activate(4).await.unwrap();
-        assert_eq!(ssd.cp_execute(4, RangeSel::Ranges(&[(0, 8)]), &[], 0, 0).await, Ok(33));
     });
 }
 
@@ -526,8 +506,7 @@ fn program_types_log_lists_ebpf() {
     let ssd = Ssd::new();
     run_ssd(&ssd, async {
         let t = ssd.cp_program_types().await.unwrap();
-        assert!(t.contains(&(PTYPE_EBPF, 0, 1)));
-        assert_eq!(t.len(), 2);
+        assert_eq!(t, vec![(PTYPE_EBPF, 0, 1)]);
     });
 }
 

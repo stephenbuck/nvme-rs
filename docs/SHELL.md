@@ -138,8 +138,8 @@ the extended commands in `src/console/shell.rs`, tests `tests/shell_ext_tests.rs
 | `compute set new <off:len>[,..]`, `set del <id>`, `set list` | memory range sets |
 | `compute run <prog> <off:len>[,..]\|set:<id> [p1] [p2]` | Execute a program; `prog` is a number or `crc32`, `count`, `fill`, `sum32`.  Device-defined programs must be active first |
 | `compute prog list\|activate <n\|all>\|deactivate <n\|all>\|unload <n>` | program management |
-| `compute prog load <n> sumbytes` / `csvm <hex>` / `ebpf <hex>` | load the built-in CSVM sample or a raw image (inactive until activated) |
-| `compute selftest` | fill local memory with a pattern, run the device programs (and the CSVM sample) and compare with host-computed results |
+| `compute prog load <n> sumbytes` / `ebpf <hex>` | load the built-in eBPF sample (sum of bytes) or a raw eBPF image (inactive until activated) |
+| `compute selftest` | fill local memory with a pattern, run the device programs (and the eBPF sample) and compare with host-computed results |
 | `die` | per die: idle, or how much flash work is queued (needs a medium that reports die timing) |
 | `nand` | the media backend (FTL or RAM disk) and the NAND driver under it (simulated, file image, NOR, flash controller), and the geometry |
 | `nandctl` | flash controller counters: page reads, programs, erases, ECC corrected pages and bits, read retries, uncorrectable pages, failed programs and erases, bad blocks (totals; the model keeps no per-die ECC counters or read levels) |

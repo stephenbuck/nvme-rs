@@ -494,6 +494,23 @@ pub fn run(code: &[Insn], mem: &mut dyn Mem, pdata: &[u8], p1: u64, p2: u64, tim
 
 /// A small assembler for tests and tools.
 pub mod asm {
+    /// The sample program (the shell's `compute prog load <n> sumbytes` and selftest): the sum of every byte of the memory ranges.
+    /// 5 instructions per byte.
+    pub const fn sum_bytes() -> [Insn; 10] {
+        [
+            ldx(DW, 2, 1, 0),       // r2 = memory pointer
+            ldx(DW, 3, 1, 8),       // r3 = memory length
+            alu64_reg(ADD, 3, 2),   // r3 = end
+            mov64_imm(0, 0),        // r0 = sum
+            jmp_reg(JGE, 2, 3, 4),  // 4: done?
+            ldx(B, 6, 2, 0),
+            alu64_reg(ADD, 0, 6),
+            alu64_imm(ADD, 2, 1),
+            ja(-5),                 // back to 4
+            exit(),
+        ]
+    }
+
     use super::*;
 
     pub const ADD: u8 = 0x00;

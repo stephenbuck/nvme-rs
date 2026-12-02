@@ -6,9 +6,9 @@ All of these are on by default.  Turn them off with `default-features = false` a
 |---|---|---|
 | `arb` | weighted round robin with urgent class, arbitration burst, dispatch log (`src/features/arb.rs`) | **compiled out**: plain round robin, one command per turn; CAP.AMS bit 17 clear, CC.AMS must be 0 |
 | `vendor` | vendor opcodes C0h-FFh / 80h-FFh, log pages, features, incl. the OTP / RoT admin commands (`src/cmdset/vendor/real.rs`) | **compiled out**: stand-in returns Invalid Opcode / Field / Log Page |
-| `cs-csvm`, `cs-ebpf` | the CSVM and eBPF program types of Computational Storage; each implies `cs` | that interpreter is **compiled out**; with both off only the 4 built-in device programs exist and Load Program is Invalid Program Type; the Program Types log lists what is built |
+| `cs-ebpf` | the eBPF program type of Computational Storage; implies `cs` | the interpreter is **compiled out**; only the 4 built-in device programs exist and Load Program is Invalid Program Type; the Program Types log lists what is built |
 | `kv` | Key Value command set: NSID 4, FID 20h, `src/cmdset/kv/real.rs` | module replaced by a stub; the namespace, feature id and commands do not exist |
-| `cs` | Computational Storage: NSID 2 (Compute), NSID 3 (SLM), Load Program, Program Activation, Memory Range Set Management, program / range log pages, Execute Program (CSVM and eBPF) | absent at run time (see below) |
+| `cs` | Computational Storage: NSID 2 (Compute), NSID 3 (SLM), Load Program, Program Activation, Memory Range Set Management, program / range log pages, Execute Program (eBPF) | absent at run time (see below) |
 | `zns` | Zoned Namespace: NSID 5, Zone Append, Zone Management Send / Receive | absent at run time |
 | `zns-die-map` | Zone-to-die mapping for the zoned namespace (implies `zns`; in `full`, `enterprise`) | zone blocks stripe over the dies like any other write |
 | `tcg` | TCG Opal: Security Send / Receive, range locking on I/O | the commands are Invalid Opcode, I/O is never range locked, OACS bit 0 clear |
@@ -51,11 +51,11 @@ the stand-ins live next to the real code (`kv/stub.rs`, `zns/stub.rs`, `vendor/s
 
 | compiled out | switched off at run time only |
 |---|---|
-| `shell`, `uart`, `usb`, `telnet`, `sgl`, `tcp`, `rdma`, `smbus`, `kv`, `fdp`, `arb`, `vendor`, `cs`, `cs-csvm`, `cs-ebpf`, `zns`, `tcg`, `mctp`, `selftest`, `telemetry`, `lockdown`, `virt` (virtual functions, SR-IOV), `migration`, `sanitize` (handler, log page, shell command; the small busy-state check stays), `pciem`, `pcie`, `hmb`, `cmb`, `rsv`, `otp`, `rot`, `nswp`, `hbs`, `pel` | the rest of the optional NVMe features (`nsmgmt`, `format`, `firmware`, `directives`, `dbbuf`, `lbastatus`, `timestamp`, ...) |
+| `shell`, `uart`, `usb`, `telnet`, `sgl`, `tcp`, `rdma`, `smbus`, `kv`, `fdp`, `arb`, `vendor`, `cs`, `cs-ebpf`, `zns`, `tcg`, `mctp`, `selftest`, `telemetry`, `lockdown`, `virt` (virtual functions, SR-IOV), `migration`, `sanitize` (handler, log page, shell command; the small busy-state check stays), `pciem`, `pcie`, `hmb`, `cmb`, `rsv`, `otp`, `rot`, `nswp`, `hbs`, `pel` | the rest of the optional NVMe features (`nsmgmt`, `format`, `firmware`, `directives`, `dbbuf`, `lbastatus`, `timestamp`, ...) |
 
 Two shared helpers used to live inside a feature's module and were moved out so that feature can go: the DMA helpers (`dma_in`,
 `dma_out`, the extra-namespace dispatcher `do_ext`) are in `src/cmdset/nvm/iohelp.rs`, and the controller id list type is
-`subsystem::CtrlIds`.  `smbus` implies `mctp`; `cs-csvm` / `cs-ebpf` imply `cs`; `cmb` and `pmr` imply `pcie`; `rot` implies `otp`; `fused` implies `compare`;
+`subsystem::CtrlIds`.  `smbus` implies `mctp`; `cs-ebpf` implies `cs`; `cmb` and `pmr` imply `pcie`; `rot` implies `otp`; `fused` implies `compare`;
 `uart`, `usb`, `telnet` imply `shell`; `pciem` implies `std`, `tcp`, `host`.  A sweep that builds the crate with each default feature off in turn shows no
 other hard dependency (all 54 build), but a few features are useless without a partner (`virt` without `pcie` has no SR-IOV config space on the bus).
 

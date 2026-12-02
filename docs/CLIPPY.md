@@ -80,7 +80,7 @@ Needless borrows, casts to the same type, precedence parentheses, manual range /
 ## By hand
 * type aliases for the complex types (`FreshLocking`, `CmdEffectList`, `MiLast`, `VfTask`, and three in `identify_heap_tests`);
 * `checked_div` / `checked_rem` in the eBPF interpreter, the shell latency average and the FTL erase spread (same results);
-* `is_empty` added to `csvm::Mem` and `NsTable`;
+* `is_empty` added to `compute::Mem` and `NsTable`;
 * `into_persist(&self)` renamed `persist` for Opal, NSWP and PEL (they borrow; the by-value ones keep `into_persist`);
 * `#[allow(clippy::too_many_arguments)]` with the reason "the arguments are the fields of the wire format / command" on ten host and wire-format functions (a parameter struct would only move the list);
 * dead code: `wipe_page` and `nvme_err_export` deleted (no caller in any configuration); the rest carry `#[allow(dead_code)]` with a reason: used only in some feature sets (shell, `pcie`, `fdp`, `cmb`), or **hooks that nothing calls yet** in `featmisc.rs` (`eg_event_pending`, `clear_eg_event`, `ndas`, `lsi_interval_ns`, `lsi_alert_due`, `eg_critical_warning`, `sanitize_no_dealloc`): the endurance-group event, LSI alert and no-deallocate sanitize features are still half wired, which is a feature decision, not a lint;

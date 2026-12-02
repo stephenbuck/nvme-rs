@@ -12,8 +12,8 @@ Both command sets exist only when the controller claims **NVMe 2.0 or later**
 `NvmeVersion::V1_4` none of this is visible: NN = 1, the new admin opcodes are
 Invalid Opcode, the new log pages are Invalid Log Page.
 
-Code: `src/cmdset/cs/compute.rs` (state, commands, wire formats, host API), `src/cmdset/cs/csvm.rs`
-(the program virtual machine), `tests/compute_tests.rs` (29 tests).
+Code: `src/cmdset/cs/compute.rs` (state, commands, wire formats, host API), `src/cmdset/cs/ebpf.rs`
+(the eBPF verifier and interpreter, `docs/EBPF.md`), `tests/compute_tests.rs` (29 tests).
 
 ## 1. What the controller exposes
 
@@ -43,7 +43,7 @@ Namespace or Format.  Commands Supported and Effects (LID 05h) is per command se
 | **Memory Read / Write / Fill / Copy** (I/O, NSID 3) | 02h / 05h / 04h / 01h | SB, byte length; Fill clears to zero; Copy gathers up to 16 source ranges (descriptor format 4) to a destination |
 | Log **Host Addressable Namespaces** | 85h | the namespaces the host addresses with memory commands (section 6, item 5b) |
 | Log **Program List** | 82h | one 64-byte descriptor per program index (PEOCC, ACT, PIT, PID) |
-| Log **Downloadable Program Types** | 83h | two types: C0h CSVM, 01h eBPF (`docs/EBPF.md`) |
+| Log **Downloadable Program Types** | 83h | one type: 01h eBPF (`docs/EBPF.md`) |
 | Log **Memory Range Set List** | 84h | set 0 always present; RIO (CDW10 bit 8) returns identifiers only |
 
 Status codes are the command-set specific ones (SCT 1, 8Ah..9Bh and 83h/85h/87h/88h);
@@ -58,15 +58,11 @@ types, sizes, buffer, then state (in use, not activated, ...).
   `0` CRC-32 (IEEE) of the mapped bytes, `1` count of bytes equal to CPARAM1,
   `2` fill the ranges with the byte CPARAM1 (returns the byte count), `3` sum of
   the little-endian dwords (64-bit accumulator).
-* **4..7 are downloadable**: type **C0h (vendor specific) = CSVM image**.  A real
-  controller would run native or eBPF code; an emulator cannot execute that, so a
-  downloaded image is a program for a small register machine
-  (`src/cmdset/cs/csvm.rs`: 16 x u64 registers, 22 opcodes, byte/dword loads and stores
-  on the mapped memory, a read-only program-data array, jumps).  Images are
-  validated when the last piece arrives (magic, version, opcodes, registers,
-  jump targets); a bad image is rejected with Invalid Program Data and the
-  index is empty again.  Registers on entry: r0 = CPARAM1, r1 = CPARAM2,
-  r2 = bytes of mapped memory, r3 = bytes of program data.
+* **4..7 are downloadable**: type **01h = eBPF** (`docs/EBPF.md`, feature `cs-ebpf`).
+  Images are verified when the last piece arrives (opcodes, registers, jump
+  targets, helpers); a bad image is rejected with Invalid Program Data and the
+  index is empty again.  On entry R1 points at the context: memory pointer and
+  length, program-data pointer and length, CPARAM1, CPARAM2.
 * At most `CP_MAX_ACTIVE` (4) programs are active (Max Programs Activated, 93h).
   A program that is active or running cannot be reloaded, unloaded or (while
   running) deactivated (Program In Use, 99h); a range set used by a running
@@ -98,7 +94,7 @@ Sanitize In Progress while a sanitize runs.
 
 1. NSIDs 2 and 3 and their fixed roles; NN = 4 (2.0+, NSID 4 is the Key Value namespace).  CP logs accept NSID 2
    or 0 / FFFFFFFFh and reject others.
-2. The *number* of programs, limits, granularity, CSVM and the four device-defined
+2. The *number* of programs, limits, granularity and the four device-defined
    programs are this emulator's own choices (the specification only defines the
    mechanism).  CNS 05h MAXPB is in MiB, so the real 16 KiB program limit is
    reported as 1 MiB; the real limit is enforced by Program Too Big.
@@ -111,7 +107,7 @@ Sanitize In Progress while a sanitize runs.
 
 ## 7. Not implemented
 
-Copy descriptor formats other than 4 (only the supported-formats field and the format check exist), program types other than C0h (CSVM) and 01h (eBPF, `docs/EBPF.md`),
+Copy descriptor formats other than 4 (only the supported-formats field and the format check exist), program types other than 01h (eBPF, `docs/EBPF.md`),
 Abort of an SLM command (they take microseconds: a 64 KiB transfer is about 10 us on the SLM timeline, so Abort answers "not aborted"),
 earlier (pre-1.3) revisions of either specification.
 

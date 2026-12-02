@@ -1721,7 +1721,7 @@ impl Ssd {
     #[cfg(all(feature = "cs", feature = "host"))]
     async fn sh_compute_cmd(&self, a: &[&str], o: &mut ShellOut) {
         use crate::cs::compute::*;
-        const USAGE: &str = "usage: compute                          programs, range sets, counters\n       compute queue                    parked Execute commands\n       compute slm write <off> <hex>    write bytes to local memory\n       compute slm read <off> <len>     hexdump (len <= 256)\n       compute slm fill <off> <len> [pattern]   32-bit pattern, default 0\n       compute slm copy <dst> <off:len>[,..]    gather ranges to dst\n       compute set new <off:len>[,..]   create a range set, prints its id\n       compute set del <id>\n       compute set list\n       compute run <prog> <off:len>[,..]|set:<id> [p1] [p2]   prog: number, crc32, count, fill, sum32\n       compute prog list                program list log page\n       compute prog activate|deactivate <n|all>\n       compute prog unload <n>\n       compute prog load <n> sumbytes   built-in CSVM sample (sum of all bytes)\n       compute prog load <n> csvm|ebpf <hex>   raw program image\n       compute selftest                 run the device programs and compare with host results\nnumbers: decimal or 0x hex\n";
+        const USAGE: &str = "usage: compute                          programs, range sets, counters\n       compute queue                    parked Execute commands\n       compute slm write <off> <hex>    write bytes to local memory\n       compute slm read <off> <len>     hexdump (len <= 256)\n       compute slm fill <off> <len> [pattern]   32-bit pattern, default 0\n       compute slm copy <dst> <off:len>[,..]    gather ranges to dst\n       compute set new <off:len>[,..]   create a range set, prints its id\n       compute set del <id>\n       compute set list\n       compute run <prog> <off:len>[,..]|set:<id> [p1] [p2]   prog: number, crc32, count, fill, sum32\n       compute prog list                program list log page\n       compute prog activate|deactivate <n|all>\n       compute prog unload <n>\n       compute prog load <n> sumbytes   built-in eBPF sample (sum of all bytes)\n       compute prog load <n> ebpf <hex>   raw eBPF program image\n       compute selftest                 run the device programs and compare with host results\nnumbers: decimal or 0x hex\n";
         if self.nvme.version < NvmeVersion::V2_0 {
             return o.push_str("not available before NVMe 2.0\n");
         }
@@ -1836,13 +1836,8 @@ impl Ssd {
             ["prog", "load", n, kind, rest @ ..] => {
                 let Some(pind) = num(n).and_then(|v| u16::try_from(v).ok()) else { return o.push_str(USAGE) };
                 let (ptype, image) = match (*kind, rest) {
-                    #[cfg(feature = "cs-csvm")]
-                    ("sumbytes", []) => (PTYPE_CSVM, crate::csvm::assemble(&Self::cs_sumbytes())),
-                    #[cfg(feature = "cs-csvm")]
-                    ("csvm", [h]) => match Self::cs_hex(h) {
-                        Some(b) => (PTYPE_CSVM, b),
-                        None => return o.push_str("hex: an even number of hex digits\n"),
-                    },
+                    #[cfg(feature = "cs-ebpf")]
+                    ("sumbytes", []) => (PTYPE_EBPF, crate::ebpf::asm::encode(&crate::ebpf::asm::sum_bytes())),
                     #[cfg(feature = "cs-ebpf")]
                     ("ebpf", [h]) => match Self::cs_hex(h) {
                         Some(b) => (PTYPE_EBPF, b),
@@ -1860,14 +1855,7 @@ impl Ssd {
         }
     }
 
-    /// The CSVM sample: the sum of every byte of the selected ranges.
-    #[cfg(all(feature = "cs-csvm", feature = "host"))]
-    fn cs_sumbytes() -> [crate::csvm::Insn; 8] {
-        use crate::csvm::*;
-        [movi(4, 0), movi(5, 0), jge(5, 2, 7), ldb(6, 5), add(4, 4, 6), addi(5, 5, 1), jmp(2), halt(4)]
-    }
-
-    /// Fill local memory with a known pattern, run each device program (and the CSVM sample when built) and compare with host results.
+    /// Fill local memory with a known pattern, run each device program (and the eBPF sample when built) and compare with host results.
     #[cfg(all(feature = "cs", feature = "host"))]
     async fn cs_selftest(&self, o: &mut ShellOut) {
         use crate::cs::compute::*;
@@ -1914,24 +1902,24 @@ impl Ssd {
         for pind in raised {
             let _ = self.cp_deactivate(pind).await;
         }
-        #[cfg(feature = "cs-csvm")]
+        #[cfg(feature = "cs-ebpf")]
         {
             let free = self.cp_program_list().await.ok().and_then(|l| l.iter().find(|p| p.pind as usize >= CP_DEVICE_PROGRAMS && p.peocc == PEOCC_EMPTY).map(|p| p.pind));
             match free {
                 Some(pind) => {
-                    let img = crate::csvm::assemble(&Self::cs_sumbytes());
-                    let r = match self.cp_load_program(pind, PTYPE_CSVM, None, &img).await {
+                    let img = crate::ebpf::asm::encode(&crate::ebpf::asm::sum_bytes());
+                    let r = match self.cp_load_program(pind, PTYPE_EBPF, None, &img).await {
                         Ok(()) => match self.cp_activate(pind).await {
                             Ok(()) => self.cp_execute(pind, RangeSel::Ranges(&sel), &[], 0, 0).await,
                             Err(e) => Err(e),
                         },
                         Err(e) => Err(e),
                     };
-                    ok &= Self::cs_check(o, "csvm sumbytes", r, data.iter().map(|&b| b as u64).sum());
+                    ok &= Self::cs_check(o, "ebpf sumbytes", r, data.iter().map(|&b| b as u64).sum());
                     let _ = self.cp_deactivate(pind).await;
                     let _ = self.cp_unload_program(pind).await;
                 }
-                None => o.push_str("  csvm sumbytes: skipped (no free program slot)\n"),
+                None => o.push_str("  ebpf sumbytes: skipped (no free program slot)\n"),
             }
         }
         o.push_str(if ok { "selftest passed\n" } else { "selftest FAILED\n" });

@@ -50,7 +50,7 @@ fn run_device_programs_on_ranges_and_sets() {
     });
 }
 
-#[cfg(feature = "cs-csvm")]
+#[cfg(feature = "cs-ebpf")]
 #[test]
 fn load_activate_run_unload() {
     let ssd = Ssd::new();
