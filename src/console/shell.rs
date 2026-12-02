@@ -23,7 +23,7 @@
 //! built-in that forwards to [`Ssd::shell_exec`] (sketch, untested):
 //!
 //! ```ignore
-//! for name in ["status", "smart", "temp", "errors", "fw", "nor", "boot", "queues", "features", "ftl", "led", "log", "tasks"] {
+//! for name in ["status", "smart", "temp", "errors", "fw", "nor", "boot", "queues", "features", "ftl", "log", "tasks"] {
 //!     shell.add_command(name, "see `help` of the built-in shell", move |args, mut io| Box::pin(async move {
 //!         let line = format_args_joined(name, args);          // rebuild "name arg arg"
 //!         io.println(&ssd.shell_exec(&line).await).await;
@@ -3436,7 +3436,6 @@ const BUILTINS: &[(&str, &str)] = &[
     ("queues", "I/O queues and commands in flight"),
     ("features", "current feature values"),
     ("ftl", "flash translation layer and wear"),
-    ("led", "activity LED pulses"),
     ("log", "<lid> [bytes] hex dump of a log page"),
     ("tasks", "supervised services"),
     #[cfg(feature = "uart")]
@@ -3617,7 +3616,7 @@ const CATEGORIES: &[(&str, &str, &[&str])] = &[
     ("data", "data path and namespaces:\n", &["bench", "cmp", "compute", "fill", "hexdump", "kv", "lba", "pi", "read", "sanitize", "scrub", "streams", "trim", "verify", "write", "zones", "zrwa"]),
     ("firmware", "firmware and persistence:\n", &["boot", "fw", "fwactivate", "fwslot", "nor", "otp", "rot"]),
     ("hardware", "transports and hardware:\n", &["fdp", "hmb", "pcie", "pmr", "rsv", "smbus", "telnet", "uart", "usb"]),
-    ("health", "health and performance:\n", &["aer", "bad", "blocks", "die", "diff", "dma", "errors", "ftl", "gc", "gcstat", "lat", "led", "nandctl", "power", "smart", "snap", "stats", "temp", "wear", "wl"]),
+    ("health", "health and performance:\n", &["aer", "bad", "blocks", "die", "diff", "dma", "errors", "ftl", "gc", "gcstat", "lat", "nandctl", "power", "smart", "snap", "stats", "temp", "wear", "wl"]),
     ("shell", "the shell itself:\n", &["alias", "echo", "expect", "help", "more", "repeat", "run", "source", "unalias", "watch"]),
     ("system", "system:\n", &["config", "debug", "dumpstate", "export", "flr", "heap", "mem", "panic", "pf", "powerfail", "reset", "status", "tasks", "time", "uptime", "version", "watchdog"]),
     ("test", "fault injection and self-test:\n", &["cut", "fault", "inject", "selftest"]),
@@ -3711,7 +3710,6 @@ impl Ssd {
             "queues" => self.sh_queues(o),
             "features" => self.sh_features(o),
             "ftl" => self.sh_ftl(o),
-            "led" => w!(o, "pulses: {}\n", self.led.pulses()),
             "log" => self.sh_log(args, o).await,
             "tasks" => self.sh_tasks(o),
             #[cfg(feature = "uart")]

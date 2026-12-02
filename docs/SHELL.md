@@ -30,7 +30,7 @@ creates one.  On real hardware, give `shell_run` a UART implementing `ShellIo`.
 | `fw` | slots, active / next, boot state; `fw confirm`, `fw activate <slot>` |
 | `boot` | trial / revert state and counters |
 | `nor` | persistence counters; `nor flush`, `nor shutdown` |
-| `queues`, `features`, `ftl`, `led` | |
+| `queues`, `features`, `ftl` | |
 | `log <lid hex> [bytes]` | hex dump of a log page (up to 512 bytes) |
 | `tasks` | supervised services: name, state, mode, readiness (feature `supervisor`) |
 | `stats` | host reads / writes / flushes / trims, bytes, average and maximum latency per direction |

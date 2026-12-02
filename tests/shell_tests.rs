@@ -67,7 +67,7 @@ fn commands_and_registration() {
         assert!(ssd.shell_exec("version").await.contains("0.2.0"));
         assert!(ssd.shell_exec("tasks").await.contains("no supervisor"));
         assert!(ssd.shell_exec("nor").await.contains("no NOR"));
-        assert!(ssd.shell_exec("led").await.contains("pulses"));
+        assert!(ssd.shell_exec("led").await.contains("command not found"), "`led` was removed");
         assert!(ssd.shell_exec("features").await.contains("volatile write cache true"));
         assert!(ssd.shell_exec("ftl").await.contains("free blocks"));
         assert!(ssd.shell_exec("watchdog").await.contains("fed 0 times"));
@@ -162,7 +162,7 @@ fn session(ssd: &Ssd, script: &[&str], close: bool) -> String {
 fn line_editing() {
     let ssd = Ssd::new();
     // backspace, kill line, ^C, CRLF as one line end, ignored escape sequences
-    let o = session(&ssd, &["statZZ\x7F\x7Fus\r", "xyz\x15uptime\r\n", "garbage\x03", "\x1b[D\x1b[Chelp\r", "led\r\n"], true);
+    let o = session(&ssd, &["statZZ\x7F\x7Fus\r", "xyz\x15uptime\r\n", "garbage\x03", "\x1b[D\x1b[Chelp\r", "version\r\n"], true);
     assert!(o.starts_with("ssd-dma-fw shell"), "{o}");
     assert!(o.contains("firmware") && o.contains("temperature"), "status did not run:\n{o}");
     assert!(o.contains("0d 00:00:0"), "uptime did not run:\n{o}"); // 'xyz' was erased
@@ -170,7 +170,7 @@ fn line_editing() {
     assert!(o.contains("^C"));
     assert!(o.matches("\x08 \x08").count() >= 5, "backspaces (2) and ^U (3 characters) must erase on the terminal too");
     assert!(o.contains("commands by category"), "arrow keys must not leak into the line:\n{o}");
-    assert!(o.contains("pulses: "));
+    assert!(o.contains("0.2.0"), "version did not run:\n{o}");
     // CRLF counted once: exactly one prompt per command (5 prompts after the banner + the last), lines end in CRLF
     assert_eq!(o.matches("ssd> ").count(), 6, "{o}");
     assert!(!o.contains("\n\n") && o.replace("\r\n", "").find('\n').is_none(), "bare LF in output");
