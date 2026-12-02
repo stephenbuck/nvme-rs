@@ -31,6 +31,56 @@ impl ShellIo for Stdio {
     }
 }
 
+/// [`Stdio`] whose input comes from a reader thread, so a read waits on a (paced) timer instead of blocking the executor thread:
+/// the other supervised services keep running between keystrokes.
+#[cfg(feature = "supervisor")]
+struct ThreadedStdio {
+    rx: std::sync::mpsc::Receiver<Vec<u8>>,
+    pending: Vec<u8>,
+}
+
+#[cfg(feature = "supervisor")]
+impl ThreadedStdio {
+    fn new() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 256];
+            loop {
+                match std::io::stdin().read(&mut buf) {
+                    Ok(0) | Err(_) => break, // EOF: dropping `tx` ends the session
+                    Ok(n) => {
+                        if tx.send(buf[..n].to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        ThreadedStdio { rx, pending: Vec::new() }
+    }
+}
+
+#[cfg(feature = "supervisor")]
+impl ShellIo for ThreadedStdio {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, IoError> {
+        use std::sync::mpsc::TryRecvError;
+        while self.pending.is_empty() {
+            match self.rx.try_recv() {
+                Ok(v) => self.pending = v,
+                Err(TryRecvError::Empty) => embassy_time::Timer::after_millis(10).await,
+                Err(TryRecvError::Disconnected) => return Ok(0),
+            }
+        }
+        let n = buf.len().min(self.pending.len());
+        buf[..n].copy_from_slice(&self.pending[..n]);
+        self.pending.drain(..n);
+        Ok(n)
+    }
+    async fn write_all(&mut self, buf: &[u8]) -> Result<(), IoError> {
+        Stdio.write_all(buf).await
+    }
+}
+
 fn stty(args: &[&str]) {
     let _ = Command::new("stty").args(args).status();
 }
@@ -114,7 +164,10 @@ fn main() {
         return;
     }
     if supervised {
-        run_supervised(&ssd);
+        #[cfg(feature = "supervisor")]
+        supervised::run(ssd);
+        #[cfg(not(feature = "supervisor"))]
+        eprintln!("--supervised needs the `supervisor` feature");
         if tty {
             stty(&["icanon", "echo"]);
         }
@@ -139,30 +192,68 @@ fn main() {
     println!();
 }
 
-/// `--supervised`: the shell runs as a service of the supervisor, next to the status LED (a recording pin) and, with `nor-media`, the NOR service
-/// on a simulated flash.  `tasks` lists them, `Ssd::supervisor_status` reports them; the session ends when the shell service returns (Ctrl-D),
-/// and the supervisor then stops the rest in reverse order.  `cut` (power cut) is not available in this mode.
-fn run_supervised(ssd: &Ssd) {
-    use embassy_time::Timer;
-    use ssd_dma_fw_embassy::supervisor::NodeState;
-    let mut services = vec![ssd.service_status_led(ssd_dma_fw_embassy::led::RecordingPin::new(), false)];
+/// `--supervised`: the shell runs as a service of `embassy-supervisor`, next to the status LED (a recording pin) and, with `nor-media`,
+/// the NOR service on a simulated flash.  `tasks` lists them; the session ends when the shell worker returns (Ctrl-D), and the
+/// supervisor then tears the rest down in reverse dependency order (NOR writes its clean-shutdown marker).  `cut` (power cut) is
+/// not available in this mode.
+#[cfg(feature = "supervisor")]
+mod supervised {
+    use ssd_dma_fw_embassy::led::RecordingPin;
+    use ssd_dma_fw_embassy::supervisor::*;
+    use ssd_dma_fw_embassy::Ssd;
+
+    use super::ThreadedStdio;
+
     #[cfg(feature = "nor-media")]
-    {
-        services.push(ssd.service_nor(ssd_dma_fw_embassy::nor::SimNor::<4>::new(4 * 1024 * 1024 + 4096 * 8)));
-        services.push(ssd.service_shell(Stdio, &["nor"]));
+    use ssd_dma_fw_embassy::nor::SimNor;
+
+    #[cfg(feature = "nor-media")]
+    supervisor_graph! {
+        node STATUS_LED = Terminate, task: status_led_worker(false),
+            resources: [SSD: local shared &'static Ssd, STATUS_PIN: local RecordingPin];
+        node NOR = Terminate, task: nor_worker, ack_timeout: 10000,
+            resources: [SSD: local shared &'static Ssd, NOR_FLASH: local Option<SimNor<4>>];
+        node SHELL = Terminate, deps: [NOR ready], task: shell_worker, slot_timeout: 10000,
+            resources: [SSD: local shared &'static Ssd, TERM: local ThreadedStdio];
+    }
+    #[cfg(feature = "nor-media")]
+    static NODES: [&TaskNode; 3] = [&STATUS_LED, &NOR, &SHELL];
+
+    #[cfg(not(feature = "nor-media"))]
+    supervisor_graph! {
+        node STATUS_LED = Terminate, task: status_led_worker(false),
+            resources: [SSD: local shared &'static Ssd, STATUS_PIN: local RecordingPin];
+        node SHELL = Terminate, task: shell_worker,
+            resources: [SSD: local shared &'static Ssd, TERM: local ThreadedStdio];
     }
     #[cfg(not(feature = "nor-media"))]
-    services.push(ssd.service_shell(Stdio, &[]));
-    let r = sim::run(ssd.drive_supervised(services, async {
-        loop {
-            Timer::after_millis(20).await;
-            let up = ssd.supervisor_status().iter().any(|n| n.name == "shell" && matches!(n.state, NodeState::Starting | NodeState::Running));
-            if !up {
-                break;
+    static NODES: [&TaskNode; 2] = [&STATUS_LED, &SHELL];
+
+    pub fn run(ssd: Ssd) {
+        use embassy_time::Timer;
+        use ssd_dma_fw_embassy::sim;
+        let ssd: &'static Ssd = Box::leak(Box::new(ssd));
+        sim::run_realtime(ssd.drive(async {
+            // SAFETY: filled on this thread, which runs the one executor every node runs on (`sim::run`).
+            unsafe {
+                SSD.provide(ssd);
+                STATUS_PIN.provide(RecordingPin::new());
+                TERM.provide(ThreadedStdio::new());
+                #[cfg(feature = "nor-media")]
+                NOR_FLASH.provide(Some(SimNor::<4>::new(4 * 1024 * 1024 + 4096 * 8)));
             }
-        }
-    }));
-    if let Err(e) = r {
-        eprintln!("supervisor: {e:?}");
+            ssd.attach_supervisor(&NODES);
+            let sup = Supervisor::new(&GRAPH);
+            if let Err(f) = sup.start(&sim::spawner()).await {
+                eprintln!("supervisor: {f:?}");
+                return;
+            }
+            while !SHELL.has_exited() {
+                Timer::after_millis(20).await;
+            }
+            if let Err(f) = sup.teardown().await {
+                eprintln!("supervisor teardown: {f:?}");
+            }
+        }));
     }
 }

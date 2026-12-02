@@ -50,10 +50,29 @@ async fn main(spawner: Spawner) {
     let ssd: &'static Ssd = SSD.init(Ssd::new());
     tasks::spawn_all(spawner, ssd);
     // TODO: watchdog: start the HAL watchdog, wrap it in `ssd_dma_fw_embassy::watchdog::Watchdog` (docs/WATCHDOG.md) and spawn
-    //       `tasks::watchdog_task` (or `ssd.watchdog_task_gated(wd, || supervisor.all_fresh())` under the supervisor).
+    //       `tasks::watchdog_task` (or `supervisor::watchdog_worker` gated on `GRAPH.all_fresh()`, below).
     // TODO: activity / status LED: wrap a HAL output pin in `ssd_dma_fw_embassy::led::LedPin` and spawn
     //       `tasks::activity_led_task` / `tasks::status_led_task` (see docs/LED.md, docs/STATUSLED.md).
     // TODO: NOR flash persistence: `let nor = nor_from_blocking(<region of the HAL flash>);` then run the controller under
     //       `ssd.drive_with_nor(nor, body)` (docs/NOR.md, docs/EMBASSY_HAL.md).
     // TODO: UART shell (docs/UART.md), PCIe / host link front end.
+    // TODO: or run NOR, the LEDs, the watchdog feeder and the shell as `embassy-supervisor` nodes (feature `supervisor`,
+    //       docs/SUPERVISOR.md) instead of the separate tasks above.  At module level:
+    //
+    //   supervisor_graph! {
+    //       node NOR = Terminate, task: nor_worker, ack_timeout: 10000,
+    //           resources: [SSD_R: local shared &'static Ssd, NOR_FLASH: local Option<MyNor>];
+    //       node STATUS_LED = Terminate, task: status_led_worker(false),
+    //           resources: [SSD_R: local shared &'static Ssd, STATUS_PIN: local MyPin];
+    //       node WATCHDOG = Terminate, task: watchdog_worker(all_fresh),
+    //           resources: [SSD_R: local shared &'static Ssd, WD: local MyWatchdog];
+    //   }
+    //   static NODES: [&TaskNode; 3] = [&NOR, &STATUS_LED, &WATCHDOG];
+    //   fn all_fresh() -> bool { GRAPH.all_fresh() }
+    //
+    // and here:
+    //
+    //   unsafe { SSD_R.provide(ssd); NOR_FLASH.provide(Some(nor)); STATUS_PIN.provide(pin); WD.provide(wd) };
+    //   ssd.attach_supervisor(&NODES);
+    //   Supervisor::new(&GRAPH).start(&spawner).await.unwrap();
 }

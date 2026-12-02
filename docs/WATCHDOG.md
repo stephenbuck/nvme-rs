@@ -17,8 +17,8 @@ The board starts its watchdog peripheral with its own timeout (1-8 s is typical)
   command `watchdog` show feeds, withheld feeds, commands in progress, the stuck slot and the reset count.
 - `SimWatchdog` models the peripheral for tests: a deadline that moves on every feed; expiry is sticky.
 
-`tasks::watchdog_task` and `Supervisor::service_watchdog` run the feeder as an Embassy task / supervised service (stopping the
-service stops the feeding: use it only where the reset is wanted).
+`tasks::watchdog_task` and `supervisor::watchdog_worker` run the feeder as an Embassy task / supervised node; the worker feeds only while
+its gate (`|| GRAPH.all_fresh()`) holds.  Stopping the node stops the feeding: use it only where the reset is wanted.
 
 ## Board adapters (not compiled here)
 ```rust

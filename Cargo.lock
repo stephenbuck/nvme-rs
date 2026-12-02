@@ -158,6 +158,44 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc2d050bdc5c21e0862a89256ed8029ae6c290a93aecefc73084b3002cdebb01"
 
 [[package]]
+name = "embassy-supervisor"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "18771e46336b71f4d3776c86d86c2ffeba940ec548bbeb3541233a00e835a10f"
+dependencies = [
+ "embassy-executor",
+ "embassy-futures",
+ "embassy-supervisor-macros",
+ "embassy-sync",
+ "embassy-time",
+ "pin-project-lite",
+ "portable-atomic",
+]
+
+[[package]]
+name = "embassy-supervisor-macros"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f83b007a00e6ef6b42fd5cc07fa0a0bf6bc9ba48252c71761069e09de5821ad5"
+dependencies = [
+ "embassy-supervisor-syntax",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "embassy-supervisor-syntax"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d311dd81b68810905e184996ac521b3b5e78af13aa19f7318f916a4465d9f367"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "embassy-sync"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -460,9 +498,11 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 name = "ssd-dma-fw-embassy"
 version = "0.1.0"
 dependencies = [
+ "critical-section",
  "defmt",
  "embassy-executor",
  "embassy-futures",
+ "embassy-supervisor",
  "embassy-sync",
  "embassy-time",
  "embassy-time-driver",

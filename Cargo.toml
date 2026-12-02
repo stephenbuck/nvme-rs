@@ -47,7 +47,7 @@ target-rp2350 = ["defmt", "executor", "embedded-storage", "nor-media", "size-tin
 # `default` = `full`: every optional capability.  Features are additive, so to pick a smaller set turn the defaults off and name a profile:
 #   default-features = false, features = ["minimal"]      (or "enterprise", or your own list from docs/FEATURES.md)
 # `full`: everything below that is on by default.
-full = ["pi", "kv", "cs", "zns", "zns-die-map", "tcg", "mctp", "smbus", "shell", "log-text", "uart", "sgl", "tcp", "pcie", "hmb", "cmb", "pmr", "rdma", "rsv", "otp", "rot", "nswp", "hbs", "pel", "nsmgmt", "format", "firmware", "sanitize", "selftest", "directives", "dbbuf", "virt", "migration", "lockdown", "lbastatus", "telemetry", "timestamp", "keepalive", "hctm", "apst", "ratelimit", "compare", "write-uncorrectable", "dsm", "write-zeroes", "verify", "copy", "fused", "errrec", "idlists", "logpages", "featmisc", "fdp", "arb", "vendor", "cs-csvm", "cs-ebpf"]
+full = ["supervisor", "pi", "kv", "cs", "zns", "zns-die-map", "tcg", "mctp", "smbus", "shell", "log-text", "uart", "sgl", "tcp", "pcie", "hmb", "cmb", "pmr", "rdma", "rsv", "otp", "rot", "nswp", "hbs", "pel", "nsmgmt", "format", "firmware", "sanitize", "selftest", "directives", "dbbuf", "virt", "migration", "lockdown", "lbastatus", "telemetry", "timestamp", "keepalive", "hctm", "apst", "ratelimit", "compare", "write-uncorrectable", "dsm", "write-zeroes", "verify", "copy", "fused", "errrec", "idlists", "logpages", "featmisc", "fdp", "arb", "vendor", "cs-csvm", "cs-ebpf"]
 default = ["full"]
 # `minimal`: a PCIe NVMe SSD with the basics: Identify, I/O queues, Format, firmware download / commit, Trim, Write Zeroes, timestamp, keep alive,
 # and the UART console.  No fabrics, management, security, virtualization, computational storage, zoned or key-value namespaces.
@@ -195,9 +195,12 @@ pciem-linux = ["pciem", "std"]
 # Deterministic virtual-time driver + runner (`sim::run`) so the firmware can be
 # exercised on a PC without hardware.  Implies `std`.
 # `sim` also drives a raw `embassy-executor` (no platform feature: `sim.rs` provides `__pender`), so executor tasks run on the virtual clock.
-sim = ["std", "host", "dep:embassy-time-driver", "dep:embassy-executor"]
+sim = ["std", "host", "dep:embassy-time-driver", "dep:embassy-executor", "dep:critical-section"]
 # Ready-made `#[embassy_executor::task]` wrappers (see src/tasks.rs).
 executor = ["dep:embassy-executor"]
+# Firmware services (NOR, ADC, LEDs, watchdog, shell) as `embassy-supervisor` workers, and `tasks` in the shell (src/console/supervisor.rs,
+# docs/SUPERVISOR.md).  The graph itself is declared by the binary that knows the hardware types.
+supervisor = ["dep:embassy-supervisor", "dep:embassy-executor"]
 # Adapter for Embassy HAL flash drivers (embedded-storage-async NorFlash), see src/hw/nor.rs.
 embedded-storage = ["dep:embedded-storage-async"]
 
@@ -210,6 +213,10 @@ embassy-time-driver = { version = "0.2", optional = true }
 embassy-executor = { version = "0.10", optional = true }
 # Atomics with read-modify-write on every target (heapstat.rs): native where the CPU has them, a critical section on Cortex-M0+.
 portable-atomic = { version = "1", default-features = false }
+# `local-resources`: the services' hardware (and the `&'static Ssd`) is not `Send`; everything runs on one executor, which `local` slots require.
+embassy-supervisor = { version = "0.15", optional = true, features = ["readiness", "liveness", "liveness-monitor", "control", "local-resources"] }
+# The `std` critical section for the simulator (embassy-supervisor's `CriticalSectionRawMutex`s).
+critical-section = { version = "1", optional = true, features = ["std"] }
 
 embedded-storage-async = { version = "0.4", optional = true }
 
@@ -411,7 +418,7 @@ required-features = ["sim", "full"]
 [[test]]
 name = "supervisor_tests"
 path = "tests/supervisor_tests.rs"
-required-features = ["sim"]
+required-features = ["sim", "shell", "supervisor"]
 
 [[test]]
 name = "ns_tests"
@@ -646,7 +653,7 @@ required-features = ["sim", "pel"]
 [[test]]
 name = "watchdog_tests"
 path = "tests/watchdog_tests.rs"
-required-features = ["sim", "shell"]
+required-features = ["sim", "shell", "supervisor"]
 
 [[test]]
 name = "pciem_tests"

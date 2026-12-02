@@ -83,7 +83,7 @@ Thread-local state means `cargo test`'s parallel tests don't share a clock.
 
 The crate was first written against hand-written stand-ins for the Embassy crates (no network then).  It now builds and its
 test suite passes against the real crates (embassy-sync 0.8, embassy-executor 0.10, embassy-time 0.5, embassy-futures 0.1,
-embassy-time-driver 0.2), and the RP2040 / RP2350 boards build, so the API shapes below are checked by the compiler.  They are
+embassy-time-driver 0.2, embassy-supervisor 0.15), and the RP2040 / RP2350 boards build, so the API shapes below are checked by the compiler.  They are
 the places to look first when a future version of these crates changes:
 
 1. `embassy_time_driver::Driver` (v0.2): methods `now()` and `schedule_wake(at, &Waker)`,

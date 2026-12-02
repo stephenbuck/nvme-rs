@@ -96,7 +96,7 @@ With `host` off (firmware build) these are no longer compiled:
   RDMA `rdma_exec`, `rdma_open`, `rdma_cm_request`, `rdma_capsule`, `sqe_*_keyed`; Fabrics `sqe_*` and `connect_data`; MCTP `mctp_request`,
   `mctp_control_request`, `mi_*`; the `FabricsPort` initiator helpers (`tcp_init`, `tcp_connect`, `rdma_open`).
 * **Simulated hardware** that implements the HAL traits: `SimAdc`, `SimNor`, `SimWatchdog`, `SimTerminal`.
-* **Test harness runners**: `Ssd::drive`, `drive_with_adc` / `_led` / `_nor` / `_status_led`, `drive_supervised`.
+* **Test harness runners**: `Ssd::drive`, `drive_with_adc` / `_led` / `_nor` / `_status_led`; `sim::spawner()` for executor tasks and `embassy-supervisor` graphs.
 
 Still compiled with `host` off, deliberately: the target side of every transport, `FabricsPort` routing, the emulated drive (NAND, DMA model, PCIe
 model), fault injection (`nand.inject_*`, `zns_inject_*`, `pcie_inject`; the `inject` shell command uses them), and the seam listed above.

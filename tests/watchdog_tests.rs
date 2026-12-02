@@ -4,6 +4,7 @@
 //! Run:  cargo test --release --features sim --test watchdog_tests
 
 use std::future::Future;
+use std::vec::Vec;
 
 use embassy_futures::select::{select, Either};
 use embassy_time::Timer;
@@ -161,73 +162,58 @@ fn a_gate_that_is_closed_withholds_the_feed() {
     assert!(ssd.watchdog_stats().withheld > 5);
 }
 
-#[test]
-fn supervised_services_that_stop_beating_close_the_gate() {
-    let ssd = Ssd::new();
-    let _wd = SimWatchdog::new(400 * MS);
-    sim::run(ssd.drive(async {
-        let svc = vec![
-            // beats every 50 ms until `quiet` is raised
-            Service::new("worker", Mode::Terminate, &[], |ctl| {
-                Box::pin(async move {
-                    loop {
-                        ctl.beat();
-                        Timer::after_millis(50).await;
-                        if ctl.ticks_since_beat() > 10 * 1000 * MS {
-                            return;
-                        }
-                    }
-                })
-            })
-            .beat_timeout(200 * MS),
-            // never beats
-            Service::new("lazy", Mode::Terminate, &[], |ctl| {
-                Box::pin(async move {
-                    let _ = ctl.run_cancellable(Timer::after_millis(1_000_000)).await;
-                })
-            })
-            .beat_timeout(200 * MS),
-            // not monitored
-            Service::new("free", Mode::Terminate, &[], |ctl| {
-                Box::pin(async move {
-                    let _ = ctl.run_cancellable(Timer::after_millis(1_000_000)).await;
-                })
-            }),
-        ];
-        let sup = Supervisor::new(&ssd, svc).unwrap();
-        sup.run(async {
-            assert!(sup.all_fresh(), "just started");
-            Timer::after_millis(500).await;
-            assert_eq!(sup.stale_nodes(), vec!["lazy"]);
-            assert!(!sup.all_fresh());
+// One supervisor graph per test binary (its state is static): the liveness test below is the only one that uses it.
+async fn beating_worker(node: &'static TaskNode) {
+    let _ = node
+        .run_cancellable_acked(async {
+            loop {
+                node.beat();
+                Timer::after_millis(50).await;
+            }
         })
         .await;
-    }));
+}
+
+async fn silent_worker(node: &'static TaskNode) {
+    let _ = node.run_cancellable_acked(Timer::after_millis(1_000_000)).await;
+}
+
+fn graph_fresh() -> bool {
+    GRAPH.all_fresh()
+}
+
+supervisor_graph! {
+    node WORKER = Terminate, task: beating_worker, beat_timeout: 200;
+    node LAZY = Terminate, task: silent_worker, beat_timeout: 200;
+    node FREE = Terminate, task: silent_worker;
+    node FEEDER = Terminate, task: watchdog_worker(graph_fresh),
+        resources: [SSD: local shared &'static Ssd, WD: local SimWatchdog];
 }
 
 #[test]
-fn liveness_helpers_and_ready_clear() {
-    let ssd = Ssd::new();
+fn a_service_that_stops_beating_closes_the_watchdog_gate() {
+    let ssd: &'static Ssd = Box::leak(Box::new(Ssd::new()));
+    let wd = SimWatchdog::new(400 * MS);
     sim::run(ssd.drive(async {
-        let svc = vec![Service::new("a", Mode::Terminate, &[], |ctl| {
-            Box::pin(async move {
-                assert!(!ctl.is_stale(1000 * MS));
-                Timer::after_millis(100).await;
-                assert!(ctl.ticks_since_beat() >= 100 * MS);
-                assert!(ctl.is_stale(50 * MS));
-                ctl.beat();
-                assert!(ctl.ticks_since_beat() < MS);
-                ctl.mark_ready();
-                ctl.clear_ready();
-                let _ = ctl.run_cancellable(Timer::after_millis(1_000_000)).await;
-            })
-        })];
-        let sup = Supervisor::new(&ssd, svc).unwrap();
-        sup.run(async {
-            Timer::after_millis(300).await;
-            assert!(sup.stale_nodes().is_empty(), "no beat_timeout configured: not monitored");
-        })
-        .await;
+        // SAFETY: filled on this thread, which runs the executor every node runs on (`sim::run`).
+        unsafe {
+            SSD.provide(ssd);
+            WD.provide(wd.clone());
+        }
+        let sup = Supervisor::new(&GRAPH);
+        sup.start(&sim::spawner()).await.expect("start");
+        assert!(GRAPH.all_fresh(), "just started");
+        Timer::after_millis(150).await;
+        assert_eq!(wd.expired_at(), None, "fed while every policed node beats");
+        Timer::after_millis(350).await;
+        let stale: Vec<&str> = GRAPH.stale_nodes().map(|n| n.name()).collect();
+        assert_eq!(stale, ["lazy"], "only the policed node that never beats; FREE has no beat_timeout");
+        assert!(!GRAPH.all_fresh());
+        // the feeder withholds the feed from then on: the hardware timeout (400 ms) runs out
+        Timer::after_millis(1000).await;
+        assert!(wd.expired_at().is_some(), "the gate stopped the feeding");
+        assert!(ssd.watchdog_stats().withheld > 0);
+        sup.teardown().await.expect("teardown");
     }));
 }
 

@@ -114,7 +114,7 @@ counters. See **`docs/ADC.md`** (SMART offsets and Get Features layout from memo
 - **embassy-embedded-hal** (`docs/EMBASSY_HAL.md`): board-level wiring of `BlockingAsync` to the NOR trait; never compiled.
 - **Trial boot / revert** (`docs/BOOT.md`): `embassy-boot`-style state machine on NOR slots. Not the real crate.
 - **Shell** (`docs/SHELL.md`): `status`, `smart`, `temp`, `fw`, `nor`, ... over any byte stream. Not the real `embassy-shell`.
-- **Supervisor** (`docs/SUPERVISOR.md`): ordered start / reverse stop of NOR, ADC, LED, status LED and shell services. Not the real `embassy-supervisor` (vocabulary updated to its 0.15 docs: readiness, liveness heartbeats, watchdog feed gate).
+- **Supervisor** (`docs/SUPERVISOR.md`, feature `supervisor`): NOR, ADC, LED, status LED, watchdog and shell services as workers for the `embassy-supervisor` crate (0.15): dependency-ordered start with readiness, reverse-order teardown, liveness heartbeats as a watchdog feed gate.
 - **PCIem transport** (`docs/PCIEM.md`, `pciem-host/`, `scripts/pciem_*.sh`): lets a Linux host's `nvme` driver use the model through the PCIem kernel module; tested only against an in-process stand-in (`SimPciem`).
 - **Watchdog** (`docs/WATCHDOG.md`): hardware watchdog feeder that stops feeding on a stuck command or a stale supervised service; `SimWatchdog` for tests.
 - **Logging and probe-rs** (`docs/PROBE_RS.md`): optional `defmt` feature, runner / Embed configuration and a board template, none of it run on hardware.

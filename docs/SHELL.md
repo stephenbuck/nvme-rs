@@ -32,7 +32,7 @@ creates one.  On real hardware, give `shell_run` a UART implementing `ShellIo`.
 | `nor` | persistence counters; `nor flush`, `nor shutdown` |
 | `queues`, `features`, `ftl`, `led` | |
 | `log <lid hex> [bytes]` | hex dump of a log page (up to 512 bytes) |
-| `tasks` | supervised services and their states |
+| `tasks` | supervised services: name, state, mode, readiness (feature `supervisor`) |
 | `stats` | host reads / writes / flushes / trims, bytes, average and maximum latency per direction |
 | `power` | current power state, APST transitions, wake-ups and the wake latency paid, time in each state |
 | `pcie` | (feature `pcie`) link generation and width, bandwidth, first error, device status, MMIO / FLR / retrain counters |
@@ -72,8 +72,7 @@ interactive session; `SimTerminal` is a scriptable terminal for tests.
 ## No heap
 `shell.rs` allocates nothing: output goes to a `SHELL_OUT_MAX` (3072) byte buffer (more is cut and ends in `[truncated]`),
 a command line is at most `SHELL_LINE_MAX` (128) bytes and `SHELL_WORDS_MAX` (8) words (else `line too long` / `too many words`),
-and the command table is a fixed array.  Commands that read other modules use borrowing visitors (`SupState::for_each`,
-`nvme_err_each_newest`, `ns_summary_to`) instead of copying lists.  `SimTerminal` (the test terminal) still uses `Rc`/`Vec`.
+and the command table is a fixed array.  Commands that read other modules use borrowing visitors (`nvme_err_each_newest`, `ns_summary_to`) instead of copying lists.  `SimTerminal` (the test terminal) still uses `Rc`/`Vec`.
 
 `uart` shows the UART; the UART (`docs/UART.md`) is a ready-made `ShellIo` (`ssd.uart_io()`, `ssd.uart_shell_task()`), paced by the baud rate.
 
@@ -187,4 +186,4 @@ transport (UART, USB CDC, telnet).  With `defmt` a message goes to both; without
   transport and the log together and redraw the prompt; that was left out because the cancel safety of the USB and telnet reads is not verified.
 * Over telnet (no authentication) `dmesg` shows controller events to anyone who connects, as the rest of the shell does.
 
-`cargo run --release --features sim --bin shell -- --supervised` runs the shell under the service supervisor (see `SUPERVISOR.md`), so `tasks` has services to list.
+`cargo run --release --features sim --bin shell -- --supervised` runs the shell as an `embassy-supervisor` node (see `SUPERVISOR.md`), so `tasks` has services to list.

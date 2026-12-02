@@ -34,7 +34,9 @@
 
 use core::cell::RefCell;
 use core::convert::Infallible;
-use core::fmt::{self, Debug, Display, Write as _};
+use core::fmt::{self, Debug, Display};
+#[allow(unused_imports)] // only `Pad` needs it in some feature sets
+use core::fmt::Write as _;
 
 use crate::config::*;
 use crate::nvme::*;
@@ -3550,9 +3552,11 @@ impl Display for Dur {
     }
 }
 
-/// `Debug` text padded to a width (derived `Debug` ignores width).
+/// `Debug` text padded to a width (derived `Debug` ignores width).  Used by `zones` and `tasks`.
+#[cfg(any(feature = "zns", feature = "supervisor"))]
 struct Pad<T>(T, usize);
 
+#[cfg(any(feature = "zns", feature = "supervisor"))]
 impl<T: Debug> Display for Pad<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         struct Cnt<'a, 'b>(&'a mut fmt::Formatter<'b>, usize);
@@ -4652,19 +4656,19 @@ impl Ssd {
         }
     }
 
+    /// `tasks`: the supervised services (name, state, mode, ready, beats).  Without an attached supervisor, says so.
     fn sh_tasks(&self, o: &mut ShellOut) {
-        let mut any = false;
-        self.sup.for_each(|n| {
-            any = true;
-            w!(o, "{:<10} {} {:?}  restarts {}  deps [", n.name, Pad(&n.state, 9), n.mode, n.starts.saturating_sub(1));
-            for (i, d) in n.deps.iter().enumerate() {
-                w!(o, "{}{d}", if i > 0 { "," } else { "" });
+        #[cfg(feature = "supervisor")]
+        {
+            let nodes = self.supervisor_nodes();
+            for n in nodes {
+                w!(o, "{:<10} {} {:<9}  ready {}\n", n.name(), Pad(crate::supervisor::node_state(n), 9), n.mode().as_str(), if n.is_ready() { "yes" } else { "no" });
             }
-            o.push_str("]\n");
-        });
-        if !any {
-            o.push_str("no supervisor running\n");
+            if !nodes.is_empty() {
+                return;
+            }
         }
+        o.push_str("no supervisor running\n");
     }
 
     /// Interactive shell on `io` until the stream ends (Ctrl-D on an empty line, or EOF).
@@ -4955,18 +4959,3 @@ impl ShellIo for SimTerminal {
     }
 }
 
-/// The shell as a supervised service.  It lives here, not in `supervisor.rs`, so that the supervisor does not know the shell (the shell knows the
-/// supervisor: `tasks` reads its status).
-impl Ssd {
-    pub fn service_shell<'a, IO: ShellIo + 'a>(&'a self, io: IO, deps: &[&'static str]) -> crate::supervisor::Service<'a> {
-        let slot: alloc::rc::Rc<RefCell<Option<IO>>> = alloc::rc::Rc::new(RefCell::new(Some(io)));
-        crate::supervisor::Service::new("shell", crate::supervisor::Mode::Terminate, deps, move |ctl| {
-            let slot = slot.clone();
-            alloc::boxed::Box::pin(async move {
-                let Some(mut io) = slot.borrow_mut().take() else { return };
-                let _ = ctl.run_cancellable(self.shell_run(&mut io)).await;
-                *slot.borrow_mut() = Some(io);
-            })
-        })
-    }
-}

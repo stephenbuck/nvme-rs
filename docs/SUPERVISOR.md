@@ -1,53 +1,86 @@
 # Service supervision
 
-`src/console/supervisor.rs`. Starts the optional firmware services in dependency order, stops them in reverse order with an
-acknowledgement and a timeout, and publishes their state (`tasks` in the shell).
+`src/console/supervisor.rs`, feature `supervisor` (in `full`). The optional firmware services run as nodes of the
+[`embassy-supervisor`](https://docs.rs/embassy-supervisor) crate (0.15, features `readiness`, `liveness`,
+`liveness-monitor`, `control`, `local-resources`). The crate brings them up in dependency order, waits on readiness, stops
+them in reverse order with a shutdown acknowledgement, and polices heartbeats. The shell's `tasks` lists them.
 
-**This is not the `embassy-supervisor` crate.** That crate (docs.rs showed 0.15.0 when this was last updated; the first version of this module followed 0.4: compile-time `supervisor_graph!`, `Supervisor::run(spawner)`
-over `embassy-executor` tasks, modes `Terminate` / `Pause` / `OnDemand`, elastic pools, control mailbox, readiness,
-liveness) was found on docs.rs, but it needs `embassy-executor` and statics, and nothing could be compiled against it
-without network access. This module reimplements the lifecycle model with the same vocabulary so that it runs (and is
-tested) on the single-future virtual-time runner used by every test here. Running the same services under the real
-crate means writing `task:` nodes whose bodies call the same `Ssd` methods (`nor_boot` + `nor_service`, `adc_loop`,
-`led_loop`, `status_led_loop` (`service_status_led` wraps it), `shell_run`); that glue is not included.
+## What the library provides
 
-| This module | `embassy-supervisor` |
-|---|---|
-| `Service::new(name, mode, deps, make)`, `Supervisor::new` (validated at run time: duplicate, unknown dependency, cycle) | `supervisor_graph!` (compile time) |
-| `Mode::{Terminate, Pause, OnDemand}` | same |
-| `NodeCtl::run_cancellable`, `wait_shutdown` | `run_cancellable[_acked]` |
-| `ack_paused`, `wait_resume` | `ack_dropped`, `wait_resume` |
-| `mark_ready`, `Service::wait_ready()` | `readiness` feature |
-| no ack within `SUP_STOP_TIMEOUT_NS` (500 ms) -> dropped, `NodeState::TimedOut` | `ShutdownTimeout` |
-| `NodeCtl::clear_ready` | `clear_ready` |
-| `NodeCtl::{beat, ticks_since_beat, is_stale}`, `Service::beat_timeout(ns)`, `Supervisor::{stale_nodes, all_fresh}` | `liveness`, `liveness-monitor` (`beat_timeout:`, `GRAPH.stale_nodes()` / `all_fresh()` as a watchdog feed gate) |
-| not provided | elastic pools, other-executor spawning, control mailbox, task priorities (0.15), `run_with` / `RunPolicy`, restart storms, breadcrumbs, `HealthEvent` stream (staleness is polled), `teardown_continue` as a separate call (`stop_all` always sweeps every node), tracing |
+The graph needs concrete hardware types, so the library doesn't declare it. Each program that knows its hardware declares
+its own graph: a board, the shell binary, a test. The library provides the **workers**, which are generic over the
+hardware. Each takes its node, then its `resources:` in the order declared (a `shared` resource by value, the others as
+`&mut`), then any extras:
 
-Behaviour (all tested): dependencies start first and independent services keep declaration order; `stop_node` stops
-dependents first; teardown is reverse start order; a service that never acknowledges is dropped and no longer polled;
-`Pause` services keep their state across stop / resume; `OnDemand` services start only on request; a service that
-returns shows as `Exited`. A panicking service is not restarted (as in the real crate).
+| Worker | Resources, extras | Behaviour |
+|---|---|---|
+| `nor_worker` | `&'static Ssd`, `Option<F: NorFlash>` | Mounts and restores, `set_ready`, serves flushes. On stop: final flush with the clean marker, detach, and the flash goes back into its slot so the node can start again. Give it a few seconds of `ack_timeout`. |
+| `adc_worker(cfg)` | `&'static Ssd`, `A: AdcChannel` | Temperature sensing. Depend on `NOR ready` so its time counters are saved. |
+| `led_worker(active_low)` | `&'static Ssd`, `P: LedPin` | Activity LED; off on stop. |
+| `status_led_worker(active_low)` | `&'static Ssd`, `P: LedPin` | Status LED; off on stop. |
+| `watchdog_worker(gate)` | `&'static Ssd`, `W: Watchdog` | Feeds the hardware watchdog while `gate()` holds (pass `|| GRAPH.all_fresh()`). Stopping it stops the feeding. |
+| `shell_worker` | `&'static Ssd`, `IO: ShellIo` | The shell until the session ends (Ctrl-D, EOF). Then it returns and the node reads as exited. |
 
-## Firmware services
+`Ssd::attach_supervisor(&NODES)` gives `tasks` the list of nodes to show. `node_state(node)` reduces a node to
+`Stopped` / `Starting` / `Running` / `Paused` / `Exited`.
 
-`service_nor(flash)` (mounts and restores, reports ready; on stop: final flush with the clean marker, then detaches and
-hands the flash back so the service can start again), `service_adc(adc, cfg, deps)`, `service_led(pin, active_low)`
-(LED off on stop), `service_status_led`, `service_shell(io, deps)`, `service_watchdog(wd, deps)` (feeder; stopping it stops the feeding). `ssd.drive_supervised(services, body)` runs them around `body`.
-The core tasks (dispatcher, workers, DMA, admin, GC) are not nodes: they live in `drive`.
+The core firmware tasks (dispatcher, workers, DMA, admin, GC) are not nodes. They run in `Ssd::drive` (or the `tasks.rs`
+wrappers), and everything else depends on them.
 
-## Gaps
+## Declaring a graph
 
-- Services are futures polled by one pump on the caller's task: a service that blocks the thread blocks them all.
-- Services that own a non-clonable resource get it back only when they stop cleanly (a timed-out service loses it).
-- No restart policy; escalate `TimedOut` and stale nodes yourself. Liveness is report-only: `all_fresh()` can gate the hardware
-  watchdog (`Ssd::watchdog_task_gated`, `docs/WATCHDOG.md`).
-- The 0.15 API surface above was read from the docs.rs front page only; names and semantics were not checked against the source
-  and nothing was compiled against the real crate.
+```rust
+use ssd_dma_fw_embassy::supervisor::*;
+
+supervisor_graph! {
+    node NOR = Terminate, task: nor_worker, ack_timeout: 10000,
+        resources: [SSD: local shared &'static Ssd, NOR_FLASH: local Option<MyFlash>];
+    node LED = Terminate, task: led_worker(false),
+        resources: [SSD: local shared &'static Ssd, LED_PIN: local MyPin];
+    node SHELL = Terminate, deps: [NOR ready], task: shell_worker, slot_timeout: 10000,
+        resources: [SSD: local shared &'static Ssd, TERM: local MyUart];
+}
+static NODES: [&TaskNode; 3] = [&NOR, &LED, &SHELL];
+
+// on the executor's thread, before `start`:
+unsafe { SSD.provide(ssd); NOR_FLASH.provide(Some(flash)); LED_PIN.provide(pin); TERM.provide(uart) };
+ssd.attach_supervisor(&NODES);
+let sup = Supervisor::new(&GRAPH);
+sup.start(&spawner).await?;
+// ...
+sup.teardown().await?;
+```
+
+- **Why the slots are `local`:** the hardware fakes and `&Ssd` are not `Send` (`Ssd` uses `RefCell`/`Cell`). So the slots
+  use the crate's `local-resources` feature, and filling them is `unsafe`. The rule is the one `tasks.rs` already sets:
+  every node runs on the one executor whose thread fills the slots.
+- **NOR and ready dependents:** NOR calls `set_ready` only once it has mounted. A dependent with `deps: [NOR ready]` waits
+  for that, within its own `slot_timeout` (100 ms by default; the mount takes longer on a fresh flash).
+- **Stopping and starting a subtree:** `Supervisor::deactivate(&NOR)` stops NOR and its dependents, dependents first.
+  `activate(&NOR, &spawner)` starts it again. `stop_node` stops a single node.
+- **The watchdog gate:** give the nodes that must stay alive a `beat_timeout: <ms>`. Their workers call `node.beat()`, and
+  `GRAPH.all_fresh()` / `GRAPH.stale_nodes()` serve as the feed gate.
+- **Missed acknowledgement:** a node that doesn't acknowledge its shutdown within `ack_timeout` (2 s by default) is
+  dropped, and its `&mut` resource is lost with it. A NOR node that times out leaves the flash unmounted until reboot.
+
+## In the simulator and tests
+
+`sim::run` drives a raw `embassy-executor` next to the root future on the virtual clock (`docs/SIMULATION.md`), and
+`sim::spawner()` hands its spawner to `Supervisor::start`.
+
+- **One graph per binary:** the graph's state is static, so a test binary declares one graph and runs one scenario.
+  `tests/supervisor_tests.rs` runs NOR, ADC, LED and shell. `tests/watchdog_tests.rs` gates a `watchdog_worker` on
+  `all_fresh()`.
+- **Workers run as their own tasks:** they get their first poll only after `start` returns. Wait once
+  (`Timer::after_millis(1)`) before you check their readiness.
 
 ## Running it from the shell binary
 
-Nothing starts the supervisor by itself; a board port calls `Ssd::drive_supervised(services, body)`.  For the emulator, `shell --supervised`
-(RAM drive only, not with `--dir`) runs the shell as a service next to the status LED (a recording pin) and, with `nor-media`, the NOR service on a
-simulated flash.  `tasks` then lists them with state, mode, restarts and dependencies; without the flag it says "no supervisor running".  The session
-ends when the shell service returns (Ctrl-D); the supervisor then stops the others in reverse order (the NOR service writes its clean-shutdown marker).
-`cut` (power cut) is not available in this mode.
+`cargo run --release --features sim,nor-media --bin shell -- --supervised` runs the shell as a node next to the status LED (a recording pin). With `nor-media` it
+also runs NOR on a simulated flash, with the shell depending on `NOR ready`. It works on a RAM drive only, not with `--dir`.
+
+- **Input:** stdin is read on a separate thread, so the other services keep running between keystrokes.
+- **`tasks`:** lists each node's name, state, mode and readiness. Without the flag it says "no supervisor running".
+- **Ending the session:** Ctrl-D makes the shell node exit. The program then calls `teardown`, and NOR writes its
+  clean-shutdown marker.
+- **Not available:** `cut` (power cut).

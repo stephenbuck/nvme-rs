@@ -8,4 +8,5 @@ pub mod usb;
 pub mod telnet;
 #[cfg(feature = "shell")]
 pub mod shell;
+#[cfg(feature = "supervisor")]
 pub mod supervisor;
