@@ -261,6 +261,15 @@ name = "demo"
 path = "src/bin/demo.rs"
 required-features = ["sim"]
 
+
+# Test-only: RustCrypto's LMS as an independent check of src/hw/rot.rs (tests/lms_interop_tests.rs).  Not a firmware dependency: the
+# release candidate needs `getrandom` and does not build for the boards.
+[dev-dependencies]
+lms-signature = "=0.1.0-rc.2"
+signature = "3.0.0-rc.10"
+getrandom = { version = "0.4", features = ["sys_rng"] }
+hybrid-array = "0.4"
+
 [[test]]
 name = "ssd_tests"
 path = "tests/ssd_tests.rs"
@@ -765,3 +774,8 @@ required-features = ["sim"]
 name = "embedded_adapters_tests"
 path = "tests/embedded_adapters_tests.rs"
 required-features = ["sim", "smbus", "embedded-hal", "embedded-io", "embedded-storage", "embassy-usb"]
+
+[[test]]
+name = "lms_interop_tests"
+path = "tests/lms_interop_tests.rs"
+required-features = ["sim", "rot"]
