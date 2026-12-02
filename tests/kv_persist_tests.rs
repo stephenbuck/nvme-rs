@@ -1,7 +1,9 @@
-//! The key-value store on the flash (`cmdset/kv/log.rs`): replay after a power cycle, compaction of the record log, Format / Sanitize,
-//! hidden pages, and power cuts at every moment of a Store.
+//! The key-value namespace across power cycles with the redb file backend (`kv-redb-file`, the `sim` default): keys, values and the
+//! setting come back, a random workload matches a model through power cycles, Format / Sanitize, and a power cut at every moment of a Store.
+//! (The in-memory backend forgets everything at a power cycle and the stub stores nothing: for them this file is empty.)
 //!
-//! Run:  cargo test --release --features sim,kv --test kv_persist_tests
+//! Run:  cargo test --release --features sim --test kv_persist_tests
+#![cfg(all(feature = "kv-redb-file", not(any(feature = "kv-stub", feature = "kv-redb-mem"))))]
 
 use std::collections::BTreeMap;
 
@@ -51,11 +53,11 @@ async fn dump(ssd: &Ssd) -> BTreeMap<Vec<u8>, Vec<u8>> {
 }
 
 #[test]
-fn setting_and_keys_come_back_from_the_log() {
+fn setting_and_keys_come_back_after_a_power_cycle() {
     let ssd = Ssd::new();
     run(&ssd, async {
         ssd.kv_store(b"alpha", b"1").await.unwrap();
-        ssd.kv_store(b"beta", &val(5, 9000)).await.unwrap(); // a record that spans pages
+        ssd.kv_store(b"beta", &val(5, 9000)).await.unwrap(); // more than a page
         ssd.kv_store(b"alpha", b"22").await.unwrap(); // overwritten
         ssd.kv_store(b"gone", b"x").await.unwrap();
         ssd.kv_delete(b"gone").await.unwrap();
@@ -63,7 +65,7 @@ fn setting_and_keys_come_back_from_the_log() {
         assert!(ssd.kv_mounted());
     });
     let ssd = ssd.power_cycle();
-    assert!(!ssd.kv_mounted(), "nothing is carried over in RAM");
+    assert!(!ssd.kv_mounted(), "the store is opened again");
     run(&ssd, async {
         let id = ssd.kv_identify_namespace().await.unwrap();
         assert_eq!(id.nuse, (5 + 2 + 4 + 9000) as u64);
@@ -72,19 +74,15 @@ fn setting_and_keys_come_back_from_the_log() {
         assert_eq!(m[&b"alpha".to_vec()], b"22");
         assert_eq!(m[&b"beta".to_vec()], val(5, 9000));
         assert!(ssd.kv_get_ednek().await.unwrap());
-        let ms = ssd.kv_mount_stats();
-        assert_eq!(ms.records, 6, "{ms:?}"); // four stores, a delete, the setting
-        assert!(!ms.truncated && !ms.aborted_snapshot, "{ms:?}");
     });
 }
 
 #[test]
-fn the_log_is_compacted_and_every_state_survives() {
+fn a_random_workload_survives_every_power_cycle() {
     let ssd = Ssd::new();
     let mut rng = Rng(7);
     let mut model: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
     let mut ssd = ssd;
-    let mut max_in_use = 0u64;
     let rounds = 6;
     for round in 0..rounds {
         let ssd_ref = &ssd;
@@ -107,24 +105,14 @@ fn the_log_is_compacted_and_every_state_survives() {
                         }
                     }
                 }
-                max_in_use = max_in_use.max(ssd_ref.kv_log_pages().0);
             }
             assert_eq!(dump(ssd_ref).await, model, "before the power cycle, round {round}");
         });
         ssd = ssd.power_cycle();
         run(&ssd, async {
             assert_eq!(dump(&ssd).await, model, "after the power cycle, round {round}");
-            let ms = ssd.kv_mount_stats();
-            assert!(!ms.truncated, "{ms:?}");
-            assert!((ms.pages_replayed as usize) < KV_LOG_PAGES, "{ms:?}");
         });
     }
-    assert!((max_in_use as usize) < KV_LOG_PAGES, "the ring never overflowed: {max_in_use} of {KV_LOG_PAGES}");
-    // 2400 stores of up to 9 KB through a ring of a few hundred pages: it wrapped several times
-    run(&ssd, async {
-        let (used, ring) = ssd.kv_log_pages();
-        assert!((used as usize) < ring);
-    });
 }
 
 #[test]
@@ -163,30 +151,15 @@ fn format_of_the_kv_namespace_is_permanent_and_format_nvm_leaves_the_keys() {
     });
 }
 
-#[test]
-fn the_log_pages_are_not_host_visible() {
-    let ssd = Ssd::new();
-    let hb = ssd.host_alloc(PAGE_SIZE);
-    run(&ssd, async {
-        ssd.kv_store(b"k", b"v").await.unwrap();
-        for lba in [LOGICAL_BLOCKS as u64, (LOGICAL_BLOCKS + 1) as u64, (FTL_LBAS - 1) as u64] {
-            assert_ne!(ssd.write(lba, 1, hb).await, Status::Success, "write {lba}");
-            assert_ne!(ssd.read(lba, 1, hb).await, Status::Success, "read {lba}");
-        }
-        assert_eq!(ssd.kv_retrieve(b"k").await.unwrap(), b"v");
-    });
-}
-
 /// A power cut at any moment of a Store: the drive has the old state, or the old state plus the whole new record; a Store that had
 /// completed is there.
 #[test]
 fn a_power_cut_during_a_store_never_leaves_half_a_record() {
     let mut saw_old = false;
     let mut saw_new = false;
-    let mut truncated = 0u32;
     for x in (0..2_600u64).step_by(40) {
         let ssd = Ssd::new();
-        let big = val(99, 10 * PAGE_SIZE + 123); // spans eleven log pages: more than the dies can program at once
+        let big = val(99, 10 * PAGE_SIZE + 123);
         let mut finished = false;
         run(&ssd, async {
             ssd.kv_store(b"base", &val(1, 6000)).await.unwrap();
@@ -204,7 +177,6 @@ fn a_power_cut_during_a_store_never_leaves_half_a_record() {
             let m = dump(&ssd).await;
             assert_eq!(m[&b"base".to_vec()], val(1, 6000), "cut at {x} us");
             assert_eq!(m[&b"mid".to_vec()], val(2, 4000), "cut at {x} us");
-            truncated += ssd.kv_mount_stats().truncated as u32;
             match m.get(b"new".as_slice()) {
                 Some(v) => {
                     assert_eq!(v, &big, "cut at {x} us: the record is whole or absent");
@@ -215,7 +187,7 @@ fn a_power_cut_during_a_store_never_leaves_half_a_record() {
                     saw_old = true;
                 }
             }
-            // and the store goes on working: appending resumes after the last whole record
+            // and the store goes on working
             ssd.kv_store(b"after", b"ok").await.unwrap();
         });
         let ssd = ssd.power_cycle();
@@ -226,67 +198,5 @@ fn a_power_cut_during_a_store_never_leaves_half_a_record() {
         });
     }
     assert!(saw_old && saw_new, "the sweep covered both sides of the commit point");
-    assert!(truncated > 0, "some cut left a record half written, and the mount stopped at it");
 }
 
-/// A power cut in the middle of writing a snapshot: the old log is still the truth.
-#[test]
-fn a_power_cut_during_compaction_keeps_the_old_log() {
-    let mut aborted = 0;
-    let mut committed = 0;
-    // fill the ring close to a compaction, then cut during the store that triggers it
-    for x in (0..14_000u64).step_by(250) {
-        let ssd = Ssd::new();
-        let mut model: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
-        let mut alt: Option<(Vec<u8>, Vec<u8>)> = None;
-        run(&ssd, async {
-            for i in 0..12u64 {
-                let k = format!("k{i}").into_bytes();
-                let v = val(i, 20_000);
-                ssd.kv_store(&k, &v).await.unwrap();
-                model.insert(k, v);
-            }
-            // overwrite until the next store would have to compact
-            let need = |bytes: usize| bytes.div_ceil(KV_LOG_PAYLOAD) + 1;
-            let mut i = 0u64;
-            while ssd.kv_log_pages().0 as usize + need(20_010) + KV_LIVE_PAGES + 2 <= KV_LOG_PAGES {
-                let k = format!("k{}", i % 12).into_bytes();
-                let v = val(1000 + i, 20_000);
-                ssd.kv_store(&k, &v).await.unwrap();
-                model.insert(k, v);
-                i += 1;
-            }
-            // this store writes a snapshot first; the power goes during it
-            let k = b"k3".to_vec();
-            let v = val(7, 20_000);
-            if let Either::First(r) = select(ssd.kv_store(&k, &v), embassy_time::Timer::after_micros(x)).await {
-                r.unwrap();
-                model.insert(k, v);
-            } else {
-                // not acknowledged: the old value or the new one may be there
-                alt = Some((b"k3".to_vec(), v));
-            }
-        });
-        let ssd = ssd.power_cycle();
-        run(&ssd, async {
-            let m = dump(&ssd).await;
-            for (k, v) in &model {
-                let ok = m.get(k) == Some(v) || alt.as_ref().is_some_and(|(ak, av)| ak == k && m.get(k) == Some(av));
-                assert!(ok, "cut at {x} us: key {}", String::from_utf8_lossy(k));
-            }
-            let ms = ssd.kv_mount_stats();
-            if ms.aborted_snapshot {
-                aborted += 1;
-            } else {
-                committed += 1;
-            }
-            ssd.kv_store(b"z", b"z").await.unwrap(); // the log is usable
-        });
-        let ssd = ssd.power_cycle();
-        run(&ssd, async {
-            assert_eq!(dump(&ssd).await.get(b"z".as_slice()).map(|v| v.as_slice()), Some(b"z".as_slice()));
-        });
-    }
-    assert!(aborted > 0, "some cut fell inside the snapshot ({committed} did not)");
-    assert!(committed > 0);
-}

@@ -36,14 +36,14 @@ pub const CKPT_INTERVAL_PAGES: u32 = if cfg!(feature = "size-psram") { 128 } els
 pub const OP_PERCENT: usize = 25; // over-provisioning: % of raw space hidden
 pub const INITIAL_BAD_BLOCKS: usize = if cfg!(feature = "size-tiny") { 0 } else { 2 }; // factory-marked bad blocks
 /// Number of host-visible logical blocks (LBAs).
-/// (The key-value log and the zoned namespace live in hidden LBAs of the same flash and are taken out of this figure, so the share of the flash
-/// that can ever be mapped stays `100 - OP_PERCENT` %.)
-pub const LOGICAL_BLOCKS: usize = TOTAL_PAGES * (100 - OP_PERCENT) / 100 - KV_LOG_PAGES - ZNS_PAGES;
-/// First hidden LBA: the KV log ring (`KV_LOG_PAGES`), then the zoned namespace (`ZNS_PAGES`, `cmdset/zns/persist.rs`).
-pub const ZNS_LBA_BASE: usize = LOGICAL_BLOCKS + KV_LOG_PAGES;
+/// (The zoned namespace lives in hidden LBAs of the same flash and is taken out of this figure, so the share of the flash that can ever be
+/// mapped stays `100 - OP_PERCENT` %.)
+pub const LOGICAL_BLOCKS: usize = TOTAL_PAGES * (100 - OP_PERCENT) / 100 - ZNS_PAGES;
+/// First hidden LBA: the zoned namespace (`ZNS_PAGES`, `cmdset/zns/persist.rs`).
+pub const ZNS_LBA_BASE: usize = LOGICAL_BLOCKS;
 /// LBAs the FTL maps: the host-visible ones, then the hidden ones.
-pub const FTL_LBAS: usize = LOGICAL_BLOCKS + KV_LOG_PAGES + ZNS_PAGES;
-const _: () = assert!(LOGICAL_BLOCKS > TOTAL_PAGES / 4, "the hidden key-value log and zones take too much of the flash: lower KV_CAPACITY or ZNS_ZONES");
+pub const FTL_LBAS: usize = LOGICAL_BLOCKS + ZNS_PAGES;
+const _: () = assert!(LOGICAL_BLOCKS > TOTAL_PAGES / 4, "the hidden zones take too much of the flash: lower ZNS_ZONES");
 
 // ---- NAND / bus timing (ns) -----------------------------------------------
 // Calibration profiles (cargo features `profile-970pro`, `profile-zn540`; docs/PROFILES.md): figures taken from NVMeVirt's published presets, from memory,
@@ -184,20 +184,15 @@ pub const SLM_MAX_XFER: usize = MAX_XFER_BLOCKS * PAGE_SIZE;
 pub const SLM_MAX_COPY_RANGES: usize = 16;
 
 // ---- Key Value command set (CSI 01h) -----------------------------------------------------------
-/// Bytes of keys + values the KV namespace can hold (NSZE).
+/// Largest capacity Namespace Management may create the KV namespace with (bytes of keys + values).
+pub const KV_CAPACITY_MAX: u64 = if cfg!(feature = "size-tiny") { 64 * 1024 } else if cfg!(feature = "size-psram") { 1024 * 1024 } else { 64 * 1024 * 1024 };
+/// Bytes of keys + values the factory KV namespace can hold (its NSZE); a namespace created later takes the NSZE of its create data.
 pub const KV_CAPACITY: u64 = if cfg!(feature = "size-tiny") { 16 * 1024 } else if cfg!(feature = "size-psram") { 256 * 1024 } else { 1024 * 1024 };
-/// Maximum number of keys, longest key (spec maximum is 16) and longest value.
-pub const KV_MAX_KEYS: usize = if cfg!(feature = "size-tiny") { 64 } else if cfg!(feature = "size-psram") { 256 } else { 1024 };
+/// Ceilings of the command set: the longest key a command can carry (the spec's 16 bytes) and the longest value one transfer can move
+/// (the worker's staging run).  The backend declares its own limits within these (`cmdset/kv/backend.rs`, `kv::KV_LIMITS`).
 pub const KV_MAX_KEY_LEN: usize = 16;
 pub const KV_MAX_VALUE: usize = MAX_XFER_BLOCKS * PAGE_SIZE;
 /// Firmware cost of one KV command (index lookup), host transfer rate (bytes/us).
-/// Page header of the key-value log, and the record bytes per page.
-pub const KV_LOG_HDR: usize = 40;
-pub const KV_LOG_PAYLOAD: usize = PAGE_SIZE - KV_LOG_HDR;
-/// Pages a snapshot of a full store takes (keys + values + 6 bytes of record header per key).
-pub const KV_LIVE_PAGES: usize = (KV_CAPACITY as usize + KV_MAX_KEYS * 6).div_ceil(KV_LOG_PAYLOAD) + 2;
-/// Hidden FTL pages of the log ring: room for a snapshot, a snapshot being written next to it, and the pages of one record.
-pub const KV_LOG_PAGES: usize = if cfg!(feature = "kv") { 2 * KV_LIVE_PAGES + MAX_XFER_BLOCKS + 18 } else { 0 };
 pub const KV_SETUP_NS: u64 = 5_000;
 pub const KV_BYTES_PER_US: u64 = 2_000;
 /// Cost of one key returned by List.

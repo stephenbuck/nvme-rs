@@ -579,11 +579,10 @@ fn dump_flash(path: &str, op: &Opts) -> R<J> {
     let mapped = newest.len() as u64;
     let mut m: Vec<(&'static str, J)> = vec![("lbas_with_a_page", n(mapped))];
     if same {
-        let (host, kv, zns) = (cfg::LOGICAL_BLOCKS as u32, cfg::ZNS_LBA_BASE as u32, (cfg::ZNS_LBA_BASE + cfg::ZNS_PAGES) as u32);
+        let (host, zns) = (cfg::LOGICAL_BLOCKS as u32, (cfg::ZNS_LBA_BASE + cfg::ZNS_PAGES) as u32);
         let c = |a: u32, z: u32| newest.range(a..z).count() as u64;
         m.push(("host", J::Obj(vec![("lbas", n(host)), ("mapped_or_with_a_page", n(c(0, host)))])));
-        m.push(("kv_log", J::Obj(vec![("first_lba", n(host)), ("pages", n(cfg::KV_LOG_PAGES as u64)), ("with_a_page", n(c(host, kv)))])));
-        m.push(("zns", J::Obj(vec![("first_lba", n(kv)), ("pages", n(cfg::ZNS_PAGES as u64)), ("with_a_page", n(c(kv, zns)))])));
+        m.push(("zns", J::Obj(vec![("first_lba", n(host)), ("pages", n(cfg::ZNS_PAGES as u64)), ("with_a_page", n(c(host, zns)))])));
         m.push(("note", s("a page counts as 'with a page' even if the host later trimmed the LBA: trims live in the FTL's journal, not in the page")));
     }
     o.push(("regions", J::Obj(m)));

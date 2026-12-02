@@ -1,0 +1,36 @@
+//! The key-value namespace with the stub backend (`kv-stub`): it exists and identifies, but every command answers Namespace Not Ready (a
+//! host may retry), and the stub's limits are the command set's ceilings.  (With a redb backend this file is empty.)
+//!
+//! Run:  cargo test --release --features sim,kv-stub --test kv_stub_tests
+#![cfg(feature = "kv-stub")]
+
+use ssd_dma_fw_embassy::config::*;
+use ssd_dma_fw_embassy::kv::*;
+use ssd_dma_fw_embassy::nvme::*;
+use ssd_dma_fw_embassy::Ssd;
+
+mod common;
+use common::run;
+
+#[test]
+fn every_command_answers_not_ready() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        assert!(KV_BACKEND.starts_with("stub"), "{KV_BACKEND}");
+        assert_eq!(KV_LIMITS, KvLimits { max_key_len: KV_MAX_KEY_LEN, max_value_len: KV_MAX_VALUE, max_keys: 0 });
+        let id = ssd.kv_identify_namespace().await.unwrap();
+        assert_eq!((id.nsze, id.nuse), (KV_CAPACITY, 0));
+        assert_eq!(id.formats, vec![kv_format0()]);
+        let nr = NvmeStatus::NAMESPACE_NOT_READY;
+        assert!(!nr.dnr, "the host may retry");
+        assert_eq!(ssd.kv_store(b"k", b"v").await, Err(nr));
+        assert_eq!(ssd.kv_retrieve(b"k").await.unwrap_err(), nr);
+        assert_eq!(ssd.kv_exist(b"k").await.unwrap_err(), nr);
+        assert_eq!(ssd.kv_delete(b"k").await.unwrap_err(), nr);
+        assert_eq!(ssd.kv_list(b"").await.unwrap_err(), nr);
+        assert_eq!(ssd.kv_set_ednek(true).await, Err(nr));
+        // the namespace itself is managed as usual
+        assert_eq!(ssd.ns_delete(NSID_KV).await, Ok(()));
+        assert_eq!(ssd.ns_create_kv(4096).await, Err(nr), "creating it needs the store");
+    });
+}

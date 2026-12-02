@@ -30,6 +30,10 @@ pub struct ReadOutcome {
 /// A NAND controller driver whose operations complete asynchronously.  Geometry is the compile-time constants of `config.rs`.
 #[allow(async_fn_in_trait)]
 pub trait AsyncNandDriver {
+    /// What this driver is (the shell's `nand`).
+    fn kind(&self) -> &'static str {
+        "asynchronous NAND driver"
+    }
     /// Read page `ppn` (`PAGE_SIZE` bytes) into `buf`, ECC and read retry done by the controller.
     async fn read(&mut self, ppn: u32, buf: &mut [u8]) -> ReadOutcome;
     /// Program page `ppn` with `data` and store `oob` (lba, sequence) in its spare area.
@@ -91,6 +95,9 @@ impl<D: AsyncNandDriver> Cached<D> {
 }
 
 impl<D: AsyncNandDriver> NandDriver for Cached<D> {
+    fn kind(&self) -> &'static str {
+        self.drv.kind()
+    }
     async fn read(&mut self, ppn: u32, buf: &mut [u8], _t: u64) -> ReadResult {
         self.stats.page_senses += 1;
         let o = self.drv.read(ppn, &mut buf[..PAGE_SIZE]).await;

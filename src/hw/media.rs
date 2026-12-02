@@ -81,6 +81,10 @@ pub trait Media {
     fn stats(&self) -> &FtlStats;
     fn stats_reset(&mut self);
     fn nand_stats(&self) -> &NandStats;
+    /// What the media is, and the NAND driver under it (`None`: no NAND), for the shell's `nand`.
+    fn backend(&self) -> (&'static str, Option<&'static str>) {
+        ("media", None)
+    }
     /// When die `die` finishes the work it has (virtual ns); `None` when the medium does not report it.
     fn die_free_at(&self, _die: usize) -> Option<u64> {
         None
@@ -126,6 +130,9 @@ use crate::nand_driver::NandDriver;
 
 /// The simulated media: the flash translation layer over the NAND model.
 impl<N: NandDriver + 'static> Media for Ftl<N> {
+    fn backend(&self) -> (&'static str, Option<&'static str>) {
+        ("FTL", Some(self.nand.kind()))
+    }
     fn read<'a>(&'a mut self, lba: u32, buf: &'a mut [u8], t: u64) -> MFut<'a, (u64, Result<(), FtlError>)> {
         Box::pin(Ftl::<N>::read(self, lba, buf, t))
     }

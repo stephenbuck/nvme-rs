@@ -2,37 +2,34 @@
 //!
 //! One key-value namespace, NSID 4 (exists from NVMe 2.0 on).  Keys are 1-16
 //! bytes (keys of different length are different keys), values 0-`KV_MAX_VALUE`
-//! bytes, at most `KV_MAX_KEYS` keys and `KV_CAPACITY` bytes of keys + values.
+//! bytes, both within what the backend takes (`KV_LIMITS`), at most its number of keys, and the namespace's capacity (its NSZE, `KV_CAPACITY` for the factory one; Namespace Management can
+//! delete it and create it again with another) in bytes of keys + values.
 //!
 //! Commands (I/O): Store 01h, Retrieve 02h, List 06h, Delete 10h, Exist 14h;
 //! Identify Namespace (CNS 05h, CSI 01h) with KV format 0; Set/Get Features
 //! FID 20h (Key Value Configuration, EDNEK).
 //!
-//! Persistence: the store lives on the media, so unlike the computational
-//! command sets it **survives a power cycle** (as does the NAND).  Format NVM
-//! of NSID 4 (or FFFFFFFFh) and Sanitize erase it.
+//! Storage: the build's backend (`backend.rs`, chosen at compile time): redb in a host file, redb in RAM, or
+//! the stub.  This file is the NVMe side: it decodes the commands, moves values between host memory and the
+//! worker's staging buffer, and answers Identify and Feature 20h.  Format NVM of NSID 4 (or FFFFFFFFh) and
+//! Sanitize delete every key; whether keys survive a power cycle is the backend's (the file does, RAM does not).
 //!
-//! Storage: **only the index is in RAM**.  It is a sorted table of `KV_MAX_KEYS` slots (key bytes, value
-//! length, and where the value sits in the log on the flash: its byte position in the record stream), allocated
-//! once when the subsystem is built.  The values are only on the flash, in the log (`log.rs`): a Store appends
-//! the record from the worker's staging buffer and notes where the value landed; a Retrieve reads the value's
-//! log page(s) through the FTL into the staging buffer; List and Exist need only the index.  RAM use is the
-//! slot table whatever the capacity.  No heap use per command.
-//!
-//! Timing: one KV engine timeline.  Every command costs `KV_SETUP_NS` (index
-//! lookup).  Store completes when its record is programmed; Retrieve when the
-//! log pages holding the value are read (one NAND read wave per `NUM_DIES`
-//! pages at least) and the host transfer is done; List pays per key.
+//! Timing: one KV engine timeline.  Every command costs `KV_SETUP_NS`; Store and Retrieve add the host transfer
+//! of key + value at `KV_BYTES_PER_US`, List a cost per key.  The backend's own work is not modelled.
 
-#[path = "log.rs"]
-mod log;
-pub use log::KvMountStats;
-use log::{rec_hdr, Part, REC_HDR, R_DEL, R_PUT};
+#[path = "backend.rs"]
+pub mod backend;
+#[path = "client.rs"]
+pub mod client;
+#[cfg(any(feature = "kv-redb-mem", feature = "kv-redb-file"))]
+#[path = "redb.rs"]
+pub mod redb;
 
-use alloc::boxed::Box;
+use backend::{Backend, KvBackend, Stage};
+
 #[cfg(feature = "host")]
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
+use core::cell::Cell;
 
 use crate::config::*;
 use crate::nvme::*;
@@ -40,85 +37,33 @@ use crate::system::Ssd;
 use crate::time::{now_ns, sleep_until_ns};
 use crate::types::*;
 
+/// The store behind the namespace (the shell's `kv`): the backend this build was made with.
+pub const KV_BACKEND: &str = <Backend as KvBackend>::NAME;
+pub use backend::KvLimits;
+
+/// The limits the namespace has: the backend's, within what a command can carry (`KV_MAX_KEY_LEN`, `KV_MAX_VALUE`).
+pub const KV_LIMITS: KvLimits = {
+    let b = <Backend as KvBackend>::LIMITS;
+    KvLimits {
+        max_key_len: if b.max_key_len < KV_MAX_KEY_LEN { b.max_key_len } else { KV_MAX_KEY_LEN },
+        max_value_len: if b.max_value_len < KV_MAX_VALUE { b.max_value_len } else { KV_MAX_VALUE },
+        max_keys: b.max_keys,
+    }
+};
+const _: () = assert!(KV_LIMITS.max_key_len >= 1, "a KV backend must take keys of at least one byte");
+
 #[cfg(feature = "host")]
 pub type Key = Vec<u8>;
 
-/// One key of the index: the key bytes, the value length, and where the value is in the log (byte position in the record stream:
-/// page sequence `pos / KV_LOG_PAYLOAD`, offset `pos % KV_LOG_PAYLOAD` in that page's payload; a value may run on into the next pages).
-#[derive(Clone, Copy)]
-struct Slot {
-    key: [u8; KV_MAX_KEY_LEN],
-    klen: u8,
-    vlen: u32,
-    pos: u64,
-}
-
-impl Slot {
-    const EMPTY: Slot = Slot { key: [0; KV_MAX_KEY_LEN], klen: 0, vlen: 0, pos: 0 };
-    fn key(&self) -> &[u8] {
-        &self.key[..self.klen as usize]
-    }
-}
-
-/// The store's index, allocated once.  The values are in the log on the flash.
-pub struct KvStore {
-    slots: Box<[Slot]>,
-    n: usize,
-}
-
-impl KvStore {
-    fn new() -> Self {
-        KvStore { slots: alloc::vec![Slot::EMPTY; KV_MAX_KEYS].into_boxed_slice(), n: 0 }
-    }
-
-    /// `Ok(index)` of `key`, or `Err(index)` where it would be inserted (keys sort as byte strings).
-    fn find(&self, key: &[u8]) -> Result<usize, usize> {
-        self.slots[..self.n].binary_search_by(|s| s.key().cmp(key))
-    }
-
-    /// Bind `key` to the `len` byte value at log position `pos` (the key's previous value becomes garbage in the log).
-    fn commit(&mut self, key: &[u8], pos: u64, len: usize) {
-        let i = match self.find(key) {
-            Ok(i) => i,
-            Err(i) => {
-                self.slots.copy_within(i..self.n, i + 1);
-                self.n += 1;
-                let mut sl = Slot::EMPTY;
-                sl.key[..key.len()].copy_from_slice(key);
-                sl.klen = key.len() as u8;
-                self.slots[i] = sl;
-                i
-            }
-        };
-        self.slots[i].pos = pos;
-        self.slots[i].vlen = len as u32;
-    }
-
-    /// Forget every key (Format and Sanitize; the log pages are rewritten and trimmed by the caller).
-    fn reset(&mut self) {
-        self.n = 0;
-    }
-
-    fn remove(&mut self, i: usize) {
-        self.slots.copy_within(i + 1..self.n, i);
-        self.n -= 1;
-    }
-
-    fn used(&self) -> u64 {
-        self.slots[..self.n].iter().map(|s| s.klen as u64 + s.vlen as u64).sum()
-    }
-}
-
-/// What the controller hands to the next power cycle.  Nothing: the store is on the flash and is replayed from there.
-pub struct KvPersist;
+/// What the controller hands to the next power cycle: whatever the backend keeps outside the flash.
+pub struct KvPersist(<Backend as KvBackend>::Persist);
 
 pub struct KvState {
-    store: RefCell<KvStore>,
-    used: Cell<u64>,
+    /// The store.
+    be: Backend,
     /// Feature 20h bit 0: Error on Delete of Non-Existent Key.
     ednek: Cell<bool>,
     busy: Cell<u64>,
-    log: log::Log,
     #[cfg_attr(not(feature = "host"), allow(dead_code))]
     host_buf: Cell<Option<u64>>,
 }
@@ -131,42 +76,29 @@ impl Default for KvState {
 
 impl KvState {
     pub fn new() -> Self {
-        KvState {
-            store: RefCell::new(KvStore::new()),
-            used: Cell::new(0),
-            ednek: Cell::new(false),
-            busy: Cell::new(0),
-            log: log::Log::new(),
-            host_buf: Cell::new(None),
-        }
+        KvState { be: Backend::new(), ednek: Cell::new(false), busy: Cell::new(0), host_buf: Cell::new(None) }
     }
     pub fn into_persist(self) -> KvPersist {
-        KvPersist
+        KvPersist(self.be.into_persist())
     }
-    pub fn restore(&self, _p: KvPersist) {}
-    /// What the last mount found.
-    pub fn mount_stats(&self) -> KvMountStats {
-        self.log.st.borrow().stats
-    }
-    /// Pages of the ring the log occupies (`head - start + 1`), and the ring size.
-    pub fn log_pages(&self) -> (u64, usize) {
-        (self.log.st.borrow().pages_in_use(), KV_LOG_PAGES)
+    pub fn restore(&self, p: KvPersist) {
+        self.be.restore(p.0)
     }
     pub fn mounted(&self) -> bool {
-        self.log.mounted.get()
+        self.be.mounted()
     }
-    /// A write to the log failed; writes are refused until the next power cycle.
+    /// A write failed; writes are refused until the next power cycle.
     pub fn failed(&self) -> bool {
-        self.log.failed.get()
+        self.be.failed()
     }
     pub fn len(&self) -> usize {
-        self.store.borrow().n
+        self.be.len()
     }
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
     pub fn bytes_used(&self) -> u64 {
-        self.used.get()
+        self.be.bytes_used()
     }
     pub fn ednek(&self) -> bool {
         self.ednek.get()
@@ -205,10 +137,10 @@ pub struct KvIdNs {
 
 pub fn kv_format0() -> KvFormat {
     KvFormat {
-        max_key_len: KV_MAX_KEY_LEN as u16,
+        max_key_len: KV_LIMITS.max_key_len as u16,
         rel_perf: 0,
-        max_value_len: KV_MAX_VALUE as u32,
-        max_keys: KV_MAX_KEYS as u32,
+        max_value_len: KV_LIMITS.max_value_len as u32,
+        max_keys: KV_LIMITS.max_keys as u32,
     }
 }
 
@@ -220,14 +152,19 @@ pub fn build_kv_identify_namespace(nuse: u64) -> Vec<u8> {
     v
 }
 
-/// build_kv_identify_namespace into `out` (zero filled, at least 4096 bytes).
+/// build_kv_identify_namespace into `out` (zero filled, at least 4096 bytes): the factory namespace.
 pub fn write_kv_identify_namespace(nuse: u64, out: &mut [u8]) {
+    write_kv_identify_namespace_of(KV_CAPACITY, 0, nuse, out)
+}
+
+/// Identify Namespace (CSI 01h) of a KV namespace of `cap` bytes, generation `gen`, into `out` (zero filled, at least 4096 bytes).
+pub fn write_kv_identify_namespace_of(cap: u64, gen: u32, nuse: u64, out: &mut [u8]) {
     let b = &mut out[..4096];
-    put_u64(b, 0, KV_CAPACITY); // NSZE
+    put_u64(b, 0, cap); // NSZE
     put_u64(b, 16, nuse); // NUSE
     b[25] = 0; // NKVF: one format
     put_u32(b, 32, PAGE_SIZE as u32); // NOVG
-    put_str(b, 48, 16, b"SSDEMU-NS4"); // NGUID, as in the descriptor list
+    put_str(b, 48, 16, &crate::ns::ns_name(NSID_KV, gen)); // NGUID, as in the descriptor list
     let f = kv_format0();
     put_u16(b, 72, f.max_key_len); // KVF0
     b[75] = f.rel_perf & 3;
@@ -311,11 +248,46 @@ pub const SO_NO_COMPRESS: u32 = 1 << 10;
 use crate::controller::fw::{fail, IoRes};
 
 
-fn pages(bytes: usize) -> u64 {
-    (bytes.div_ceil(PAGE_SIZE)).max(1) as u64
-}
-
 impl Ssd {
+    /// Get the store ready for the namespace in the table (at start-up; again, as a no-op, before every command).
+    pub(crate) async fn kv_mount(&self) {
+        self.nvme.kv.be.mount(self).await
+    }
+
+    /// Format NVM of the KV namespace / Sanitize: delete every key.
+    pub(crate) async fn kv_clear(&self) -> Result<(), NvmeStatus> {
+        self.kv_mount().await;
+        self.nvme.kv.be.clear(self).await
+    }
+
+    /// The namespace was created: an empty store, EDNEK 0.
+    pub(crate) async fn kv_start(&self) -> Result<(), NvmeStatus> {
+        self.nvme.kv.ednek.set(false);
+        self.nvme.kv.be.start(self).await
+    }
+
+    /// The namespace is being deleted.
+    pub(crate) async fn kv_stop(&self) {
+        self.nvme.kv.ednek.set(false);
+        self.nvme.kv.be.stop(self).await
+    }
+
+    /// Persist the EDNEK setting (after Set Features); the command completes when it is durable.
+    pub(crate) async fn kv_persist_cfg(&self) -> Result<(), NvmeStatus> {
+        self.kv_mount().await;
+        let kv = &self.nvme.kv;
+        let t = kv.be.save_config(self).await?;
+        kv.busy.set(kv.busy.get().max(t));
+        sleep_until_ns(t).await;
+        Ok(())
+    }
+
+    /// Firmware task: get the store ready when the controller starts, so the namespace is ready before the host looks.
+    pub(crate) async fn kv_mount_task(&self) -> core::convert::Infallible {
+        self.kv_mount().await;
+        core::future::pending().await
+    }
+
     /// Reserve the KV engine: returns when the command may finish.  `ack_ns` is
     /// the time after the setup until the command can complete, `occupy_ns`
     /// how long the engine stays busy after the setup (>= ack_ns for writes).
@@ -339,7 +311,10 @@ impl Ssd {
             key[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
         }
         if kl > KV_MAX_KEY_LEN {
-            return fail(NvmeStatus::INVALID_FIELD);
+            return fail(NvmeStatus::INVALID_FIELD); // more than a command can carry
+        }
+        if kl > KV_LIMITS.max_key_len {
+            return fail(NvmeStatus::KV_INVALID_KEY_SIZE); // more than the backend takes
         }
         self.kv_mount().await; // normally done at start-up; a no-op then
         let key: &[u8] = &key[..kl]; // on the stack; only a Store that inserts makes an owned copy
@@ -378,7 +353,7 @@ impl Ssd {
         if key.is_empty() {
             return fail(NvmeStatus::KV_INVALID_KEY_SIZE);
         }
-        if vs > KV_MAX_VALUE {
+        if vs > KV_LIMITS.max_value_len {
             return fail(NvmeStatus::KV_INVALID_VALUE_SIZE);
         }
         if so & SO_ONLY_IF_EXISTS != 0 && so & SO_ONLY_IF_NEW != 0 {
@@ -387,35 +362,14 @@ impl Ssd {
         if let Err(s) = self.dma_in(id, sqe, vs).await {
             return (s, 0, 0);
         }
-        // ---- one writer at a time: check, log, then update the RAM store, with nobody else in between
         let kv = &self.nvme.kv;
-        let _w = kv.log.lock.lock().await;
-        let total = key.len() + vs;
-        let new_used = {
-            let store = kv.store.borrow();
-            let old = store.find(key).ok().map(|i| store.slots[i].vlen as usize + key.len());
-            match old {
-                None if so & SO_ONLY_IF_EXISTS != 0 => return fail(NvmeStatus::KV_KEY_DOES_NOT_EXIST),
-                Some(_) if so & SO_ONLY_IF_NEW != 0 => return fail(NvmeStatus::KV_KEY_EXISTS),
-                _ => {}
-            }
-            let nu = kv.used.get() - old.unwrap_or(0) as u64 + total as u64;
-            if nu > KV_CAPACITY || (old.is_none() && store.n >= KV_MAX_KEYS) {
-                return fail(NvmeStatus::CAPACITY_EXCEEDED);
-            }
-            nu
-        };
-        // the record is on the flash before the command completes (and before the index changes: a failed write leaves the old value)
-        let h = rec_hdr(R_PUT, key.len(), vs);
-        let (done, at) = match self.kv_log_record(&[Part::B(&h), Part::B(key), Part::M(self.buf_off(id), vs)], REC_HDR + total).await {
-            Ok(r) => r,
+        let cap = self.ns.kv().map_or(0, |g| g.cap);
+        let done = match kv.be.put(self, key, Stage { off: self.buf_off(id), len: vs }, so, cap).await {
+            Ok(t) => t,
             Err(s) => return fail(s),
         };
-        // the value follows the record header and the key in the stream
-        kv.store.borrow_mut().commit(key, at + (REC_HDR + key.len()) as u64, vs);
-        kv.used.set(new_used);
         kv.busy.set(kv.busy.get().max(done));
-        let t = self.kv_slot(Self::kv_xfer_ns(total), 0).max(done);
+        let t = self.kv_slot(Self::kv_xfer_ns(key.len() + vs), 0).max(done);
         (Status::Success, t, 0)
     }
 
@@ -424,25 +378,15 @@ impl Ssd {
         if key.is_empty() {
             return fail(NvmeStatus::KV_INVALID_KEY_SIZE);
         }
-        // the log lock keeps a compaction from moving the value while its pages are read
         let kv = &self.nvme.kv;
-        let _r = kv.log.lock.lock().await;
-        let (pos, vlen) = {
-            let store = kv.store.borrow();
-            let Ok(i) = store.find(key) else {
-                return fail(NvmeStatus::KV_KEY_DOES_NOT_EXIST);
-            };
-            (store.slots[i].pos, store.slots[i].vlen as usize)
-        };
-        let n = hbs.min(vlen);
-        let waves = pages(key.len() + vlen).div_ceil(NUM_DIES as u64);
-        let t = self.kv_slot(waves * T_READ_NS + Self::kv_xfer_ns(n), waves * T_READ_NS);
-        // the value's log pages, read through the FTL into the worker's staging buffer
-        let read = match self.kv_read_value(pos, n, self.buf_off(id)).await {
-            Ok(d) => d,
+        let (vlen, read) = match kv.be.get(self, key, Stage { off: self.buf_off(id), len: hbs }).await {
+            Ok(r) => r,
             Err(s) => return fail(s),
         };
-        sleep_until_ns(t.max(read)).await;
+        let n = hbs.min(vlen);
+        kv.busy.set(kv.busy.get().max(read));
+        let t = self.kv_slot(Self::kv_xfer_ns(n), 0).max(read);
+        sleep_until_ns(t).await;
         if let Err(s) = self.dma_out(id, sqe, n).await {
             return (s, 0, 0);
         }
@@ -453,29 +397,22 @@ impl Ssd {
     async fn kv_delete_exist(&self, op: Op, key: &[u8]) -> IoRes {
         let kv = &self.nvme.kv;
         if op == Op::KvExist {
-            let found = kv.store.borrow().find(key).is_ok();
-            return if found { (Status::Success, self.kv_slot(0, 0), 0) } else { fail(NvmeStatus::KV_KEY_DOES_NOT_EXIST) };
+            return match kv.be.exists(self, key).await {
+                Ok(true) => (Status::Success, self.kv_slot(0, 0), 0),
+                Ok(false) => fail(NvmeStatus::KV_KEY_DOES_NOT_EXIST),
+                Err(s) => fail(s),
+            };
         }
-        let _w = kv.log.lock.lock().await;
-        let found = kv.store.borrow().find(key);
-        let Ok(i) = found else {
+        match kv.be.delete(self, key).await {
+            Ok(Some(done)) => {
+                kv.busy.set(kv.busy.get().max(done));
+                (Status::Success, self.kv_slot(0, 0).max(done), 0)
+            }
             // EDNEK = 0: deleting a missing key succeeds as if it had been there
-            return if kv.ednek.get() { fail(NvmeStatus::KV_KEY_DOES_NOT_EXIST) } else { (Status::Success, self.kv_slot(0, 0), 0) };
-        };
-        let h = rec_hdr(R_DEL, key.len(), 0);
-        let done = match self.kv_log_record(&[Part::B(&h), Part::B(key)], REC_HDR + key.len()).await {
-            Ok((t, _)) => t,
-            Err(s) => return fail(s),
-        };
-        let vl = {
-            let mut store = kv.store.borrow_mut();
-            let vl = store.slots[i].vlen as usize;
-            store.remove(i);
-            vl
-        };
-        kv.used.set(kv.used.get() - (key.len() + vl) as u64);
-        kv.busy.set(kv.busy.get().max(done));
-        (Status::Success, self.kv_slot(0, 0).max(done), 0)
+            Ok(None) if kv.ednek.get() => fail(NvmeStatus::KV_KEY_DOES_NOT_EXIST),
+            Ok(None) => (Status::Success, self.kv_slot(0, 0), 0),
+            Err(s) => fail(s),
+        }
     }
 
     /// List: the keys *after* `start` (all keys when `start` is empty) in the
@@ -488,28 +425,31 @@ impl Ssd {
         }
         // the list is written straight into the worker's staging buffer (no intermediate Vec)
         let o = self.buf_off(id);
-        let (nrk, dlen) = {
-            let store = self.nvme.kv.store.borrow();
-            // first key after `start`
-            let first = if start.is_empty() { 0 } else { store.find(start).map_or_else(|i| i, |i| i + 1) };
-            let mut m = self.mem.borrow_mut();
-            let out = &mut m.dev[o..o + hbs];
-            let (mut size, mut n) = (4usize, 0u32);
-            for sl in &store.slots[first..store.n] {
-                let k = sl.key();
+        let (mut size, mut n) = (4usize, 0u32);
+        let r = self
+            .nvme
+            .kv
+            .be
+            .list(self, start, &mut |k| {
                 let e = (2 + k.len() + 3) & !3;
                 if size + e > hbs {
-                    break;
+                    return false;
                 }
+                let mut m = self.mem.borrow_mut();
+                let out = &mut m.dev[o..o + hbs];
                 out[size..size + 2].copy_from_slice(&(k.len() as u16).to_le_bytes());
                 out[size + 2..size + 2 + k.len()].copy_from_slice(k);
                 out[size + 2 + k.len()..size + e].fill(0);
                 size += e;
                 n += 1;
-            }
-            out[..4].copy_from_slice(&n.to_le_bytes());
-            (n as u64, size)
-        };
+                true
+            })
+            .await;
+        if let Err(s) = r {
+            return fail(s);
+        }
+        self.mem.borrow_mut().dev[o..o + 4].copy_from_slice(&n.to_le_bytes());
+        let (nrk, dlen) = (n as u64, size);
         let t = self.kv_slot(nrk * KV_LIST_PER_KEY_NS + Self::kv_xfer_ns(dlen), 0);
         sleep_until_ns(t).await;
         if let Err(s) = self.dma_out(id, sqe, dlen).await {
@@ -521,7 +461,9 @@ impl Ssd {
     // ---- admin ------------------------------------------------------------------------
 
     pub(crate) fn kv_identify_ns(&self, b: &mut [u8]) {
-        write_kv_identify_namespace(self.nvme.kv.bytes_used(), b)
+        if let Some(g) = self.ns.kv() {
+            write_kv_identify_namespace_of(g.cap, self.ns.kv_gen(), self.nvme.kv.bytes_used(), b)
+        }
     }
 
     /// Set Features FID 20h.
@@ -529,7 +471,7 @@ impl Ssd {
         if self.nvme.version < NvmeVersion::V2_0 {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
-        if cmd.nsid != NSID_KV {
+        if cmd.nsid != NSID_KV || self.ns.kv().is_none() {
             return (NvmeStatus::INVALID_NAMESPACE, 0);
         }
         if cmd.cdw11 >> 1 != 0 {
@@ -544,7 +486,7 @@ impl Ssd {
         if self.nvme.version < NvmeVersion::V2_0 {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
-        if cmd.nsid != NSID_KV {
+        if cmd.nsid != NSID_KV || self.ns.kv().is_none() {
             return (NvmeStatus::INVALID_NAMESPACE, 0);
         }
         match (cmd.cdw10 >> 8) & 7 {
@@ -682,15 +624,7 @@ impl Ssd {
         if c.status.is_success() { Ok(c.dw0 & 1 != 0) } else { Err(c.status) }
     }
 
-    /// What the last mount of the KV log found.
-    pub fn kv_mount_stats(&self) -> KvMountStats {
-        self.nvme.kv.mount_stats()
-    }
-    /// Pages of the log ring in use, and the ring size.
-    pub fn kv_log_pages(&self) -> (u64, usize) {
-        self.nvme.kv.log_pages()
-    }
-    /// Has the log been replayed since power-up?
+    /// Has the store been opened since power-up?
     pub fn kv_mounted(&self) -> bool {
         self.nvme.kv.mounted()
     }

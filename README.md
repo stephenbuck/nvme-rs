@@ -51,7 +51,9 @@ timing model.  Design, my assumptions and what is not implemented:
 ## Key Value command set (NVMe 2.0+)
 
 NSID 4 / CSI 01h per the KV Command Set 1.0e: Store, Retrieve, List, Delete, Exist, Identify, Key Value
-Configuration feature; the store is a write-through record log on the flash (replayed at power-up, compacted by snapshots), erased by Format / Sanitize. See **`docs/KV.md`**.
+Configuration feature; Namespace Management deletes and creates it with a capacity.  The store is a compile-time backend: redb in a host
+file (`kv-redb-file`, the `sim` default), redb in RAM (`kv-redb-mem`, `no_std` on boards), or a stub (`kv-stub`); its limits on key and
+value length and key count are the backend's.  Erased by Format / Sanitize. See **`docs/KV.md`**.
 
 ## Zoned Namespace command set (NVMe 2.0+)
 

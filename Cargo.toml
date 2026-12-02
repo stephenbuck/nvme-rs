@@ -64,6 +64,16 @@ vendor = []
 pi = []
 # NVMe Key Value command set (NSID 4, FID 20h, src/cmdset/kv/real.rs).  Turn off (default-features = false) to compile it out.
 kv = []
+# The store behind the key-value namespace (`cmdset/kv/backend.rs`), chosen at compile time; when more than one is on, the first of
+# stub, redb-mem, redb-file wins, and with none the stub is used.
+# `kv-redb-file`: a redb database in a host file per namespace (needs `std`; `sim` turns it on).
+# `kv-redb-mem`:  a redb database in RAM (volatile: a power cycle empties it).  redb is built `no_std` here (it needs atomic
+#                 compare-and-swap, so not the RP2040's Cortex-M0+, and panic = "abort"); our `std` turns on redb's `std` for host builds,
+#                 whose tests unwind.
+# `kv-stub`:      no store: every KV command answers Namespace Not Ready (the place to connect a third-party store).
+kv-redb-file = ["kv", "std", "dep:redb"]
+kv-redb-mem = ["kv", "dep:redb"]
+kv-stub = ["kv"]
 # NVMe Computational Storage (NSID 2 Compute, NSID 3 SLM; Load Program, Program Activation, Memory Range Set
 # Management, Execute Program; CSVM and eBPF program types).  Off: the namespaces, commands and log pages are
 # absent at run time (the shared DMA helpers in src/cmdset/cs/compute.rs stay compiled).
@@ -186,7 +196,7 @@ fdp = []
 # simulated terminal (src/controller/host/, docs/SIMULATION.md).  A firmware image does not need it: off, the library is the controller only.
 host = []
 # Pull in `std` (needed by the host-side simulation driver, demo and tests).
-std = []
+std = ["redb?/std"]
 # Host transport over PCIem (a Linux module that makes a userspace device appear as a PCIe function): NVMe queue engine, a
 # simulated PCIem device and the Linux backend (src/transport/pciem.rs, docs/PCIEM.md).  Reuses the fabrics command path, so it needs `tcp`.
 pciem = ["tcp", "host", "pcie"]
@@ -195,7 +205,7 @@ pciem-linux = ["pciem", "std"]
 # Deterministic virtual-time driver + runner (`sim::run`) so the firmware can be
 # exercised on a PC without hardware.  Implies `std`.
 # `sim` also drives a raw `embassy-executor` (no platform feature: `sim.rs` provides `__pender`), so executor tasks run on the virtual clock.
-sim = ["std", "host", "dep:embassy-time-driver", "dep:embassy-executor", "dep:critical-section"]
+sim = ["std", "host", "kv-redb-file", "dep:embassy-time-driver", "dep:embassy-executor", "dep:critical-section"]
 # Ready-made `#[embassy_executor::task]` wrappers (see src/tasks.rs).
 executor = ["dep:embassy-executor"]
 # Adapter for Embassy HAL flash drivers (embedded-storage-async NorFlash), see src/hw/nor.rs.
@@ -207,6 +217,7 @@ embedded-io = ["shell", "dep:embedded-io-async"]
 embassy-usb = ["usb", "dep:embassy-usb"]
 
 [dependencies]
+redb = { version = "5", default-features = false, optional = true }
 embassy-time = { version = "0.5", features = ["tick-hz-1_000_000"] }
 embassy-sync = "0.8"
 embassy-futures = "0.1"

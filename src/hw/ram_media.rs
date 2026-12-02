@@ -132,6 +132,9 @@ impl Default for RamMedia {
 }
 
 impl Media for RamMedia {
+    fn backend(&self) -> (&'static str, Option<&'static str>) {
+        ("RAM disk (no FTL)", None)
+    }
     fn read<'a>(&'a mut self, lba: u32, buf: &'a mut [u8], t: u64) -> MFut<'a, (u64, Result<(), FtlError>)> {
         Box::pin(async move {
             self.stats.host_reads += 1;

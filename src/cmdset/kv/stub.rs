@@ -2,6 +2,9 @@ use crate::nvme::*;
 use crate::system::Ssd;
 use crate::types::*;
 
+/// No key-value command set in this build.
+pub const KV_BACKEND: &str = "none (feature kv off)";
+
 #[derive(Default)]
 pub struct KvState;
 pub struct KvPersist;
@@ -21,6 +24,10 @@ impl Ssd {
     pub(crate) async fn kv_persist_cfg(&self) -> Result<(), NvmeStatus> {
         Ok(())
     }
+    pub(crate) async fn kv_start(&self) -> Result<(), NvmeStatus> {
+        Ok(())
+    }
+    pub(crate) async fn kv_stop(&self) {}
     pub(crate) async fn kv_mount_task(&self) -> core::convert::Infallible {
         core::future::pending().await
     }

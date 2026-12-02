@@ -819,6 +819,9 @@ impl<C: NandChip> NandCtl<C> {
 
 #[allow(async_fn_in_trait)]
 impl<C: NandChip> NandDriver for NandCtl<C> {
+    fn kind(&self) -> &'static str {
+        "flash controller over raw NAND chips (BCH ECC, read retry)"
+    }
     async fn read(&mut self, ppn: u32, buf: &mut [u8], t: u64) -> ReadResult {
         self.read_page(ppn, buf, t)
     }

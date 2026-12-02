@@ -13,6 +13,11 @@ use crate::nand::{NandStats, NandStatus, Oob, PowerCutReport, ReadResult};
 
 #[allow(async_fn_in_trait)]
 pub trait NandDriver {
+    /// What this driver is (the shell's `nand`).
+    fn kind(&self) -> &'static str {
+        "NAND driver"
+    }
+
     // ---- operations -------------------------------------------------------------------------------
     /// Timed page read with ECC and read retry.  The data is returned in `buf` even for an unprogrammed (erased, all ones) page.
     async fn read(&mut self, ppn: u32, buf: &mut [u8], t: u64) -> ReadResult;

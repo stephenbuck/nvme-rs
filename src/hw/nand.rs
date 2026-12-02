@@ -578,6 +578,9 @@ fn read_inverted(stored: &[u8], buf: &mut [u8]) {
 
 /// The simulated array as a [`NandDriver`].
 impl crate::nand_driver::NandDriver for Nand {
+    fn kind(&self) -> &'static str {
+        "simulated NAND (RAM model)"
+    }
     async fn read(&mut self, ppn: u32, buf: &mut [u8], t: u64) -> ReadResult {
         Nand::read(self, ppn, buf, t)
     }

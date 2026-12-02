@@ -250,6 +250,7 @@ pub const EXT_CMDS: &[(&str, &str)] = &[
     ("gcstat", "free / open / full / bad blocks per die, GC thresholds, cheapest victim, write amplification"),
     ("qd", "queue depths, commands in flight per queue, oldest command, PRP pool"),
     ("die", "per die: how long it is busy still (flash work queued), channel"),
+    ("nand", "the media backend (FTL or RAM disk) and the NAND driver under it, with the geometry"),
     ("nandctl", "flash controller ECC: corrected pages and bits, read retries, uncorrectable pages, failed programs and erases"),
     ("heap", "[mark | reset]: heap allocations, live and peak bytes (needs the counting allocator), allocations since `heap mark`"),
     ("cut", "now | after <n> writes | in <ms> | cancel | status: request a power cut (the owner of the drive power-cycles it)"),
@@ -1059,6 +1060,7 @@ impl Ssd {
             "wl" => self.sh_wl(o),
             "gcstat" => self.sh_gcstat(o),
             "die" => self.sh_die(o),
+            "nand" => self.sh_nand(o),
             "nandctl" => self.sh_nandctl(o),
             "heap" => self.sh_heap(a, o),
             "qd" => self.sh_qd(o),
@@ -1364,14 +1366,14 @@ impl Ssd {
     #[cfg(all(feature = "kv", feature = "host"))]
     fn kv_key<'b>(s: &str, buf: &'b mut [u8; KV_MAX_KEY_LEN]) -> Option<&'b [u8]> {
         let n = match s.strip_prefix("0x") {
-            Some(h) if !h.is_empty() && h.len() % 2 == 0 && h.len() / 2 <= KV_MAX_KEY_LEN => {
+            Some(h) if !h.is_empty() && h.len() % 2 == 0 && h.len() / 2 <= crate::kv::KV_LIMITS.max_key_len => {
                 for (d, c) in buf.iter_mut().zip(h.as_bytes().chunks_exact(2)) {
                     *d = u8::from_str_radix(core::str::from_utf8(c).ok()?, 16).ok()?;
                 }
                 h.len() / 2
             }
             Some(_) => return None,
-            None if !s.is_empty() && s.len() <= KV_MAX_KEY_LEN => {
+            None if !s.is_empty() && s.len() <= crate::kv::KV_LIMITS.max_key_len => {
                 buf[..s.len()].copy_from_slice(s.as_bytes());
                 s.len()
             }
@@ -1952,7 +1954,7 @@ impl Ssd {
         }
         match (sub, rest) {
             ("put", [k, text @ ..]) if !text.is_empty() => {
-                let Some(key) = Self::kv_key(k, &mut kb) else { return w!(o, "bad key (1..{KV_MAX_KEY_LEN} bytes)\n") };
+                let Some(key) = Self::kv_key(k, &mut kb) else { return w!(o, "bad key (1..{} bytes)\n", crate::kv::KV_LIMITS.max_key_len) };
                 // the words rejoined with single spaces
                 let len = text.iter().map(|t| t.len()).sum::<usize>() + text.len() - 1;
                 self.host_with(self.kv_buf(), len, |s| {
@@ -1969,9 +1971,9 @@ impl Ssd {
                 self.kv_put(key, len, so, o).await
             }
             ("putx", [k, hex]) => {
-                let Some(key) = Self::kv_key(k, &mut kb) else { return w!(o, "bad key (1..{KV_MAX_KEY_LEN} bytes)\n") };
+                let Some(key) = Self::kv_key(k, &mut kb) else { return w!(o, "bad key (1..{} bytes)\n", crate::kv::KV_LIMITS.max_key_len) };
                 let h = hex.strip_prefix("0x").unwrap_or(hex);
-                if h.is_empty() || h.len() % 2 != 0 || h.len() / 2 > KV_MAX_VALUE || !h.bytes().all(|c| c.is_ascii_hexdigit()) {
+                if h.is_empty() || h.len() % 2 != 0 || h.len() / 2 > crate::kv::KV_LIMITS.max_value_len || !h.bytes().all(|c| c.is_ascii_hexdigit()) {
                     return o.push_str("hex: an even number of hex digits\n");
                 }
                 self.host_with(self.kv_buf(), h.len() / 2, |s| {
@@ -1983,15 +1985,15 @@ impl Ssd {
             }
             ("putp", [k, pat, len]) => {
                 let (Some(key), Some(p), Some(len)) = (Self::kv_key(k, &mut kb), pattern(pat), num(len)) else { return o.push_str(USAGE) };
-                if len == 0 || len as usize > KV_MAX_VALUE {
-                    return w!(o, "len must be 1..{KV_MAX_VALUE}\n");
+                if len == 0 || len as usize > crate::kv::KV_LIMITS.max_value_len {
+                    return w!(o, "len must be 1..{}\n", crate::kv::KV_LIMITS.max_value_len);
                 }
                 let mut seed = now_ns() | 1;
                 self.host_with(self.kv_buf(), len as usize, |s| fill_pat(s, p, &mut seed));
                 self.kv_put(key, len as usize, 0, o).await
             }
             ("get", [k]) => {
-                let Some(key) = Self::kv_key(k, &mut kb) else { return w!(o, "bad key (1..{KV_MAX_KEY_LEN} bytes)\n") };
+                let Some(key) = Self::kv_key(k, &mut kb) else { return w!(o, "bad key (1..{} bytes)\n", crate::kv::KV_LIMITS.max_key_len) };
                 match self.kv_retrieve_buf(key, KV_MAX_VALUE).await {
                     Ok((v, size)) => {
                         w!(o, "{size} B: ");
@@ -2011,14 +2013,14 @@ impl Ssd {
                 }
             }
             ("del", [k]) => {
-                let Some(key) = Self::kv_key(k, &mut kb) else { return w!(o, "bad key (1..{KV_MAX_KEY_LEN} bytes)\n") };
+                let Some(key) = Self::kv_key(k, &mut kb) else { return w!(o, "bad key (1..{} bytes)\n", crate::kv::KV_LIMITS.max_key_len) };
                 match self.kv_delete(key).await {
                     Ok(()) => o.push_str("deleted\n"),
                     Err(e) => w!(o, "{}\n", e.text_in(StatusSet::Kv)),
                 }
             }
             ("exists", [k]) => {
-                let Some(key) = Self::kv_key(k, &mut kb) else { return w!(o, "bad key (1..{KV_MAX_KEY_LEN} bytes)\n") };
+                let Some(key) = Self::kv_key(k, &mut kb) else { return w!(o, "bad key (1..{} bytes)\n", crate::kv::KV_LIMITS.max_key_len) };
                 match self.kv_exist(key).await {
                     Ok(y) => w!(o, "{}\n", if y { "yes" } else { "no" }),
                     Err(e) => w!(o, "{}\n", e.text_in(StatusSet::Kv)),
@@ -2082,8 +2084,10 @@ impl Ssd {
             }
             ("fill", [n]) | ("fill", [n, _]) => {
                 let (Some(n), len) = (num(n), rest.get(1).and_then(|s| num(s)).unwrap_or(64)) else { return o.push_str(USAGE) };
-                if n == 0 || n > KV_MAX_KEYS as u64 || len == 0 || len as usize > KV_MAX_VALUE {
-                    return w!(o, "n 1..{KV_MAX_KEYS}, len 1..{KV_MAX_VALUE}\n");
+                let lim = crate::kv::KV_LIMITS;
+                let max_n = if lim.max_keys == 0 { 10_000 } else { lim.max_keys as u64 };
+                if n == 0 || n > max_n || len == 0 || len as usize > lim.max_value_len {
+                    return w!(o, "n 1..{max_n}, len 1..{}\n", lim.max_value_len);
                 }
                 self.host_with(self.kv_buf(), len as usize, |s| s.iter_mut().enumerate().for_each(|(i, x)| *x = i as u8));
                 let mut ok = 0u64;
@@ -2514,7 +2518,7 @@ impl Ssd {
     // ---- namespaces ----
 
     async fn sh_ns_ext(&self, a: &[&str], o: &mut ShellOut) {
-        let usage = "usage: ns | ns create <blocks> [shared] [group N] | ns delete <nsid> confirm | ns attach <nsid> | ns detach <nsid>\n";
+        let usage = "usage: ns | ns create <blocks> [shared] [group N] | ns create <bytes> kv | ns delete <nsid> confirm | ns attach <nsid> | ns detach <nsid>\n";
         let id = a.get(1).and_then(|s| num(s));
         match (a[0], id) {
             ("create", Some(blocks)) if blocks > 0 => self.sh_ns_create_opts(blocks, &a[2..], o).await,
@@ -2887,8 +2891,23 @@ impl Ssd {
         w!(o, "mmio reads {}  writes {}  flushes {}  lost writes {} ({} bytes)  backing errors {}\n", s.mmio_reads, s.mmio_writes, s.flushes, s.lost_writes, s.lost_bytes, s.backing_errors);
     }
 
-    /// `ns create <blocks> [shared] [group N]`
+    /// `ns create <blocks> [shared] [group N]`, or `ns create <bytes> kv`
     async fn sh_ns_create_opts(&self, blocks: u64, rest: &[&str], o: &mut ShellOut) {
+        if rest == ["kv"] {
+            // the key-value namespace: the number is its capacity in bytes of keys + values
+            let d = crate::ns::build_ns_create_data(blocks, blocks);
+            let buf = self.admin_buf();
+            self.host_copy_in(buf, &d);
+            let mut cmd = AdminCmd::ns_create(buf);
+            cmd.cdw11 = (CSI_KV as u32) << 24;
+            let c = self.admin(cmd).await;
+            if c.status.is_success() {
+                w!(o, "created key-value namespace {} ({blocks} bytes of keys + values, {})\n", c.dw0, crate::kv::KV_BACKEND);
+            } else {
+                w!(o, "create failed: {}\n", c.status);
+            }
+            return;
+        }
         let (mut shared, mut group) = (false, 0u32);
         let mut it = rest.iter();
         while let Some(w_) = it.next() {
@@ -2896,9 +2915,9 @@ impl Ssd {
                 "shared" => shared = true,
                 "group" => match it.next().and_then(|s| num(s)) {
                     Some(g) => group = g as u32,
-                    None => return o.push_str("usage: ns create <blocks> [shared] [group N]\n"),
+                    None => return o.push_str("usage: ns create <blocks> [shared] [group N] | ns create <bytes> kv\n"),
                 },
-                _ => return o.push_str("usage: ns create <blocks> [shared] [group N]\n"),
+                _ => return o.push_str("usage: ns create <blocks> [shared] [group N] | ns create <bytes> kv\n"),
             }
         }
         let mut d = crate::ns::build_ns_create_data(blocks, blocks);
@@ -3100,6 +3119,15 @@ impl Ssd {
             }
         }
         w!(o, "flash work queued over all dies: {} us\n", total / 1000);
+    }
+
+    fn sh_nand(&self, o: &mut ShellOut) {
+        let Some(m) = self.ftl.try_get() else { return o.push_str(NO_FTL) };
+        match m.backend() {
+            (media, Some(nand)) => w!(o, "backend: {media} over {nand}\n"),
+            (media, None) => w!(o, "backend: {media}\n"),
+        }
+        w!(o, "{} dies  {} blocks of {} pages of {} bytes  ({} KiB)\n", NUM_DIES, TOTAL_BLOCKS, PAGES_PER_BLOCK, PAGE_SIZE, TOTAL_PAGES * PAGE_SIZE / 1024);
     }
 
     fn sh_nandctl(&self, o: &mut ShellOut) {
@@ -3605,7 +3633,7 @@ const CATEGORIES: &[(&str, &str, &[&str])] = &[
     ("data", "data path and namespaces:\n", &["bench", "cmp", "compute", "fill", "hexdump", "kv", "lba", "pi", "read", "sanitize", "scrub", "streams", "trim", "verify", "write", "zones", "zrwa"]),
     ("firmware", "firmware and persistence:\n", &["boot", "fw", "fwactivate", "fwslot", "nor", "otp", "rot"]),
     ("hardware", "transports and hardware:\n", &["fdp", "hmb", "pcie", "pmr", "rsv", "smbus", "telnet", "uart", "usb"]),
-    ("health", "health and performance:\n", &["aer", "bad", "blocks", "die", "diff", "dma", "errors", "ftl", "gc", "gcstat", "lat", "nandctl", "power", "smart", "snap", "stats", "temp", "wear", "wl"]),
+    ("health", "health and performance:\n", &["aer", "bad", "blocks", "die", "diff", "dma", "errors", "ftl", "gc", "gcstat", "lat", "nand", "nandctl", "power", "smart", "snap", "stats", "temp", "wear", "wl"]),
     ("shell", "the shell itself:\n", &["alias", "echo", "expect", "help", "more", "repeat", "run", "source", "unalias", "watch"]),
     ("system", "system:\n", &["config", "debug", "dumpstate", "export", "flr", "heap", "mem", "panic", "pf", "powerfail", "reset", "status", "tasks", "time", "uptime", "version", "watchdog"]),
     ("test", "fault injection and self-test:\n", &["cut", "fault", "inject", "selftest"]),
@@ -4321,10 +4349,14 @@ impl Ssd {
     #[cfg(feature = "kv")]
     fn sh_kv(&self, o: &mut ShellOut) {
         let k = &self.nvme.kv;
+        let lim = crate::kv::KV_LIMITS;
+        w!(o, "backend: {}\n", crate::kv::KV_BACKEND);
+        w!(o, "limits: keys of 1..{} bytes, values of 0..{} bytes, {}\n", lim.max_key_len, lim.max_value_len, if lim.max_keys == 0 { alloc::format!("no key count limit") } else { alloc::format!("at most {} keys", lim.max_keys) });
         w!(o, "{} keys  {} bytes used\n", k.len(), k.bytes_used());
-        let (used, ring) = k.log_pages();
-        let ms = k.mount_stats();
-        w!(o, "log {} of {} pages{}  mount: {} pages read, {} records replayed{}{}\n", used, ring, if k.failed() { "  FAILED (power cycle to recover)" } else { "" }, ms.pages_read, ms.records, if ms.truncated { ", ended inside a record" } else { "" }, if ms.aborted_snapshot { ", an unfinished snapshot was ignored" } else { "" });
+        match self.ns.kv() {
+            Some(g) => w!(o, "namespace {}: capacity {} bytes{}\n", crate::nvme::NSID_KV, g.cap, if k.mounted() { "" } else { ", store not opened yet" }),
+            None => w!(o, "no key-value namespace (`ns create <bytes> kv` makes one)\n"),
+        }
     }
 
     fn sh_dma(&self, o: &mut ShellOut) {

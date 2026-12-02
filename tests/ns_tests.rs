@@ -185,7 +185,8 @@ fn create_validation() {
         assert_eq!(e(ssd.ns_create_raw(&mk(&|d| d[30] = 2), 0).await), NvmeStatus::INVALID_FIELD); // NMIC
         assert_eq!(e(ssd.ns_create_raw(&mk(&|d| d[92] = 9), 0).await), NvmeStatus::ANA_GROUP_ID_INVALID); // ANAGRPID beyond the groups (1 to 4 are valid, see subsystem_tests)
         assert_eq!(e(ssd.ns_create_raw(&mk(&|d| d[100] = 1), 0).await), NvmeStatus::INVALID_FIELD); // NVMSETID
-        assert_eq!(e(ssd.ns_create_raw(&mk(&|_| {}), CSI_KV).await), NvmeStatus::INVALID_IO_COMMAND_SET);
+        let kv_there = if cfg!(feature = "kv") { NvmeStatus::NS_ID_UNAVAILABLE } else { NvmeStatus::INVALID_IO_COMMAND_SET };
+        assert_eq!(e(ssd.ns_create_raw(&mk(&|_| {}), CSI_KV).await), kv_there, "there is one key-value namespace, and it exists");
         assert_eq!(e(ssd.ns_create_raw(&mk(&|_| {}), CSI_ZNS).await), NvmeStatus::INVALID_IO_COMMAND_SET);
         assert_eq!(e(ssd.ns_create_raw(&build_ns_create_data(LOGICAL_BLOCKS as u64 + 1, LOGICAL_BLOCKS as u64 + 1), 0).await), NvmeStatus::NS_INSUFFICIENT_CAPACITY);
         // a specific NSID in a Create is not accepted
@@ -208,7 +209,7 @@ fn create_validation() {
 fn delete_validation() {
     let ssd = Ssd::new();
     run(&ssd, async {
-        for n in [2, 3, 4, 5] {
+        for n in [2, 3, 5] {
             assert_eq!(ssd.ns_delete(n).await.unwrap_err(), NvmeStatus::INVALID_FIELD, "fixed NSID {n}");
         }
         assert_eq!(ssd.ns_delete(6).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE); // not allocated
@@ -228,7 +229,8 @@ fn delete_validation() {
         };
         assert_eq!(ids, vec![1, 6]);
         ssd.ns_delete(NSID_ALL).await.unwrap();
-        assert_eq!(ssd.identify_allocated_ns_list(0).await.unwrap(), vec![2, 3, 4, 5]);
+        // the key-value namespace goes too
+        assert_eq!(ssd.identify_allocated_ns_list(0).await.unwrap(), vec![2, 3, 5]);
         assert_eq!(ssd.nvm_capacity().await.unwrap().1, LOGICAL_BLOCKS as u64 * PAGE_SIZE as u64);
     });
 }
@@ -551,14 +553,17 @@ fn lists_follow_attachment() {
 
 // ---- other namespaces are unaffected -----------------------------------------------------------------------------
 
-#[cfg(feature = "kv")]
+#[cfg(all(feature = "kv", not(feature = "kv-stub")))]
 #[test]
 fn fixed_namespaces_keep_working() {
     let ssd = Ssd::new();
     run(&ssd, async {
         ssd.ns_delete(NSID_ALL).await.unwrap();
         assert!(ssd.identify_namespace(NSID_ZNS).await.is_ok());
-        assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![2, 3, 4, 5]);
+        // "all" takes the key-value namespace too; the fixed ones stay
+        assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![2, 3, 5]);
+        assert_eq!(ssd.kv_store(b"k", b"v").await, Err(NvmeStatus::INVALID_NAMESPACE));
+        assert_eq!(ssd.ns_create_kv(4096).await, Ok(NSID_KV));
         assert_eq!(ssd.kv_store(b"k", b"v").await, Ok(()));
         assert_eq!(ssd.kv_retrieve(b"k").await.unwrap(), b"v".to_vec());
         // and block I/O to NSID 1 is gone
@@ -759,5 +764,73 @@ fn shell_lists_namespaces() {
         assert!(s.contains("nsid 1  base 0  size 100 blocks  attached"), "{s}");
         assert!(s.contains("nsid 6  base 100  size 50 blocks  detached"), "{s}");
         assert!(s.contains(&format!("free {} blocks", LOGICAL_BLOCKS as u64 - 150)), "{s}");
+    });
+}
+
+#[cfg(all(feature = "shell", feature = "kv"))]
+#[test]
+fn shell_creates_the_key_value_namespace() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        let s = ssd.shell_exec("ns").await;
+        assert!(s.contains(&format!("nsid 4  key-value, {KV_CAPACITY} bytes ({})  gen 0", ssd_dma_fw_embassy::kv::KV_BACKEND)), "{s}");
+        assert!(ssd.shell_exec("ns create 30000 kv").await.contains("create failed: Namespace Identifier Unavailable"), "there is one already");
+        assert!(ssd.shell_exec("ns delete 4 confirm").await.contains("deleted namespace 4"));
+        let s = ssd.shell_exec("ns create 30000 kv").await;
+        assert!(s.contains(&format!("created key-value namespace 4 (30000 bytes of keys + values, {})", ssd_dma_fw_embassy::kv::KV_BACKEND)), "{s}");
+        assert!(ssd.shell_exec("ns").await.contains("key-value, 30000 bytes"));
+        assert!(ssd.shell_exec("kv").await.contains("namespace 4: capacity 30000 bytes"));
+    });
+}
+
+// ---- the key-value namespace -------------------------------------------------------------------------------------------
+
+/// NSID 4 is deleted, created again with the capacity given in the create data, and survives a power cycle with it.  It takes no LBAs.
+#[cfg(all(feature = "kv-redb-file", not(any(feature = "kv-stub", feature = "kv-redb-mem"))))]
+#[test]
+fn the_key_value_namespace_is_sized_at_create() {
+    let ssd = Ssd::new();
+    let cap = 20_000u64;
+    run(&ssd, async {
+        assert_eq!(ssd.kv_identify_namespace().await.unwrap().nsze, KV_CAPACITY, "the factory one");
+        ssd.kv_store(b"old", b"value").await.unwrap();
+        assert_eq!(ssd.ns_delete(NSID_KV).await, Ok(()));
+        assert_eq!(ssd.ns_delete(NSID_KV).await, Err(NvmeStatus::INVALID_NAMESPACE), "already gone");
+        assert!(!ssd.identify_ns_list(0).await.unwrap().contains(&NSID_KV));
+        assert!(!ssd.identify_allocated_ns_list(0).await.unwrap().contains(&NSID_KV));
+        assert_eq!(ssd.nvm_capacity().await.unwrap().1, 0, "it held no LBAs");
+        assert_eq!(ssd.kv_set_ednek(true).await, Err(NvmeStatus::INVALID_NAMESPACE));
+        assert_eq!(ssd.kv_store(b"k", b"v").await, Err(NvmeStatus::INVALID_NAMESPACE));
+
+        // bad create data, and a capacity over the maximum
+        assert_eq!(ssd.ns_create_kv(0).await, Err(NvmeStatus::INVALID_FIELD));
+        assert_eq!(ssd.ns_create_raw(&build_ns_create_data(cap, cap - 1), CSI_KV).await, Err(NvmeStatus::INVALID_FIELD));
+        assert_eq!(ssd.ns_create_kv(KV_CAPACITY_MAX + 1).await, Err(NvmeStatus::NS_INSUFFICIENT_CAPACITY));
+
+        assert_eq!(ssd.ns_create_kv(cap).await, Ok(NSID_KV));
+        assert_eq!(ssd.ns_create_kv(cap).await, Err(NvmeStatus::NS_ID_UNAVAILABLE), "one key-value namespace");
+        let id = ssd.kv_identify_namespace().await.unwrap();
+        assert_eq!((id.nsze, id.nuse), (cap, 0));
+        assert_eq!(ssd.kv_retrieve(b"old").await.unwrap_err(), NvmeStatus::KV_KEY_DOES_NOT_EXIST, "a new namespace is empty");
+        assert_eq!(ssd.kv_get_ednek().await, Ok(false));
+
+        // the capacity is the new one: 2 x 9000-byte values fit, a third does not
+        let v = vec![0x5Au8; 9000];
+        ssd.kv_store(b"a", &v).await.unwrap();
+        ssd.kv_store(b"b", &v).await.unwrap();
+        assert_eq!(ssd.kv_store(b"c", &v).await, Err(NvmeStatus::CAPACITY_EXCEEDED));
+        // a new NGUID
+        let d = ssd.identify_ns_descriptors(NSID_KV).await.unwrap();
+        assert!(d.iter().any(|(t, v)| *t == NIDT_NGUID && v.starts_with(b"SSDEMU-4.1")), "generation 1: {d:?}");
+    });
+    let ssd = ssd.power_cycle();
+    run(&ssd, async {
+        assert_eq!(ssd.kv_identify_namespace().await.unwrap().nsze, cap, "the table keeps the new size");
+        assert_eq!(ssd.kv_identify_namespace().await.unwrap().nuse, 2 * (1 + 9000));
+        assert_eq!(ssd.kv_retrieve(b"b").await.unwrap(), vec![0x5Au8; 9000], "and the store its keys");
+        // deleting and creating again starts from nothing
+        ssd.ns_delete(NSID_KV).await.unwrap();
+        assert_eq!(ssd.ns_create_kv(cap).await, Ok(NSID_KV));
+        assert_eq!(ssd.kv_retrieve(b"b").await.unwrap_err(), NvmeStatus::KV_KEY_DOES_NOT_EXIST);
     });
 }

@@ -381,6 +381,8 @@ impl NvmeStatus {
     pub const LOCKDOWN_PROHIBITED: Self = Self::fail(1, 0x23);
     pub const LBA_OUT_OF_RANGE: Self = Self::fail(0, 0x80);
     pub const CAPACITY_EXCEEDED: Self = Self::fail(0, 0x81);
+    /// Namespace Not Ready: may succeed if retried (DNR clear).
+    pub const NAMESPACE_NOT_READY: Self = Self { sct: 0, sc: 0x82, dnr: false };
     // Zoned Namespace command set (SCT 1)
     pub const ZNS_INVALID_ZONE_OPERATION: Self = Self::fail(1, 0xB6);
     pub const ZONE_BOUNDARY_ERROR: Self = Self::fail(1, 0xB8);
@@ -612,6 +614,7 @@ const STATUS_NAMES: &[(u8, u8, StatusSet, &str)] = {
         (0, 0x2C, Any, "Invalid I/O Command Set"),
         (0, 0x80, Any, "LBA Out of Range"),
         (0, 0x81, Any, "Capacity Exceeded"),
+        (0, 0x82, Any, "Namespace Not Ready"),
         (0, 0x83, Any, "Reservation Conflict"),
         (0, 0x86, Any, "Access Denied"),
         // command specific status (SCT 1), the admin commands' codes below 80h

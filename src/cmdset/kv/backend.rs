@@ -1,0 +1,93 @@
+//! The store behind the key-value namespace, chosen at compile time.
+//!
+//! `real.rs` speaks NVMe: it decodes the commands, checks the key length and the store options' combination, moves values between host memory
+//! and the worker's staging buffer, keeps the timing model, and answers Identify and Feature 20h.  A [`KvBackend`] only keeps keys and values:
+//!
+//! | Cargo feature | backend | where the data is |
+//! |---|---|---|
+//! | `kv-redb-file` | redb, [`RedbFileClient`](super::redb::RedbFileClient) | a database file per namespace on the host (`std`; `sim` builds) |
+//! | `kv-redb-mem` | redb, [`RedbMemClient`](super::redb::RedbMemClient) | a database in RAM, lost at a power cycle; `no_std` on boards |
+//! | `kv-stub` (or none) | [`NullClient`](super::client::NullClient) | nowhere: every command answers Namespace Not Ready |
+//!
+//! All three are [`ClientKv`](super::client::ClientKv) over a [`KvClient`](super::client::KvClient).  One is compiled in ([`Backend`]); asking for two is a compile error.  Calls are direct (no `dyn`), so the methods are plain `async fn`.
+//!
+//! Every method gets the controller (`&Ssd`) for what it needs of it: the namespace table (`ssd.ns.kv()`: capacity and generation), the
+//! worker's staging buffer, the clock, and the EDNEK setting the front end keeps (`ssd.nvme.kv.ednek`).
+
+#![allow(async_fn_in_trait)] // called only by this crate, on one executor: no Send bound wanted
+
+use crate::nvme::NvmeStatus;
+use crate::system::Ssd;
+
+/// What a backend can hold: the longest key, the longest value, and the most keys (0: no limit of its own).  The command set clamps them
+/// to `KV_MAX_KEY_LEN` / `KV_MAX_VALUE` (`kv::KV_LIMITS`) and reports them in the KV format descriptor of Identify Namespace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KvLimits {
+    pub max_key_len: usize,
+    pub max_value_len: usize,
+    pub max_keys: usize,
+}
+
+/// A value's place in controller DRAM: the worker's staging buffer (`ssd.mem.borrow().dev[off..off + len]`).  Borrowed only for the
+/// copy, never across an await.
+#[derive(Clone, Copy, Debug)]
+pub struct Stage {
+    pub off: usize,
+    pub len: usize,
+}
+
+/// A store of keys and values for the key-value namespace.
+pub trait KvBackend: Sized {
+    /// What it is (the shell's `kv`).
+    const NAME: &'static str;
+    /// What it can hold.
+    const LIMITS: KvLimits;
+    /// What one `Ssd` hands to the next across a power cycle (the redb file's directory; nothing for RAM or the stub).
+    type Persist;
+
+    fn new() -> Self;
+    fn into_persist(self) -> Self::Persist;
+    fn restore(&self, p: Self::Persist);
+
+    /// Be ready to serve the namespace the table holds now (`None`: there is none): at power-up, and again whenever the table changed under
+    /// the store (restored from NOR).  A no-op when already ready.  Sets `ssd.nvme.kv.ednek` from what was stored.
+    async fn mount(&self, ssd: &Ssd);
+    /// The namespace was just created (its capacity and generation are in the table): start empty.
+    async fn start(&self, ssd: &Ssd) -> Result<(), NvmeStatus>;
+    /// The namespace is being deleted (host I/O drained): forget everything.
+    async fn stop(&self, ssd: &Ssd);
+    /// Format NVM / Sanitize: delete every key.
+    async fn clear(&self, ssd: &Ssd) -> Result<(), NvmeStatus>;
+    /// Make `ssd.nvme.kv.ednek` durable.  Returns when it is.
+    async fn save_config(&self, ssd: &Ssd) -> Result<u64, NvmeStatus>;
+
+    /// Store the value in `val` under `key`.  `so` = the Store's option bits (`SO_ONLY_IF_EXISTS`, `SO_ONLY_IF_NEW`; both set was refused
+    /// already).  Keys + values may not exceed `cap` bytes, nor the keys `kv::KV_LIMITS.max_keys`.  Returns when the value is durable.
+    async fn put(&self, ssd: &Ssd, key: &[u8], val: Stage, so: u32, cap: u64) -> Result<u64, NvmeStatus>;
+    /// Copy at most `dst.len` bytes of `key`'s value into `dst`.  Returns the value's full length and when the read is done.
+    async fn get(&self, ssd: &Ssd, key: &[u8], dst: Stage) -> Result<(usize, u64), NvmeStatus>;
+    /// Delete `key`: `Ok(None)` = it was not there, `Ok(Some(t))` = deleted, durable at `t`.
+    async fn delete(&self, ssd: &Ssd, key: &[u8]) -> Result<Option<u64>, NvmeStatus>;
+    async fn exists(&self, ssd: &Ssd, key: &[u8]) -> Result<bool, NvmeStatus>;
+    /// The keys after `after` (all, when it is empty) in ascending byte-string order, until `each` returns `false`.
+    async fn list(&self, ssd: &Ssd, after: &[u8], each: &mut dyn FnMut(&[u8]) -> bool) -> Result<(), NvmeStatus>;
+
+    /// Keys stored, and their bytes + their values' (NUSE).
+    fn len(&self) -> usize;
+    fn bytes_used(&self) -> u64;
+    /// Has `mount` run?
+    fn mounted(&self) -> bool;
+    /// A write failed and the store refuses writes until the next power cycle.
+    fn failed(&self) -> bool {
+        false
+    }
+}
+
+// One backend per build: the first of stub, redb-mem, redb-file that is on (none: the stub).
+/// The backend this build uses.
+#[cfg(any(feature = "kv-stub", not(any(feature = "kv-redb-mem", feature = "kv-redb-file"))))]
+pub type Backend = super::client::ClientKv<super::client::NullClient>;
+#[cfg(all(feature = "kv-redb-mem", not(feature = "kv-stub")))]
+pub type Backend = super::client::ClientKv<super::redb::RedbMemClient>;
+#[cfg(all(feature = "kv-redb-file", not(any(feature = "kv-stub", feature = "kv-redb-mem"))))]
+pub type Backend = super::client::ClientKv<super::redb::RedbFileClient>;

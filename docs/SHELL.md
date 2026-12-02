@@ -45,7 +45,7 @@ creates one.  On real hardware, give `shell_run` a UART implementing `ShellIo`.
 | `gc` | free blocks and GC thresholds, GC / wear levelling / retirement counters, write amplification; `gc run` does one background pass |
 | `aer` | async event requests waiting, events queued, masked event types |
 | `zones` | (feature `zns`) zone state totals; `zones [n]` lists used zones or zone n; `zones changed` shows each controller's Changed Zone List (not cleared); `zones die` shows the die each zone is meant for, where its pages really are, and how many GC moved off the die |
-| `kv` | (feature `kv`) key count, bytes used and log state |
+| `kv` | (feature `kv`) the store backend, key count, bytes used and log state |
 | `kv put [-n\|-e] <key> <text...>` | (features `kv`, `host`) store text; `-n` only if the key is new, `-e` only if it exists |
 | `kv putx [-n\|-e] <key> <hex>` | store bytes given in hex |
 | `kv putp <key> <byte\|inc\|rand> <len>` | store a patterned value of `len` bytes |
@@ -111,7 +111,7 @@ the extended commands in `src/console/shell.rs`, tests `tests/shell_ext_tests.rs
 | `selftest short\|ext\|abort`, `flr`, `pf confirm` | `pf` is an abrupt NVM subsystem reset, **not** a power loss (the device cannot cut its own power) |
 | `ratelimit show [nsid]\|set <nsid> <iops> <kib_s> <burst_us>` | the vendor rate limiter (feature `ratelimit`) |
 | `topology` | the NVM subsystem: controllers (id, slot, kind), what they share, per-controller namespace attachment matrix, free space |
-| `ns create <blocks> [shared] [group N]\|delete <n> confirm\|attach <n>\|detach <n>` | namespace management (feature `nsmgmt`); `shared` creates a shareable namespace, `group` sets its ANA group |
+| `ns create <blocks> [shared] [group N]\|create <bytes> kv\|delete <n> confirm\|attach <n>\|detach <n>` | namespace management (feature `nsmgmt`); `shared` creates a shareable namespace, `group` sets its ANA group; `kv` creates the key-value namespace (NSID 4, after `ns delete 4`) holding `<bytes>` of keys + values |
 | `lba <nsid> <lba>` | follows one block through the FTL: FTL lba, physical page, block, die, channel, block erase count and valid pages, write-cache hit, uncorrectable mark |
 | `blocks [die]` | one line per die: `.` free, `O` open, `B` bad, a digit for a full block (valid pages in tenths: low digits are garbage-collection candidates) |
 | `otp`, `rot` | fuse array (lifecycle, config bits, region locks, ROTPK hash prefixes, security version) and the root-of-trust boot record and counters (features `otp`, `rot`) |
@@ -141,6 +141,7 @@ the extended commands in `src/console/shell.rs`, tests `tests/shell_ext_tests.rs
 | `compute prog load <n> sumbytes` / `csvm <hex>` / `ebpf <hex>` | load the built-in CSVM sample or a raw image (inactive until activated) |
 | `compute selftest` | fill local memory with a pattern, run the device programs (and the CSVM sample) and compare with host-computed results |
 | `die` | per die: idle, or how much flash work is queued (needs a medium that reports die timing) |
+| `nand` | the media backend (FTL or RAM disk) and the NAND driver under it (simulated, file image, NOR, flash controller), and the geometry |
 | `nandctl` | flash controller counters: page reads, programs, erases, ECC corrected pages and bits, read retries, uncorrectable pages, failed programs and erases, bad blocks (totals; the model keeps no per-die ECC counters or read levels) |
 | `heap [mark \| reset]` | allocations, frees, live and peak bytes, allocations since `heap mark`. Needs the global allocator wrapped in `heapstat::Counting`; otherwise it says so |
 | `gcstat` | free / open / full / bad blocks per die, GC thresholds and whether background GC is wanted, the cheapest victim block, write amplification |

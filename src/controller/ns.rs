@@ -74,6 +74,20 @@ impl NsEntry {
     }
 }
 
+/// The key-value namespace (NSID 4).  Its keys and values are in the store the build chose (`cmdset/kv/backend.rs`), not in the LBA
+/// space, so it takes no extent; it is active while allocated (no attachment).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KvExt {
+    /// Bytes of keys + values it holds at most (its NSZE).
+    pub cap: u64,
+}
+
+impl KvExt {
+    pub const FACTORY: KvExt = KvExt { cap: KV_CAPACITY };
+    /// Bytes in the table record: capacity, generation.
+    const LEN: usize = 12;
+}
+
 /// NGUID text of a namespace (stand-in for a real unique identifier): at most 28 bytes, on the stack.
 #[derive(Clone, Copy)]
 pub struct NsName {
@@ -141,6 +155,11 @@ pub(crate) fn ns_slot(nsid: u32) -> Option<usize> {
     ns_managed(nsid).then(|| gen_idx(nsid))
 }
 
+/// Bit of `nsid` in the changed-namespace masks: its slot, or `NS_SLOTS` for the key-value namespace.
+fn changed_bit(nsid: u32) -> usize {
+    if nsid == NSID_KV { NS_SLOTS } else { gen_idx(nsid) }
+}
+
 fn gen_idx(nsid: u32) -> usize {
     if nsid == NSID { 0 } else { (nsid - NS_DYN_FIRST + 1) as usize }
 }
@@ -150,11 +169,15 @@ fn gen_idx(nsid: u32) -> usize {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct NsTable {
     s: [Option<NsEntry>; NS_SLOTS],
+    /// The key-value namespace, when allocated.
+    pub kv: Option<KvExt>,
+    /// Generation counter of NSID 4 (survives a delete; part of the NGUID).
+    pub kv_gen: u32,
 }
 
 impl NsTable {
     pub const fn empty() -> Self {
-        NsTable { s: [None; NS_SLOTS] }
+        NsTable { s: [None; NS_SLOTS], kv: None, kv_gen: 0 }
     }
     /// A table of `es` (managed NSIDs only; a later entry replaces an earlier one with the same NSID).
     pub fn from_slice(es: &[NsEntry]) -> Self {
@@ -209,10 +232,19 @@ impl NsState {
     pub fn new() -> Self {
         let mut t = NsTable::empty();
         t.put(NsEntry { nsid: NSID, base: 0, nsze: LOGICAL_BLOCKS as u64, ncap: LOGICAL_BLOCKS as u64, attached: true, extra: 0, shared: false, gen: 0 });
+        t.kv = cfg!(feature = "kv").then_some(KvExt::FACTORY);
         NsState { t: RefCell::new(t), gens: RefCell::new([0; NS_SLOTS]) }
     }
     pub fn get(&self, nsid: u32) -> Option<NsEntry> {
         self.t.borrow().get(nsid)
+    }
+    /// The key-value namespace's extent, when allocated.
+    pub fn kv(&self) -> Option<KvExt> {
+        self.t.borrow().kv
+    }
+    /// Generation counter of the key-value namespace.
+    pub fn kv_gen(&self) -> u32 {
+        self.t.borrow().kv_gen
     }
     /// A copy of the table (on the stack).
     pub fn list(&self) -> NsTable {
@@ -276,8 +308,8 @@ impl NsState {
     fn changed_into(&self, c: u32, out: &mut [u8]) -> usize {
         let b = &mut out[..4096];
         let mut k = 0;
-        for nsid in core::iter::once(NSID).chain(NS_DYN_FIRST..NS_DYN_FIRST + NS_DYN_COUNT) {
-            if c >> gen_idx(nsid) & 1 != 0 {
+        for nsid in core::iter::once(NSID).chain(core::iter::once(NSID_KV)).chain(NS_DYN_FIRST..NS_DYN_FIRST + NS_DYN_COUNT) {
+            if c >> changed_bit(nsid) & 1 != 0 {
                 put_u32(b, k * 4, nsid);
                 k += 1;
             }
@@ -293,9 +325,10 @@ impl NsState {
         *self.gens.borrow_mut() = p.1;
     }
     /// Size of the record for a full table.
-    pub const IMAGE_MAX: usize = 1 + 4 * NS_SLOTS + NS_SLOTS * 34;
-    /// The record into `out`, returning its length: `count, gens.., (nsid, base, nsze, ncap, attached, gen)..`
-    /// (4 bytes per generation counter, 34 per entry).  No heap.
+    pub const IMAGE_MAX: usize = 1 + 4 * NS_SLOTS + NS_SLOTS * 34 + 1 + KvExt::LEN;
+    /// The record into `out`, returning its length: `count, gens.., (nsid, base, nsze, ncap, attached, gen).., kv`
+    /// (4 bytes per generation counter, 34 per entry; `kv` is a present byte, the KV namespace's capacity and its generation).  No heap.
+    /// A record without the `kv` part (written before the KV namespace could be managed) restores the factory KV namespace.
     pub fn write_bytes(&self, out: &mut [u8; Self::IMAGE_MAX]) -> usize {
         let (t, g) = self.persist();
         let mut o = 1;
@@ -314,7 +347,10 @@ impl NsState {
             out[o + 30..o + 34].copy_from_slice(&e.gen.to_le_bytes());
             o += 34;
         }
-        o
+        out[o] = t.kv.is_some() as u8;
+        out[o + 1..o + 9].copy_from_slice(&t.kv.map_or(0, |k| k.cap).to_le_bytes());
+        out[o + 9..o + 13].copy_from_slice(&t.kv_gen.to_le_bytes());
+        o + 1 + KvExt::LEN
     }
     /// [`write_bytes`](Self::write_bytes) as a `Vec` (for the NOR record list).
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -326,7 +362,8 @@ impl NsState {
     pub fn from_bytes(b: &[u8]) -> Option<(NsTable, [u32; NS_SLOTS])> {
         let gl = 4 * NS_SLOTS;
         let n = *b.first()? as usize;
-        if n > NS_SLOTS || b.len() != 1 + gl + n * 34 {
+        let ents = 1 + gl + n * 34;
+        if n > NS_SLOTS || (b.len() != ents && b.len() != ents + 1 + KvExt::LEN) {
             return None;
         }
         let u32_at = |o: usize| get_u32(b, o);
@@ -348,6 +385,23 @@ impl NsState {
                 return None;
             }
             t.put(e);
+        }
+        let kv = if b.len() == ents {
+            cfg!(feature = "kv").then_some(KvExt::FACTORY)
+        } else if b[ents] == 0 {
+            None
+        } else if b[ents] == 1 && cfg!(feature = "kv") {
+            let o = ents + 1;
+            Some(KvExt { cap: u64_at(o) })
+        } else {
+            return None;
+        };
+        if kv.is_some_and(|k| k.cap == 0 || k.cap > KV_CAPACITY_MAX.max(KV_CAPACITY)) {
+            return None;
+        }
+        t.kv = kv;
+        if b.len() > ents {
+            t.kv_gen = u32_at(ents + 1 + 8);
         }
         Some((t, g))
     }
@@ -430,6 +484,9 @@ impl Ssd {
     }
 
     fn ns_active_csi_all(&self, nsid: u32) -> Option<u8> {
+        if nsid == NSID_KV && self.nvme.version >= NvmeVersion::V2_0 {
+            return ns_csi(self.nvme.version, nsid).filter(|_| self.ns.kv().is_some()); // while allocated
+        }
         if ns_managed(nsid) && self.nvme.version >= NvmeVersion::V2_0 {
             return self.ns.attached_to(nsid, self.cix).map(|_| CSI_NVM);
         }
@@ -581,8 +638,8 @@ impl Ssd {
     }
 
     fn ns_note(&self, nsid: u32) {
-        if ns_managed(nsid) {
-            self.sub.post_changed(gen_idx(nsid) as u32, self.cix); // every controller lists it; the others raise their own event
+        if ns_managed(nsid) || nsid == NSID_KV {
+            self.sub.post_changed(changed_bit(nsid) as u32, self.cix); // every controller lists it; the others raise their own event
         }
         self.trace_fmt(format_args!("namespace {nsid} changed"));
         if self.nvme.features.borrow().async_event_config & AEC_NS_ATTR_NOTICE != 0 {
@@ -607,8 +664,12 @@ impl Ssd {
         if cmd.nsid != 0 {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
-        if (cmd.cdw11 >> 24) as u8 != CSI_NVM {
-            return (NvmeStatus::INVALID_IO_COMMAND_SET, 0); // only NVM namespaces can be created
+        let csi = (cmd.cdw11 >> 24) as u8;
+        if csi == CSI_KV && cfg!(feature = "kv") && self.regs.css() != 0 && self.iocs_enabled(CSI_KV) {
+            return self.ns_create_kv_cmd(cmd).await;
+        }
+        if csi != CSI_NVM {
+            return (NvmeStatus::INVALID_IO_COMMAND_SET, 0); // NVM and (one) key-value namespace can be created
         }
         // the fields are read out of the pool page; nothing is kept
         let f = match self
@@ -686,9 +747,50 @@ impl Ssd {
         (NvmeStatus::SUCCESS, nsid)
     }
 
+    /// Create the key-value namespace (NSID 4, there is one): NSZE of the create data is its capacity in bytes of keys + values, at most
+    /// `KV_CAPACITY_MAX`.  It takes no LBAs (the store is the build's backend) and is active at once (no attachment).
+    async fn ns_create_kv_cmd(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {
+        let (nsze, ncap, flbas, dps, nmic) = match self.admin_data_in_with(cmd.prp1, cmd.prp2, 4096, |d| (get_u64(d, 0), get_u64(d, 8), d[26], d[29], d[30])).await {
+            Ok(f) => f,
+            Err(s) => return (s, 0),
+        };
+        if flbas != 0 {
+            return (NvmeStatus::INVALID_FORMAT, 0); // KV format 0 only
+        }
+        if nsze == 0 || (ncap != 0 && ncap != nsze) || dps != 0 || nmic != 0 {
+            return (NvmeStatus::INVALID_FIELD, 0);
+        }
+        if self.ns.kv().is_some() {
+            return (NvmeStatus::NS_ID_UNAVAILABLE, 0);
+        }
+        if nsze > KV_CAPACITY_MAX {
+            return (NvmeStatus::NS_INSUFFICIENT_CAPACITY, 0);
+        }
+        {
+            let mut t = self.ns.t.borrow_mut();
+            t.kv = Some(KvExt { cap: nsze });
+            t.kv_gen += 1;
+        }
+        // an empty store
+        if let Err(s) = self.kv_start().await {
+            self.ns.t.borrow_mut().kv = None;
+            return (s, 0);
+        }
+        self.ns_note(NSID_KV);
+        if let Err(s) = self.ns_persist().await {
+            return (s, 0);
+        }
+        (NvmeStatus::SUCCESS, NSID_KV)
+    }
+
     async fn ns_delete_cmd(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {
-        let targets: NsTable = if cmd.nsid == NSID_ALL {
-            self.ns.list()
+        // the key-value namespace goes with "all", or on its own
+        let kv = if cmd.nsid == NSID_ALL || (cfg!(feature = "kv") && cmd.nsid == NSID_KV && self.nvme.version >= NvmeVersion::V2_0) { self.ns.kv() } else { None };
+        if cmd.nsid == NSID_KV && kv.is_none() && cfg!(feature = "kv") && self.nvme.version >= NvmeVersion::V2_0 {
+            return (NvmeStatus::INVALID_NAMESPACE, 0);
+        }
+        let targets: NsTable = if cmd.nsid == NSID_ALL || cmd.nsid == NSID_KV && kv.is_some() {
+            if cmd.nsid == NSID_ALL { self.ns.list() } else { NsTable::empty() }
         } else if !self.nsid_in_range(cmd.nsid) {
             return (NvmeStatus::INVALID_NAMESPACE, 0);
         } else if !ns_managed(cmd.nsid) {
@@ -703,9 +805,11 @@ impl Ssd {
             return (NvmeStatus::SANITIZE_IN_PROGRESS, 0);
         }
         #[cfg(feature = "nswp")]
-        if targets.iter().any(|e| self.nswp_blocks_admin(e.nsid)) {
+        if targets.iter().any(|e| self.nswp_blocks_admin(e.nsid)) || kv.is_some() && self.nswp_blocks_admin(NSID_KV) {
             return (NvmeStatus::NAMESPACE_WRITE_PROTECTED, 0);
         }
+        // the extents removed, as (base, blocks)
+        let removed = || targets.iter().map(|e| (e.base, e.nsze));
         for e in targets.iter() {
             #[cfg(feature = "nswp")]
             self.nvme.nswp.forget(e.nsid);
@@ -715,14 +819,22 @@ impl Ssd {
         }
         // hold host I/O off and let running commands finish, then deallocate the extents
         let t = self.drain_for_erase().await;
+        if kv.is_some() {
+            #[cfg(feature = "nswp")]
+            self.nvme.nswp.forget(NSID_KV);
+            self.selftest_ns_removed(NSID_KV);
+            #[cfg(feature = "rsv")]
+            self.rsv_forget_ns(NSID_KV);
+            self.kv_stop().await; // the store forgets every key
+        }
         let mut trimmed = 0u64;
-        for e in targets.iter() {
-            self.fw.unpoison(e.base, e.nsze);
+        for (base, n) in removed() {
+            self.fw.unpoison(base, n);
         }
         {
             let mut ftl = self.ftl.lock().await;
-            for e in targets.iter() {
-                for l in e.base..e.base + e.nsze {
+            for (base, n) in removed() {
+                for l in base..base + n {
                     if ftl.is_mapped(l as u32) {
                         trimmed += 1;
                     }
@@ -743,6 +855,12 @@ impl Ssd {
                 #[cfg(feature = "fdp")]
                 self.nvme.fdp.forget_ns(d.nsid);
             }
+            if kv.is_some() {
+                tb.kv = None;
+                self.opal_ns_removed(NSID_KV);
+                self.nvme.dir.forget_ns(NSID_KV);
+                self.nvme.err.forget_ns(NSID_KV);
+            }
         }
         sleep_until_ns(t + trimmed * TRIM_PER_LBA_NS).await;
         self.nvme.format_busy_clear();
@@ -750,6 +868,9 @@ impl Ssd {
             if e.attach_count() > 0 {
                 self.ns_note(e.nsid); // the attached set changed
             }
+        }
+        if kv.is_some() {
+            self.ns_note(NSID_KV); // it was active
         }
         match self.ns_persist().await {
             Ok(()) => (NvmeStatus::SUCCESS, 0),
@@ -853,6 +974,12 @@ impl Ssd {
         cmd.cdw11 = (csi as u32) << 24;
         let c = self.admin(cmd).await;
         if c.status.is_success() { Ok(c.dw0) } else { Err(c.status) }
+    }
+
+    #[cfg(feature = "host")]
+    /// Create the key-value namespace with a capacity of `bytes` bytes of keys + values (its NSZE).  Returns its NSID (4).
+    pub async fn ns_create_kv(&self, bytes: u64) -> Result<u32, NvmeStatus> {
+        self.ns_create_raw(&build_ns_create_data(bytes, bytes), CSI_KV).await
     }
 
     pub async fn ns_delete(&self, nsid: u32) -> Result<(), NvmeStatus> {
@@ -968,6 +1095,9 @@ impl Ssd {
                 if e.on(self.cix) { "attached" } else { "detached" },
                 e.gen
             );
+        }
+        if let Some(k) = self.ns.kv() {
+            let _ = writeln!(w, "nsid {NSID_KV}  key-value, {} bytes ({})  gen {}", k.cap, crate::kv::KV_BACKEND, self.ns.kv_gen());
         }
         let (free, hole) = self.ns.free();
         let _ = writeln!(w, "free {} blocks, largest hole {}", free, hole);

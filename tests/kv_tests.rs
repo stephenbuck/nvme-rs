@@ -4,6 +4,7 @@
 //! Sanitize), timing, concurrency, version gating.
 //!
 //! Run:  cargo test --release --features sim --test kv_tests
+#![cfg(not(feature = "kv-stub"))] // the stub stores nothing: tests/kv_stub_tests.rs
 
 
 use embassy_futures::join::join;
@@ -51,9 +52,10 @@ fn wire_formats() {
     assert_eq!(&b[0..8], &KV_CAPACITY.to_le_bytes());
     assert_eq!(&b[16..24], &1234u64.to_le_bytes());
     assert_eq!(b[25], 0);
-    assert_eq!(&b[72..74], &(KV_MAX_KEY_LEN as u16).to_le_bytes()); // KVF0: max key length
-    assert_eq!(&b[76..80], &(KV_MAX_VALUE as u32).to_le_bytes()); // max value length
-    assert_eq!(&b[80..84], &(KV_MAX_KEYS as u32).to_le_bytes()); // max number of keys
+    // KVF0: the backend's limits within the command set's
+    assert_eq!(&b[72..74], &(KV_LIMITS.max_key_len as u16).to_le_bytes()); // max key length
+    assert_eq!(&b[76..80], &(KV_LIMITS.max_value_len as u32).to_le_bytes()); // max value length
+    assert_eq!(&b[80..84], &(KV_LIMITS.max_keys as u32).to_le_bytes()); // max number of keys (0: none)
     let id = parse_kv_identify_namespace(&b);
     assert_eq!((id.nsze, id.nuse, id.nkvf), (KV_CAPACITY, 1234, 0));
     assert_eq!(id.formats, vec![kv_format0()]);
@@ -334,9 +336,12 @@ fn capacity_limits() {
         ssd.kv_delete(&[1]).await.unwrap();
         ssd.kv_store(&[201], b"x").await.unwrap();
 
-        // key count limit
+        // key count limit, when the backend has one
         ssd.kv_format(NSID_KV).await;
-        for i in 0..KV_MAX_KEYS {
+        if KV_LIMITS.max_keys == 0 {
+            return;
+        }
+        for i in 0..KV_LIMITS.max_keys {
             ssd.kv_store(&(i as u16).to_be_bytes(), b"").await.unwrap();
         }
         assert_eq!(ssd.kv_store(b"extra", b"").await.unwrap_err(), NvmeStatus::CAPACITY_EXCEEDED);
@@ -408,6 +413,7 @@ fn list_many_keys_over_pages() {
 // ---- persistence ---------------------------------------------------------------------------------------------------
 
 #[test]
+/// The file keeps the store across a power cycle; RAM does not.
 fn power_cycle_keeps_the_store() {
     let ssd = Ssd::new();
     run(&ssd, async {
@@ -419,6 +425,16 @@ fn power_cycle_keeps_the_store() {
         ssd.quiesce().await;
     });
     let ssd = ssd.power_cycle();
+    #[cfg(feature = "kv-redb-mem")]
+    run(&ssd, async {
+        // the in-memory backend is volatile: the namespace is still there, with its capacity, and empty
+        assert!(ssd.kv_list(b"").await.unwrap().is_empty());
+        let id = ssd.kv_identify_namespace().await.unwrap();
+        assert_eq!((id.nsze, id.nuse), (KV_CAPACITY, 0));
+        assert!(!ssd.kv_get_ednek().await.unwrap(), "the setting was in the store");
+        ssd.kv_store(b"again", b"ok").await.unwrap();
+    });
+    #[cfg(not(feature = "kv-redb-mem"))]
     run(&ssd, async {
         assert_eq!(ssd.kv_retrieve(b"persist").await.unwrap(), b"me");
         assert_eq!(ssd.kv_retrieve(b"other").await.unwrap(), vec![9u8; 3000]);
@@ -485,24 +501,23 @@ fn timing() {
     run(&ssd, async {
         let val = pattern(KV_MAX_VALUE, 1);
         ssd.host_copy_in(hb, &val);
-        // Store completes when its record is on the flash (write-through): at least one page program, and the pages go to different dies
-        // at once, so far less than one program per page
+        // Store costs the setup and the transfer of key + value (the backend's own work is not modelled)
         let st = ssd.kv_command(Op::KvStore, kv_cdw(b"big", KV_MAX_VALUE as u32, 0), hb).await.unwrap();
         assert_eq!(st.status, Status::Success);
-        let pages = (KV_MAX_VALUE / PAGE_SIZE + 1) as u64;
-        assert!(st.latency_ns >= T_PROG_NS && st.latency_ns < pages * T_PROG_NS, "store {}", st.latency_ns);
+        let xfer = KV_MAX_VALUE as u64 * 1000 / KV_BYTES_PER_US;
+        assert!(st.latency_ns >= KV_SETUP_NS + xfer, "store {}", st.latency_ns);
         let ex = ssd.kv_command(Op::KvExist, kv_cdw(b"big", 0, 0), 0).await.unwrap();
         assert!(ex.latency_ns < 20_000, "exist right after a store: {}", ex.latency_ns);
         // idle again: a metadata command costs about the setup time
         embassy_time::Timer::after_millis(20).await;
         let ex = ssd.kv_command(Op::KvExist, kv_cdw(b"big", 0, 0), 0).await.unwrap();
         assert!(ex.latency_ns < 20_000, "idle exist {}", ex.latency_ns);
-        // Retrieve reads the media
+        // Retrieve pays the transfer of what it returns
         let small = ssd.kv_command(Op::KvStore, kv_cdw(b"s", 4, 0), hb).await.unwrap();
         let _ = small;
         embassy_time::Timer::after_millis(20).await;
         let r1 = ssd.kv_command(Op::KvRetrieve, kv_cdw(b"s", 16, 0), hb).await.unwrap();
-        assert!(r1.latency_ns > T_READ_NS, "small retrieve {}", r1.latency_ns);
+        assert!(r1.latency_ns >= KV_SETUP_NS, "small retrieve {}", r1.latency_ns);
         embassy_time::Timer::after_millis(20).await;
         let r2 = ssd.kv_command(Op::KvRetrieve, kv_cdw(b"big", KV_MAX_VALUE as u32, 0), hb).await.unwrap();
         assert!(r2.latency_ns > r1.latency_ns + 20_000, "{} vs {}", r2.latency_ns, r1.latency_ns);

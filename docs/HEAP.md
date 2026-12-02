@@ -155,7 +155,7 @@ A `Vec` in a built-in handler (checked on loopback) makes the test fail.
 ## Update: Identify and log builders (`src/controller/nvme.rs`), KV and ZNS
 
 * `nvme.rs`: every function returning `Vec` / `String` (`build_*`, `parse_*`, `get_str`, `IdCtrl`, `supported_lids`, `builtin_feature_effects`) is behind feature `host`.  The firmware uses the `write_*` / `for_each_*` forms.  Two firmware callers that built a whole Identify page to read the PCI ids now use `PCI_VID` / `PCI_SSVID`; NOR restore of the error log uses `parse_error_log_each` (a callback).
-* `kv/`: the index is a sorted table of `KV_MAX_KEYS` slots, **allocated once at construction**, pointing at the values in the log on the flash; Store appends the value from the staging buffer to the log, Retrieve reads it back from the log pages into the staging buffer, List writes keys straight into it.  No allocation per command.
+* `kv/`: the command path allocates nothing (Store and Retrieve pass the worker's staging buffer to the backend, List writes keys straight into it).  The backends do: redb allocates per transaction (its B-tree pages; the in-memory one holds the whole database on the heap); `identify_heap_tests` exempts the KV rows for a redb backend and keeps them at zero for the stub.
 * `zns.rs`: the zone table is a fixed array, zone data one boxed allocation at construction, Report Zones is written in place in the staging buffer.  The builders / parsers returning `Vec` are behind `host`.
 * Page-sized `vec!` sites still in firmware code, and where a pool page can and cannot be used: `docs/PAGE_BUFFERS.md`.
 

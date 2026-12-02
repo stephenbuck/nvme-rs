@@ -227,6 +227,9 @@ impl<F: BlockingNor> NorNand<F> {
 }
 
 impl<F: BlockingNor> NandDriver for NorNand<F> {
+    fn kind(&self) -> &'static str {
+        "NOR flash used as NAND"
+    }
     async fn read(&mut self, ppn: u32, buf: &mut [u8], _t: u64) -> ReadResult {
         let gb = ppn as usize / PAGES_PER_BLOCK;
         self.stats.page_senses += 1;

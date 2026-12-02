@@ -2,13 +2,43 @@
 
 Implemented from **NVM Express Key Value Command Set Specification 1.0e**
 (<https://nvmexpress.org/wp-content/uploads/NVM-Express-Key-Value-Command-Set-Specification-1.0e-2024.07.01-Ratified.pdf>).
-Code: `src/cmdset/kv/real.rs` (commands, index), `src/cmdset/kv/log.rs` (the log on flash); tests: `tests/kv_tests.rs` (15) and `tests/kv_persist_tests.rs` (6).  Present from NVMe 2.0 on;
+Code: `src/cmdset/kv/real.rs` (the commands), `backend.rs` (the backend trait and the compile-time choice), `client.rs` (backends over a
+`KvClient`, and the stub), `redb.rs` (the redb clients); tests: `tests/kv_tests.rs`, `tests/kv_persist_tests.rs`, `tests/kv_stub_tests.rs`.  Present from NVMe 2.0 on;
 with `NvmeVersion::V1_4` NSID 4 does not exist and KV opcodes are Invalid Opcode.
 
 ## What exists
 NSID 4, CSI 01h; Identify Namespace (CNS 05h/CSI 01h) with one KV format
-(max key 16 B, max value `KV_MAX_VALUE` = 64 KiB, max `KV_MAX_KEYS` = 1024 keys), NSZE = `KV_CAPACITY`
-(1 MiB of keys + values), NUSE = bytes in use, NOVG = 4 KiB, NGUID `SSDEMU-NS4`.
+(max key length, max value length and max keys = the backend's `KV_LIMITS`, see below), NSZE = the capacity in bytes of keys + values
+(`KV_CAPACITY`, 1 MiB, for the factory namespace), NUSE = bytes in use, NOVG = 4 KiB, NGUID `SSDEMU-NS4` (`SSDEMU-4.<gen>` once re-created).
+
+## Backends
+The keys and values are kept by one backend, chosen at compile time (`cmdset/kv/backend.rs`; the shell's `kv` and `ns` name it):
+
+| Cargo feature | Store | Survives a power cycle | Builds |
+|---|---|---|---|
+| `kv-redb-file` | [redb](https://www.redb.org) database in a host file per namespace generation, `<dir>/kv-<gen>.redb`; `<dir>` = `$SSD_KV_REDB_DIR` (kept) or a temp directory removed with the drive | yes | `std` (`sim` turns it on) |
+| `kv-redb-mem` | redb on its `InMemoryBackend` | no (RAM) | `no_std` with `alloc` and atomic CAS (RP2350, not RP2040); host builds use redb's `std` |
+| `kv-stub` | nothing: every command (and Identify of the store) answers **82h Namespace Not Ready** | - | everywhere |
+
+**Limits.** Each backend declares `LIMITS` (longest key, longest value, most keys; 0 = no count limit) and the command set clamps them
+to what a command can carry, `KV_MAX_KEY_LEN` (16, the spec's) and `KV_MAX_VALUE` (the staging run, 64 KiB): `kv::KV_LIMITS`.  A key
+longer than 16 bytes is Invalid Field; within 16 but over the backend's limit, 86h Invalid Key Size; a value over the limit, 85h Invalid
+Value Size; a new key past the key count, 81h Capacity Exceeded.  Identify Namespace's KV format 0 reports the three.  redb has no
+limits of its own below a few GiB (16 B / 64 KiB / no count); the stub declares the ceilings.  The shell's `kv` prints them.
+
+With more than one on, the first of stub, redb-mem, redb-file wins; with none, the stub.  The two redb backends and the stub are all
+`ClientKv` over a `KvClient` (open / destroy a namespace generation's store, get / put / delete, ordered scan, a config byte): another
+store is connected by implementing `KvClient` for it.  Each Store / Delete is one redb write transaction, committed before the command
+completes.  redb is built `no_std` (its `std` feature off) unless our `std` is on: it then needs `panic = "abort"`, which host tests
+cannot have.
+
+## Namespace Management
+There is one key-value namespace, NSID 4, and Namespace Management can delete it (on its own, or with NSID FFFFFFFFh) and create it
+again: Create with CSI 01h in CDW11, NSZE of the create data = the capacity in bytes of keys + values (NCAP 0 or equal, FLBAS / DPS /
+NMIC 0), at most `KV_CAPACITY_MAX` (64 MiB; else NS Insufficient Capacity).  It takes no LBAs (the backend holds the data) and is
+active as soon as it exists (no Namespace Attachment).  Create while it exists is NS ID Unavailable.  A new namespace starts empty with
+EDNEK 0 (each creation is a new generation: a new redb database).  Its capacity and generation are in the namespace table, which NOR
+keeps; a table record without them is read as the factory namespace.  Shell: `ns create <bytes> kv`.
 
 | Command | Opcode | Behaviour |
 |---|---|---|
@@ -24,42 +54,15 @@ persistent across power cycles.  Status codes (SCT 0): 81h Capacity Exceeded, 85
 86h Invalid Key Size, 87h Key Does Not Exist, 89h Key Exists, 0Bh invalid namespace, 02h invalid field
 (KL > 16, reserved bits).  Commands Supported and Effects for CSI 01h lists the five opcodes.
 
-## Persistence
-The store is **on the flash**, as a record log in hidden FTL pages (`FTL_LBAS = LOGICAL_BLOCKS + KV_LOG_PAGES`; the extra LBAs are
-not reachable by any host command).  The index and values are also held in RAM (`KvStore`, allocated once) and answer Retrieve,
-List and Exist without touching the flash; the RAM copy is rebuilt from the log at power-up (`kv_mount`, run by a firmware task
-when the controller starts, and again, as a no-op, by any KV command).  Nothing is handed from one `Ssd` to the next any more.
+## Persistence and timing
+Whether keys survive a power cycle is the backend's: the redb file does (the `Ssd` hands the directory to the next one, which reopens
+the generation's database; the EDNEK setting is kept in it), RAM does not.  The store is opened by a firmware task when the controller
+starts and again, as a no-op, before any KV command; `Ssd::kv_mounted()` tells whether it has been.  Format NVM of NSID 4 or
+FFFFFFFFh and Sanitize delete every key (Format of NSID 1 does not touch them); Sanitize refuses KV commands while it runs.
 
-* **Write-through.** Store, Delete and Set Features 20h append a record (`tag, klen, vlen, key, value`) and complete when the
-  pages holding it are programmed.  The pages of one command are issued together (they land on different dies); a cut can
-  leave a later page of a record without an earlier one, and the mount then stops at the gap: the command had not completed.
-  There is no volatile KV cache, so there is nothing to flush on power loss.
-* **Pages.** `KV_LOG_PAGES` ring slots, each `KV_LOG_HDR` (40) bytes of header (magic, CRC-32C, sequence, `start`, `snap_from`,
-  used) and `KV_LOG_PAYLOAD` bytes of records, which may straddle pages.  The page being filled is rewritten in place (a new
-  physical page in the FTL, atomically).
-* **Compaction.** When the ring is nearly full the live store is written again as a snapshot starting on a fresh page `K`.
-  Its pages carry `snap_from = K` and the old `start`; the page that completes it carries `start = K` and commits it with one
-  page write.  A mount that finds the newest page marked `snap_from` ignores the unfinished snapshot.  The old pages are then
-  trimmed.  The ring holds twice a full store plus the pages of one record, so a snapshot always fits next to the old log.
-* **Mount.** Find the newest valid page, take `start` from it, replay `start..`, stop at the first page that is missing or out
-  of sequence or the first incomplete or malformed record; appending resumes there, and valid pages beyond it are trimmed so a
-  later mount cannot take them for newer ones.  `Ssd::kv_mount_stats()` reports what happened (and the shell's `kv` command).
-* **Format NVM of NSID 4, FFFFFFFFh, and Sanitize** empty the store and write an empty snapshot (and for FFFFFFFFh and Sanitize
-  that happens *before* the flash erase, which then removes the old pages).  Format of NSID 1, even with a secure-erase setting,
-  leaves the keys and the blocks that hold their log alone (`Ftl::format_namespace` skips the hidden LBAs).  Format of NSID 4
-  alone only trims the old pages: their contents stay in the blocks until garbage collection erases them.
-* **Errors.** A program failure while appending marks the store failed: later writes get 88h Unrecovered Error until the next
-  power cycle (or a Format, which writes a fresh log); reads keep working from RAM.  Out of flash while appending is 81h.
-
-Format NVM of NSID 4 deletes all keys (NVM data untouched); FFFFFFFFh formats both.  Sanitize deletes all keys and is refused for
-KV commands while running.  The feature setting (EDNEK) is a record of the log and survives power cycles.
-
-## Timing
-One KV engine timeline: each command costs `KV_SETUP_NS` (5 us).  Store and Delete complete when their record is on the flash
-(`T_PROG_NS` plus the channel transfer, a little more for values over several pages); Retrieve pays `T_READ_NS` per wave plus
-the transfer, and reads the value's log pages through the FTL (the index holds where each value is); List pays per key.  The log's pages go through the FTL, so KV traffic does
-count towards garbage collection and wear.  `KV_CAPACITY`, `KV_MAX_KEYS` shrink for `size-psram` (256 KiB / 256 keys) and
-`size-tiny` (16 KiB / 64 keys); the log takes 2 * (a full store) + a few pages of the flash, at most a quarter of it (compile-time check).
+One KV engine timeline: each command costs `KV_SETUP_NS` (5 us); Store and Retrieve add the host transfer of key + value at
+`KV_BYTES_PER_US`, List a cost per key.  The backend's own work (redb's B-tree and file I/O) is not modelled, and none of it goes
+through the FTL.  `KV_CAPACITY` shrinks for `size-psram` (256 KiB) and `size-tiny` (16 KiB).
 
 ## Assumptions (spec silent or unclear)
 1. List returns the keys **after** the given key (exclusive), ascending byte order; KL = 0 starts at the beginning.
@@ -69,16 +72,12 @@ count towards garbage collection and wear.  `KV_CAPACITY`, `KV_MAX_KEYS` shrink 
 5. Key bytes beyond KL are ignored.  Format 0 only; compression not supported.
 
 ## Not implemented
-Reservation Conflict (83h), Namespace Not Ready (82h), Format In Progress as a visible status (Format holds
-off I/O instead), Namespace Management for CSI 01h,
+Reservation Conflict (83h), Format In Progress as a visible status (Format holds
+off I/O instead), more than one key-value namespace, attaching / detaching it,
 multiple KV formats, SGL/PRP lists, fused operations, ANA / endurance groups.
 
-## Limits of the persistence
-* Tested only on the NAND simulator (`Ftl` over `Nand`, torn programs at the cut), not on real flash.
-* Only the index is in RAM (`KV_MAX_KEYS` slots: key, value length, position of the value in the log); the values are read from the log
-  pages, so RAM use does not grow with `KV_CAPACITY`.  A Retrieve holds the KV lock while it reads, so it waits for a running Store or
-  compaction (and they for it).
-* Values and keys are not scrambled or encrypted on the flash; TCG Opal does not cover the KV namespace.
-* The log's pages are ordinary FTL pages: a read error in the middle of the log truncates the replay there (reported in the mount stats), and the keys after it are lost.
-* Compaction writes the whole store while holding the KV lock, so a Store that triggers it takes as long as the snapshot; the cost is
-  one snapshot per ~half ring of writes.
+## Limits
+* The redb file is a host file outside the NAND model: power cuts in the simulator do not tear it (a Store either committed or did not
+  run), and it gets no wear, garbage collection or media errors.
+* `kv-redb-mem` keeps the whole database in RAM: its size is the namespace's data plus redb's B-tree overhead.
+* Values and keys are not encrypted; TCG Opal does not cover the KV namespace.

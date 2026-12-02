@@ -1,6 +1,7 @@
 //! The shell's `kv` command: put / putx / putp / get / del / exists / list / fill / clear on the key-value namespace.
 //!
 //! Run:  cargo test --release --features sim,shell --test shell_kv_tests
+#![cfg(not(feature = "kv-stub"))] // the stub stores nothing: tests/kv_stub_tests.rs
 
 use ssd_dma_fw_embassy::{sim, Ssd};
 
@@ -90,5 +91,23 @@ fn list_with_values_and_paging() {
         assert!(ssd.shell_exec("kv list -v long").await.contains("longval  (100 B)"));
         assert!(ssd.shell_exec("kv list from").await.contains("usage"));
         assert!(ssd.shell_exec("kv list a b").await.contains("usage"));
+    });
+}
+
+/// `kv` and `nand` name the backends they report on.
+#[test]
+fn kv_and_nand_name_their_backends() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        let k = ssd.shell_exec("kv").await;
+        assert!(k.starts_with(&format!("backend: {}\n", ssd_dma_fw_embassy::kv::KV_BACKEND)), "{k}");
+        let n = ssd.shell_exec("nand").await;
+        assert!(n.starts_with("backend: FTL over simulated NAND (RAM model)\n"), "{n}");
+        assert!(n.contains("blocks of"), "{n}");
+    });
+    let ram = Ssd::new_ram();
+    run(&ram, async {
+        let n = ram.shell_exec("nand").await;
+        assert!(n.starts_with("backend: RAM disk (no FTL)\n"), "{n}");
     });
 }

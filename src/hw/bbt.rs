@@ -275,6 +275,9 @@ fn parse(b: &[u8]) -> Option<(u32, Vec<u8>)> {
 }
 
 impl<N: NandDriver> NandDriver for BbtNand<N> {
+    fn kind(&self) -> &'static str {
+        self.inner.kind()
+    }
     async fn read(&mut self, ppn: u32, buf: &mut [u8], t: u64) -> ReadResult {
         self.inner.read(ppn, buf, t).await
     }

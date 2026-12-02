@@ -264,6 +264,9 @@ impl FileNand {
 
 #[allow(async_fn_in_trait)]
 impl AsyncNandDriver for FileNand {
+    fn kind(&self) -> &'static str {
+        "NAND image in a host file"
+    }
     async fn read(&mut self, ppn: u32, buf: &mut [u8]) -> ReadOutcome {
         if let Some((r, _, _)) = self.latency {
             sleep_ns(r).await;
