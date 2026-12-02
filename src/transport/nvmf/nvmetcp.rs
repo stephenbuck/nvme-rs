@@ -17,7 +17,7 @@
 //! afterwards is accepted and changes nothing); Property Set CC.EN = 0 resets the controller and drops every I/O
 //! connection.  Commands are processed in arrival order and a connection handles one at a time apart from
 //! writes waiting for H2CData.  The SUCCESS flag on C2HData is never used.  No PDU padding (CPDA / HPDA = 0).
-//! Authentication, discovery, TLS and fused commands are not supported.
+//! In-band authentication (DH-HMAC-CHAP, NULL group: `auth.rs`) and discovery (`discovery.rs`) are supported; TLS and fused commands are not.
 
 use alloc::rc::Rc;
 use alloc::vec;

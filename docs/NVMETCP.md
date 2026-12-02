@@ -21,7 +21,8 @@ Transport Data Block, type 5 subtype Ah) is only used for its length and kind.
 afterwards is accepted and changes nothing); Property Set CC.EN = 0 resets the controller and drops every I/O
 connection.  Commands are processed in arrival order and a connection handles one at a time apart from
 writes waiting for H2CData.  The SUCCESS flag on C2HData is never used.  No PDU padding (CPDA / HPDA = 0).
-Authentication, discovery, TLS and fused commands are not supported.
+In-band authentication (DH-HMAC-CHAP, NULL group only: `src/transport/nvmf/auth.rs`) and a discovery controller
+(`src/transport/nvmf/discovery.rs`, what `nvme discover` talks to) are supported; TLS and fused commands are not.
 
 ## Running it as a server (`just`)
 
@@ -33,10 +34,11 @@ for the shell. The firmware runs on the simulator clock paced to wall time (`sim
 | `just fabrics [listen] [console]` | NVMe/TCP on `127.0.0.1:4420`, telnet console on `127.0.0.1:2323`, RAM drive |
 | `just fabrics-lan` | the same on `0.0.0.0` (the console has no authentication or encryption: trusted networks only) |
 | `just fabrics-dir [dir]` | the same with the drive kept in a directory (feature `file-media`) |
-| `just console [port]` | `telnet` to a running server; use `fabrics`, `tcp conns`, `fabrics auth ...` there |
+| `just fabrics-console [port]` | `telnet` to a running server; use `fabrics`, `tcp conns`, `fabrics auth ...` there |
+| `just fabrics-discover [addr] [port]` | Linux `nvme discover`: the discovery log of a running server, one entry for its subsystem (nvme-cli, root, `nvme-tcp`) |
 | `just fabrics-connect [addr] [port]` / `fabrics-disconnect` | Linux `nvme connect` / `disconnect` (nvme-cli, root, `nvme-tcp`) |
 
-The server was smoke-tested here with the console and an Initialize Connection over loopback; no Linux `nvme connect` was run against it.
+The server was smoke-tested here with the console and an Initialize Connection over loopback; no Linux `nvme connect` or `nvme discover` was run against it.
 
 ## Authentication (DH-HMAC-CHAP)
 

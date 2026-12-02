@@ -30,7 +30,7 @@ check-all:
     cargo check --release --lib --features target-rp2350
     cargo check --release --lib --features target-sim
 
-# NVMe/TCP target with a telnet console on this machine (docs/NVMF.md).  `just fabrics` listens on 127.0.0.1:4420, console on 2323.
+# NVMe/TCP target with a telnet console on this machine (docs/NVMETCP.md).  `just fabrics` listens on 127.0.0.1:4420, console on 2323.
 fabrics listen="127.0.0.1:4420" console="127.0.0.1:2323":
     cargo run --release --features sim,tcp,telnet --bin nvmf-server -- --listen {{listen}} --telnet {{console}}
 
@@ -50,6 +50,11 @@ fabrics-console port="2323":
 fabrics-connect addr="127.0.0.1" port="4420":
     sudo modprobe nvme-tcp
     sudo nvme connect -t tcp -a {{addr}} -s {{port}} -n nqn.2024-01.org.example:ssd-dma-fw
+
+# ask the discovery controller of a running `just fabrics` which subsystems it offers (needs nvme-cli, root and the nvme-tcp module)
+fabrics-discover addr="127.0.0.1" port="4420":
+    sudo modprobe nvme-tcp
+    sudo nvme discover -t tcp -a {{addr}} -s {{port}}
 
 fabrics-disconnect:
     sudo nvme disconnect -n nqn.2024-01.org.example:ssd-dma-fw
