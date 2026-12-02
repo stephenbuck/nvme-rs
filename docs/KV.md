@@ -16,8 +16,8 @@ The keys and values are kept by one backend, chosen at compile time (`cmdset/kv/
 
 | Cargo feature | Store | Survives a power cycle | Builds |
 |---|---|---|---|
-| `kv-redb-file` | [redb](https://www.redb.org) database in a host file per namespace generation, `<dir>/kv-<gen>.redb`; `<dir>` = `$SSD_KV_REDB_DIR` (kept) or a temp directory removed with the drive | yes | `std` (`sim` turns it on) |
-| `kv-redb-mem` | redb on its `InMemoryBackend` | no (RAM) | `no_std` with `alloc` and atomic CAS (RP2350, not RP2040); host builds use redb's `std` |
+| `kv-redb-file` | [redb](https://www.redb.org) database in a host file per namespace, `<dir>/ns<nsid>.g<gen>.redb`; `<dir>` = `$SSD_KV_REDB_DIR` (kept) or a temp directory removed with the drive | yes | `std` (`sim` turns it on) |
+| `kv-redb-mem` | a redb database per namespace on its `InMemoryBackend` | no (RAM) | `no_std` with `alloc` and atomic CAS (RP2350, not RP2040); host builds use redb's `std` |
 | `kv-stub` | nothing: every command (and Identify of the store) answers **82h Namespace Not Ready** | - | everywhere |
 
 **Limits.** Each backend declares `LIMITS` (longest key, longest value, most keys; 0 = no count limit) and the command set clamps them
@@ -28,7 +28,12 @@ limits of its own below a few GiB (16 B / 64 KiB / no count); the stub declares 
 
 With more than one on, the first of stub, redb-mem, redb-file wins; with none, the stub.  The two redb backends and the stub are all
 `ClientKv` over a `KvClient` (open / destroy a namespace generation's store, get / put / delete, ordered scan, a config byte): another
-store is connected by implementing `KvClient` for it.  Each Store / Delete is one redb write transaction, committed before the command
+store is connected by implementing `KvClient` for it (`open` / `destroy` name the namespace: NSID and generation).
+
+**One redb database per namespace.**  Each key-value namespace (NSID and generation) has its own database, `ns<nsid>.g<gen>`
+(`ns4.g0` for the factory namespace), holding two tables: the keys -> values (named like the database) and `cfg` (EDNEK).  Deleting the
+namespace closes and removes its database; creating it again makes a new, empty one; Format NVM / Sanitize empty its key table.  The
+file backend holds only the open namespace's file open.  Each Store / Delete is one redb write transaction, committed before the command
 completes.  redb is built `no_std` (its `std` feature off) unless our `std` is on: it then needs `panic = "abort"`, which host tests
 cannot have.
 
@@ -92,5 +97,5 @@ multiple KV formats, SGL/PRP lists, fused operations, ANA / endurance groups.
 ## Limits
 * The redb file is a host file outside the NAND model: power cuts in the simulator do not tear it (a Store either committed or did not
   run), and it gets no wear, garbage collection or media errors.
-* `kv-redb-mem` keeps the whole database in RAM: its size is the namespace's data plus redb's B-tree overhead.
+* `kv-redb-mem` keeps each namespace's database in RAM: its size is the namespace's data plus redb's B-tree overhead.
 * Values and keys are not encrypted; TCG Opal does not cover the KV namespace.

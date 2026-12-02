@@ -29,7 +29,7 @@ check-all:
     cargo check --release --lib --features target-rp2040
     cargo check --release --lib --features target-rp2350
     cargo check --release --lib --features target-sim
-    cargo check --release --lib --features kv-redb-mem
+    cargo check --release --lib --features std,kv-redb-mem
     cargo check --release --lib --features kv-stub
 
 # the key-value backends: host builds of each, and redb-mem as no_std for the RP2350 (needs the thumbv8m.main-none-eabihf target)

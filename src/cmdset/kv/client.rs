@@ -40,12 +40,22 @@ impl From<ClientError> for NvmeStatus {
     }
 }
 
+/// Which key-value namespace a store belongs to: its NSID and its generation (each creation of the namespace is a new one, with a new,
+/// empty store).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NsId {
+    pub nsid: u32,
+    pub gen: u32,
+}
+
 /// A connection to a third-party key-value store.  Keys compare as byte strings; keys and values stay within the client's `LIMITS`.
 pub trait KvClient {
     /// What it connects to (the shell's `kv`).
     const NAME: &'static str;
     /// What the store can hold.
     const LIMITS: KvLimits;
+    /// Whether it keeps anything at all (`false`: the stub, which has nothing for Format / Sanitize to erase).
+    const STORES: bool = true;
     /// What it hands to the next power cycle (a store in RAM: its contents).
     type Persist;
 
@@ -53,10 +63,10 @@ pub trait KvClient {
     fn into_persist(self) -> Self::Persist;
     fn restore(&self, p: Self::Persist);
 
-    /// Open the store of namespace generation `gen` (each creation of the namespace is a new one), creating it empty if it is not there.
-    fn open(&self, gen: u32) -> Result<(), ClientError>;
-    /// The namespace is gone: delete its store.
-    fn destroy(&self, gen: u32) -> Result<(), ClientError>;
+    /// Open the store of namespace `ns`, creating it empty if it is not there.  Each namespace has a store of its own.
+    fn open(&self, ns: NsId) -> Result<(), ClientError>;
+    /// The namespace is gone: delete its store (whether or not it is the open one).
+    fn destroy(&self, ns: NsId) -> Result<(), ClientError>;
     /// Delete every key of the open store.
     fn clear(&self) -> Result<(), ClientError>;
     /// Copy at most `out.len()` bytes of `key`'s value into `out`; the value's full length, `None` if there is no such key.
@@ -121,7 +131,7 @@ impl<C: KvClient> KvBackend for ClientKv<C> {
         if let Some(g) = gen {
             // the counts come from the store itself
             let (mut used, mut n) = (0u64, 0usize);
-            let r = self.c.open(g).and_then(|()| {
+            let r = self.c.open(NsId { nsid: crate::nvme::NSID_KV, gen: g }).and_then(|()| {
                 self.c.scan(&[], &mut |k, vl| {
                     used += (k.len() + vl) as u64;
                     n += 1;
@@ -150,7 +160,7 @@ impl<C: KvClient> KvBackend for ClientKv<C> {
 
     async fn stop(&self, ssd: &Ssd) {
         if let Some(Some(g)) = self.mounted.get() {
-            let _ = self.c.destroy(g);
+            let _ = self.c.destroy(NsId { nsid: crate::nvme::NSID_KV, gen: g });
         }
         let _ = ssd;
         self.forget();
@@ -159,8 +169,8 @@ impl<C: KvClient> KvBackend for ClientKv<C> {
     }
 
     async fn clear(&self, _ssd: &Ssd) -> Result<(), NvmeStatus> {
-        if self.mounted.get() == Some(None) {
-            return Ok(()); // no namespace
+        if self.mounted.get() == Some(None) || !C::STORES {
+            return Ok(()); // no namespace, or nothing stored to erase
         }
         self.ready()?;
         self.c.clear()?;
@@ -249,6 +259,7 @@ pub struct NullClient;
 
 impl KvClient for NullClient {
     const NAME: &'static str = "stub (no store connected)";
+    const STORES: bool = false;
     const LIMITS: KvLimits = KvLimits { max_key_len: crate::config::KV_MAX_KEY_LEN, max_value_len: crate::config::KV_MAX_VALUE, max_keys: 0 };
     type Persist = ();
     fn new() -> Self {
@@ -256,10 +267,10 @@ impl KvClient for NullClient {
     }
     fn into_persist(self) {}
     fn restore(&self, _p: ()) {}
-    fn open(&self, _gen: u32) -> Result<(), ClientError> {
+    fn open(&self, _ns: NsId) -> Result<(), ClientError> {
         Err(ClientError::Unavailable)
     }
-    fn destroy(&self, _gen: u32) -> Result<(), ClientError> {
+    fn destroy(&self, _ns: NsId) -> Result<(), ClientError> {
         Err(ClientError::Unavailable)
     }
     fn clear(&self) -> Result<(), ClientError> {

@@ -767,7 +767,7 @@ fn shell_lists_namespaces() {
     });
 }
 
-#[cfg(all(feature = "shell", feature = "kv"))]
+#[cfg(all(feature = "shell", feature = "kv", not(feature = "kv-stub")))] // the stub cannot create one: tests/kv_stub_tests.rs
 #[test]
 fn shell_creates_the_key_value_namespace() {
     let ssd = Ssd::new();
