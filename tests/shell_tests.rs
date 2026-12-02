@@ -213,6 +213,12 @@ fn nor_fw_and_boot_commands() {
         assert!(ssd.shell_exec("fw").await.contains("next"));
         assert!(ssd.shell_exec("fw activate 3").await.contains("failed"));
         assert!(ssd.shell_exec("fw activate").await.contains("usage"));
+        // out of range: refused, not cut to the 3-bit slot field (9 would become slot 1)
+        for bad in ["0", "4", "9", "255"] {
+            let r = ssd.shell_exec(&format!("fw activate {bad}")).await;
+            assert!(r.contains("slot must be 1..3"), "fw activate {bad}: {r}");
+        }
+        assert!(ssd.shell_exec("fwactivate 9").await.contains("slot must be 1..3"));
         assert!(ssd.shell_exec("fw bogus").await.contains("unknown"));
         assert!(ssd.shell_exec("nor flush").await.contains("flushed"));
     }))

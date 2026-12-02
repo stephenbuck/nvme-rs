@@ -3961,6 +3961,10 @@ impl Ssd {
             }
             Some("activate") => {
                 let Some(slot) = a.get(1).and_then(|v| v.parse::<u8>().ok()) else { return o.push_str("usage: fw activate <slot>\n") };
+                // Firmware Commit's slot field is 3 bits: a larger number would be cut to another slot (9 -> 1), so refuse it here
+                if slot == 0 || slot as usize > FW_SLOTS {
+                    return w!(o, "slot must be 1..{FW_SLOTS}\n");
+                }
                 let st = self.fw_commit(slot, 2).await;
                 return if st == NvmeStatus::SUCCESS { w!(o, "slot {slot} will be activated at the next reset\n") } else { w!(o, "failed: {:?}\n", st) };
             }
