@@ -53,7 +53,7 @@ Writing the partitions is by admin command (all gated by "Boot Partition" suppor
 | Storage: two images of `BP_SIZE` (128 KiB per unit, say 1 unit) - in NOR if attached (`nor.rs`), otherwise RAM; survive controller reset, not power loss unless NOR | new `src/firmware/bootpart.rs` | ~150 lines |
 | BPINFO / BPRSEL / BPMBL registers; the read DMA to host memory with CC.EN = 0 (needs the DMA engine usable without queues, bus mastering check, link-down error -> BRS = error) | `regs.rs`, `dma_*` | ~120 lines; the DMA path before enable is the new part |
 | Firmware Commit actions 6 / 7 and BPID; Download into the partition buffer (size and offset checks, "Firmware Overlapping Range", bad image) | `fwupdate.rs` | ~100 lines |
-| Log 15h with real contents, write-status and hashes; Set / Get Features for write protection | `logpages.rs`, `featmisc.rs` | ~80 lines |
+| Log 15h with real contents, write-status and hashes; Set / Get Features for write protection | `logpages.rs`, `featmisc/` | ~80 lines |
 | Effects log / Identify bits; reset behaviour (what a controller reset, NSSR and FLR do to a read in flight) | `nvme.rs` | small |
 | Tests (read while disabled, partial reads / offsets, read error with bus master off, write then read-back, active switch, write protect) and docs | `tests/bootpart_tests.rs` | ~12 tests |
 

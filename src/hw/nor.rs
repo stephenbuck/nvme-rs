@@ -51,7 +51,7 @@ use embassy_futures::select::select;
 use embassy_futures::select::Either;
 use embassy_sync::signal::Signal;
 
-use crate::admin::{Features, Smart};
+use crate::admin::{FeatState, Smart};
 use crate::config::*;
 use crate::fw::Rm;
 use crate::fwupdate::{crc32, parse_fw_image, FwPersist, SlotImage};
@@ -631,7 +631,7 @@ fn smart_from_bytes(b: &[u8]) -> Option<Smart> {
 /// Length of the saved features record.
 const FEATURES_LEN: usize = 27;
 
-fn features_into(f: &Features, v: &mut [u8; FEATURES_LEN]) {
+fn features_into(f: &FeatState, v: &mut [u8; FEATURES_LEN]) {
     v[0] = 1;
     v[1..5].copy_from_slice(&f.arbitration.to_le_bytes());
     v[5..9].copy_from_slice(&f.power_state.to_le_bytes());
@@ -644,11 +644,11 @@ fn features_into(f: &Features, v: &mut [u8; FEATURES_LEN]) {
     v[26] = f.spm;
 }
 
-fn features_from_bytes(b: &[u8]) -> Option<Features> {
+fn features_from_bytes(b: &[u8]) -> Option<FeatState> {
     if (b.len() != 26 && b.len() != 27) || b[0] != 1 {
         return None;
     }
-    Some(Features {
+    Some(FeatState {
         arbitration: le32(b, 1),
         power_state: le32(b, 5),
         temp_over: [le16(b, 9), le16(b, 11)],
@@ -667,7 +667,7 @@ pub(crate) fn feature_saveable(fid: u8) -> bool {
 }
 
 /// Overwrite the saveable fields of `cur` with those of `saved`.
-pub(crate) fn apply_saved(cur: &mut Features, saved: &Features) {
+pub(crate) fn apply_saved(cur: &mut FeatState, saved: &FeatState) {
     cur.arbitration = saved.arbitration;
     cur.power_state = saved.power_state;
     cur.temp_over = saved.temp_over;
@@ -750,7 +750,7 @@ pub struct NorState {
     img_crc: Cell<[u32; FW_SLOTS]>,
     /// Length of the signature trailer stored after each image.
     img_tlen: Cell<[u16; FW_SLOTS]>,
-    saved: RefCell<Features>,
+    saved: RefCell<FeatState>,
     clean: Cell<bool>,
     stats: Cell<NorStats>,
     /// The panic record (`features/panicrec.rs`).
@@ -774,7 +774,7 @@ impl NorState {
             images: RefCell::new(Vec::with_capacity(FW_SLOTS)),
             img_crc: Cell::new([0; FW_SLOTS]),
             img_tlen: Cell::new([0; FW_SLOTS]),
-            saved: RefCell::new(Features::default()),
+            saved: RefCell::new(FeatState::default()),
             clean: Cell::new(false),
             stats: Cell::new(NorStats::default()),
             panic: Default::default(),
@@ -821,17 +821,17 @@ impl NorState {
         }
     }
 
-    pub(crate) fn set_saved(&self, f: Features) {
+    pub(crate) fn set_saved(&self, f: FeatState) {
         *self.saved.borrow_mut() = f;
     }
 
-    pub(crate) fn saved(&self) -> Features {
+    pub(crate) fn saved(&self) -> FeatState {
         *self.saved.borrow()
     }
 
     /// Copy the current value of `fid` (for temperature thresholds only the addressed one, from `cdw11`)
     /// into the saved set.
-    pub(crate) fn save_feature(&self, fid: u8, cur: &Features, cdw11: u32) {
+    pub(crate) fn save_feature(&self, fid: u8, cur: &FeatState, cdw11: u32) {
         let mut s = self.saved.borrow_mut();
         match fid {
             FID_ARBITRATION => s.arbitration = cur.arbitration,

@@ -553,14 +553,15 @@ impl Ssd {
         }
         {
             let mut f = self.nvme.features.borrow_mut();
-            *f = crate::admin::Features::default();
+            *f = crate::admin::FeatState::default();
             f.nsq = f.nsq.min(self.nvme.qmax.get());
             f.ncq = f.ncq.min(self.nvme.qmax.get());
             crate::nor::apply_saved(&mut f, &self.nor.saved()); // saved values are what a reset returns to
         }
         self.vendor_reset_features();
         self.nvme.err.reset();
-        self.nvme.misc.reset();
+        self.nvme.lsi_last_alert.set(None);
+        self.nvme.eg_event_pending.set(false);
         self.nvme.ts.reset(); // the timestamp counts from 0 again
         #[cfg(feature = "rsv")]
         self.nvme.rsv.controller_reset(self.cix);

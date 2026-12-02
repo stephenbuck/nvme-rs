@@ -739,7 +739,7 @@ impl Ssd {
                 self.ana_membership_changed(d.nsid); // counted against the group it leaves
                 self.sub.ana.set_group(d.nsid, 1);
                 self.nvme.err.forget_ns(d.nsid);
-                self.nvme.misc.forget_ns(d.nsid);
+                self.nvme.ns_labels.forget_ns(d.nsid);
                 #[cfg(feature = "fdp")]
                 self.nvme.fdp.forget_ns(d.nsid);
             }

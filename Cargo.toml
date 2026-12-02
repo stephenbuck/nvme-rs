@@ -178,7 +178,7 @@ errrec = []
 idlists = []
 # Log pages 09h-19h: endurance group, predictable latency, ANA, media units, capacity configurations, MI commands, lockdown, boot partition, rotational media, management addresses, power measurement (src/features/logpages.rs).
 logpages = []
-# FIDs 11h, 13h-15h, 17h-1Ch, 1Fh (src/features/featmisc.rs).
+# FIDs 11h, 13h-15h, 17h-1Ch, 1Fh (src/features/featmisc/, one module per feature).
 featmisc = []
 # Flexible Data Placement: feature 1Dh / 1Eh, log pages 20h-23h, I/O Management Receive / Send, DTYPE 2 writes (src/features/fdp.rs).
 fdp = []
@@ -783,3 +783,8 @@ required-features = ["sim", "rot"]
 name = "dma_copy_tests"
 path = "tests/dma_copy_tests.rs"
 required-features = ["sim"]
+
+[[test]]
+name = "featmisc_tests"
+path = "tests/featmisc_tests.rs"
+required-features = ["sim", "featmisc"]

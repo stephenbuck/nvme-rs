@@ -8,7 +8,7 @@
 //!
 //! Two mechanisms:
 //! * **Structured features** (Arbitration, Power Management, Temperature Threshold, Volatile Write Cache,
-//!   Interrupt Coalescing, Async Event Configuration, Software Progress Marker): the saved set is a [`Features`]
+//!   Interrupt Coalescing, Async Event Configuration, Software Progress Marker): the saved set is a [`FeatState`]
 //!   value, see [`crate::nor::feature_saveable`].
 //! * **Replayable features**: Keep Alive Timer (0Fh), Host Controlled Thermal Management (10h), Interrupt Vector
 //!   Configuration (09h, one entry per vector), Write Atomicity Normal (0Ah) and the vendor features (C0h-FFh).  The
@@ -58,7 +58,7 @@ pub struct SaveState {
 /// What survives a power cycle.
 pub struct SavePersist {
     cmds: Vec<SavedCmd>,
-    feat: Features,
+    feat: FeatState,
 }
 
 impl SaveState {
@@ -109,7 +109,7 @@ impl Ssd {
             crate::thermal::FID_HCTM => self.admin_set_hctm(cmd),
             FID_IRQ_VECTOR_CONFIG => self.admin_set_ivc(cmd),
             f if f >= crate::vendor::VENDOR_FEATURE_MIN => self.vendor_set_feature(cmd),
-            _ => self.admin_set_features(cmd),
+            _ => self.set_feature_value(cmd),
         }
     }
 

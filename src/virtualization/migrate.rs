@@ -183,7 +183,7 @@ impl R<'_> {
 const PARSE_MAX: usize = 16;
 
 struct Parsed {
-    f: crate::admin::Features,
+    f: crate::admin::FeatState,
     kato_ms: u32,
     apste: bool,
     apst: [crate::power::ApstEntry; crate::power::APST_ENTRIES],
@@ -205,7 +205,7 @@ fn parse(b: &[u8], vs: u32) -> Option<Parsed> {
         return None;
     }
     let mut r = R(b, 24);
-    let mut f = crate::admin::Features { arbitration: r.u32()?, power_state: r.u32()?, ..Default::default() };
+    let mut f = crate::admin::FeatState { arbitration: r.u32()?, power_state: r.u32()?, ..Default::default() };
     for i in 0..2 {
         f.temp_over[i] = r.u16()?;
     }

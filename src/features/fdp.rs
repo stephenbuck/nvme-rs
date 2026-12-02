@@ -193,6 +193,13 @@ pub(crate) struct Place {
     pub first_die: usize,
     pub ndies: usize,
 }
+impl Ssd {
+    /// Does any managed namespace exist?  (The FDP configuration can change only while none does.)
+    pub(crate) fn ns_any_allocated(&self) -> bool {
+        (1..=num_namespaces(self.nvme.version)).any(|n| self.ns_alloc_csi(n).is_some() && crate::ns::ns_managed(n))
+    }
+}
+
 
 impl Ssd {
     /// Is a write DTYPE acceptable?  (Streams are off while FDP is on, placement is off while FDP is off.)

@@ -20,7 +20,7 @@ Counts are lines of output; the same finding often appears in several configurat
 | `transport/smbus.rs:222` | `absurd_extreme_comparisons`-style (`min(255)` of a `u8`) | `sm.percentage_used` is already a `u8`; the clamp is dead.  Check that the field is not meant to exceed 100 (NVMe allows up to 255). |
 | `features/rsv.rs:580` | `if_same_then_else` | Two branches push `NOTE_RES_PREEMPTED` for different conditions: merge, **or** one of them is meant to push a different note (check against the reservation notification table in `RSV.md`). |
 | `transport/pciem.rs:762` | `let_underscore_future` | `let _ = poll_fn(..)` only to keep imports used (an `_unused` function): delete it and the imports. |
-| `features/featmisc.rs`, `controller/admin.rs` | `dead_code` | `eg_event_pending`, `clear_eg_event`, `ndas`, `lsi_interval_ns`, `lsi_alert_due`, `eg_critical_warning`, `sanitize_no_dealloc`, `wipe_page`, `nvme_err_export` are never used: features half wired (endurance-group events, LSI alerts, no-deallocate sanitize).  Either wire them up or delete them: the call is for the owner of those features.  (Pre-existing; listed in earlier notes.) |
+| `features/featmisc/`, `controller/admin.rs` | `dead_code` | `eg_event_pending`, `clear_eg_event`, `ndas`, `lsi_interval_ns`, `lsi_alert_due`, `eg_critical_warning`, `sanitize_no_dealloc`, `wipe_page`, `nvme_err_export` are never used: features half wired (endurance-group events, LSI alerts, no-deallocate sanitize).  Either wire them up or delete them: the call is for the owner of those features.  (Pre-existing; listed in earlier notes.) |
 | `lib.rs:57` | `unused_imports` | `pub use console::*` unused in `no-default-features`. |
 
 ## 3. Style lints, by count (distinct lines over the four configurations)

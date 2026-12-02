@@ -72,9 +72,10 @@ pub struct CqInfo {
     pub sq_count: u16, // SQs attached to this CQ
 }
 
-/// Current feature values.
+/// Current feature values: every dword feature that Set Features changes and a controller reset returns to its default (or its saved
+/// value).  The miscellaneous ones (`features/featmisc/`) follow the general ones.
 #[derive(Clone, Copy, Debug)]
-pub struct Features {
+pub struct FeatState {
     pub arbitration: u32,
     pub power_state: u32,
     pub temp_over: [u16; 2],  // kelvin, over-temperature threshold: [composite, sensor 1]
@@ -87,11 +88,21 @@ pub struct Features {
     pub write_atomicity_dn: bool, // Write Atomicity Normal: DN = writes may be stored block by block
     pub spm: u8,             // Software Progress Marker: pre-boot software load count
     pub hctm: u32,           // Host Controlled Thermal Management: TMT1 << 16 | TMT2 (kelvin)
+    pub noppme: bool,        // 11h NOP Power State Config: permissive mode
+    pub plm_enabled: bool,   // 13h Predictable Latency Mode enabled
+    pub plm_window: u8,      // 14h Predictable Latency Mode window (WINDOW_*)
+    pub lsiri: u16,          // 15h LBA Status Information report interval (100 ms)
+    pub lsipi: u16,          // 15h LBA Status Information poll interval (100 ms)
+    pub ndas: bool,          // 17h Sanitize Config: no deallocate after sanitize
+    pub eg_warn_enable: u8,  // 18h critical warnings that raise an endurance group event
+    pub iocs_index: u16,     // 19h I/O command set combination index
+    pub spinup: bool,        // 1Ah Spinup Control
+    pub pls_mode: u8,        // 1Bh Power Loss Signaling mode (PLS_*)
 }
 
-impl Default for Features {
+impl Default for FeatState {
     fn default() -> Self {
-        Features {
+        FeatState {
             arbitration: 0,
             power_state: 0,
             temp_over: [TEMP_WARN_K; 2],
@@ -104,11 +115,21 @@ impl Default for Features {
             write_atomicity_dn: false,
             spm: 0,
             hctm: 0,
+            noppme: false,
+            plm_enabled: false,
+            plm_window: crate::featmisc::WINDOW_NONE,
+            lsiri: 0,
+            lsipi: 0,
+            ndas: false,
+            eg_warn_enable: 0,
+            iocs_index: 0,
+            spinup: false,
+            pls_mode: crate::featmisc::PLS_OFF,
         }
     }
 }
 
-impl Features {
+impl FeatState {
     /// Feature value as reported by Get Features (`None` = unknown feature).
     fn get(&self, fid: u8) -> Option<u32> {
         Some(match fid {
@@ -122,7 +143,7 @@ impl Features {
             FID_SOFTWARE_PROGRESS => u32::from(self.spm),
             crate::thermal::FID_HCTM => self.hctm,
             FID_WRITE_ATOMICITY => u32::from(self.write_atomicity_dn),
-            _ => return None,
+            _ => return crate::featmisc::get(self, fid),
         })
     }
 }
@@ -224,7 +245,7 @@ pub struct NvmeCtl {
 
     pub(crate) sqs: RefCell<[SqInfo; MAX_IO_QUEUES + 1]>, // index = QID (0 unused)
     pub(crate) cqs: RefCell<[CqInfo; MAX_IO_QUEUES + 1]>,
-    pub features: RefCell<Features>,
+    pub features: RefCell<FeatState>,
     pub smart: RefCell<Smart>,
 
     pub(crate) critical_warning: Cell<u8>,
@@ -299,7 +320,14 @@ pub struct NvmeCtl {
     pub(crate) rdma: crate::nvmerdma::RdmaState,
     pub(crate) sf: crate::savefeat::SaveState,
     pub(crate) err: crate::errrec::ErrRecState,
-    pub(crate) misc: crate::featmisc::MiscFeatState,
+    /// 1Fh Namespace Admin Label of every namespace (kept through a controller reset).
+    pub(crate) ns_labels: crate::featmisc::NsLabels,
+    /// When the LBA Status Information alert (FID 15h) was last raised.
+    pub(crate) lsi_last_alert: Cell<Option<u64>>,
+    /// Endurance group 1 is listed in log 0Fh (FID 18h).
+    pub(crate) eg_event_pending: Cell<bool>,
+    /// Power loss signals acted on (FID 1Bh).
+    pub(crate) pls_signals: Cell<u32>,
     #[cfg(feature = "fdp")]
     pub(crate) fdp: Rc<crate::fdp::FdpState>,
     #[cfg(feature = "nswp")]
@@ -343,7 +371,7 @@ impl NvmeCtl {
             host_buf: Cell::new(None),
             sqs: RefCell::new(sqs),
             cqs: RefCell::new(cqs),
-            features: RefCell::new(Features::default()),
+            features: RefCell::new(FeatState::default()),
             smart: RefCell::new(smart),
             critical_warning: Cell::new(0),
             err_log: RefCell::new(Vec::with_capacity(64)), // never grows past 64 (the oldest entry is dropped first)
@@ -393,7 +421,10 @@ impl NvmeCtl {
             rdma: crate::nvmerdma::RdmaState::new(),
             sf: crate::savefeat::SaveState::new(),
             err: crate::errrec::ErrRecState::new(),
-            misc: crate::featmisc::MiscFeatState::new(),
+            ns_labels: crate::featmisc::NsLabels::new(),
+            lsi_last_alert: Cell::new(None),
+            eg_event_pending: Cell::new(false),
+            pls_signals: Cell::new(0),
             #[cfg(feature = "fdp")]
             fdp: sub.fdp.clone(),
             #[cfg(feature = "nswp")]
@@ -523,8 +554,6 @@ impl Ssd {
             OP_SET_FEATURES if (cmd.cdw10 & 0xFF) as u8 == crate::fdp::FID_FDP_EVENTS => self.admin_set_fdp_events(&cmd).await,
             #[cfg(feature = "fdp")]
             OP_GET_FEATURES if (cmd.cdw10 & 0xFF) as u8 == crate::fdp::FID_FDP_EVENTS => self.admin_get_fdp_events(&cmd).await,
-            OP_SET_FEATURES if crate::featmisc::is_misc_fid((cmd.cdw10 & 0xFF) as u8) => self.admin_set_misc(&cmd).await,
-            OP_GET_FEATURES if crate::featmisc::is_misc_fid((cmd.cdw10 & 0xFF) as u8) => self.admin_get_misc(&cmd).await,
             crate::lockdown::OP_LOCKDOWN => self.admin_lockdown(&cmd),
             OP_IDENTIFY => self.admin_identify(&cmd).await,
             OP_GET_LOG_PAGE => self.admin_get_log_page(&cmd).await,
@@ -576,7 +605,7 @@ impl Ssd {
             OP_SET_FEATURES if (cmd.cdw10 & 0xFF) as u8 == crate::timestamp::FID_TIMESTAMP => self.admin_set_timestamp(&cmd).await,
             OP_GET_FEATURES if (cmd.cdw10 & 0xFF) as u8 == crate::timestamp::FID_TIMESTAMP => self.admin_get_timestamp(&cmd).await,
             OP_SET_FEATURES => {
-                let mut r = self.admin_set_features(&cmd);
+                let mut r = self.admin_set_features(&cmd).await;
                 if (cmd.cdw10 & 0xFF) as u8 == FID_KV_CONFIG && r.0 == NvmeStatus::SUCCESS {
                     if let Err(e) = self.kv_persist_cfg().await {
                         r = (e, 0); // the setting is in RAM but not on the flash
@@ -589,7 +618,7 @@ impl Ssd {
                     r
                 }
             }
-            OP_GET_FEATURES => self.admin_get_features(&cmd),
+            OP_GET_FEATURES => self.admin_get_features(&cmd).await,
             OP_CREATE_IOCQ => self.admin_create_cq(&cmd),
             OP_CREATE_IOSQ => self.admin_create_sq(&cmd),
             OP_DELETE_IOSQ => self.admin_delete_sq(&cmd).await,
@@ -1145,7 +1174,15 @@ impl Ssd {
 
     // ---- Features --------------------------------------------------------------------
 
-    pub(crate) fn admin_set_features(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {
+    pub(crate) async fn admin_set_features(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {
+        if (cmd.cdw10 & 0xFF) as u8 == crate::featmisc::FID_NS_ADMIN_LABEL && cmd.cdw10 >> 31 == 0 {
+            return self.set_ns_label(cmd).await; // the one feature whose value is in a data buffer
+        }
+        self.set_feature_value(cmd)
+    }
+
+    /// Set Features of a feature whose value is in the command's dwords (also the replay of a saved one).
+    pub(crate) fn set_feature_value(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {
         let fid = (cmd.cdw10 & 0xFF) as u8;
         if fid == FID_KV_CONFIG {
             return self.kv_set_feature(cmd);
@@ -1225,7 +1262,14 @@ impl Ssd {
                         f.write_atomicity_dn = v & 1 != 0;
                         (NvmeStatus::SUCCESS, 0)
                     }
-                    _ => (NvmeStatus::INVALID_FIELD, 0),
+                    _ if crate::featmisc::set(&mut f, fid, cmd) => {
+                        use crate::featmisc::{FID_NOP_POWER_STATE, FID_PLM_CONFIG, FID_PLM_WINDOW};
+                        if matches!(fid, FID_NOP_POWER_STATE | FID_PLM_CONFIG | FID_PLM_WINDOW) {
+                            self.fw.bg.signal(()); // what holds background work changed
+                        }
+                        (NvmeStatus::SUCCESS, 0)
+                    }
+                    _ => (NvmeStatus::INVALID_FIELD, 0), // (also 1Ch, read only)
                 }
             }
         };
@@ -1236,7 +1280,7 @@ impl Ssd {
         res
     }
 
-    fn admin_get_features(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {
+    async fn admin_get_features(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {
         let fid = (cmd.cdw10 & 0xFF) as u8;
         if fid == FID_KV_CONFIG {
             return self.kv_get_feature(cmd);
@@ -1245,18 +1289,28 @@ impl Ssd {
             return self.vendor_get_feature(cmd);
         }
         let sel = ((cmd.cdw10 >> 8) & 7) as u8;
-        let f = self.nvme.features.borrow();
         let src = match sel {
-            0 => *f,                    // current
-            1 => Features::default(),   // default
-            2 => self.nor.saved(), // saved
-            3 => return if f.get(fid).is_some() { (NvmeStatus::SUCCESS, u32::from(crate::savefeat::saveable(fid)) | 0b100) } else { (NvmeStatus::INVALID_FIELD, 0) },
+            0 => *self.nvme.features.borrow(), // current
+            1 => FeatState::default(),         // default
+            2 => self.nor.saved(),             // saved
+            3 => {
+                return match FeatState::default().get(fid) {
+                    Some(_) => (NvmeStatus::SUCCESS, crate::featmisc::capabilities(fid).unwrap_or(u32::from(crate::savefeat::saveable(fid)) | 0b100)),
+                    None => (NvmeStatus::INVALID_FIELD, 0),
+                };
+            }
             _ => return (NvmeStatus::INVALID_FIELD, 0),
         };
         if fid == FID_TEMP_THRESHOLD {
             let tmpsel = ((cmd.cdw11 >> 16) & 0xF) as usize;
             let thsel = (cmd.cdw11 >> 20) & 3;
             if tmpsel > 1 || thsel > 1 {
+        match fid {
+            crate::featmisc::FID_NS_ADMIN_LABEL => return self.get_ns_label(cmd, sel == 0).await,
+            crate::featmisc::FID_PERFORMANCE => return self.get_performance(cmd).await,
+            _ if !crate::featmisc::get_ok(fid, cmd) => return (NvmeStatus::INVALID_FIELD, 0),
+            _ => {}
+        }
                 return (NvmeStatus::INVALID_FIELD, 0);
             }
             let v = if thsel == 0 { src.temp_over[tmpsel] } else { src.temp_under[tmpsel] };
