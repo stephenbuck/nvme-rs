@@ -1,7 +1,3 @@
-<<<<<<< HEAD
-# nvme-rs
-NVMe-RS
-=======
 # SSD-emulating DMA controller firmware on Embassy
 
 The SSD firmware from `../ssd-dma-fw` (C) and `../ssd-dma-fw-rs` (std Rust),
@@ -294,4 +290,3 @@ docs/PRODUCTION.md  what a production controller would still need
 docs/ATOMICITY.md  write atomicity
 docs/DESIGN.md     full firmware design (shared)
 ```
->>>>>>> c72f500 (Initial check-in)
