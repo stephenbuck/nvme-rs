@@ -10,9 +10,13 @@
 //! The clock is **thread-local**, so `cargo test`'s parallel threads each get
 //! an independent simulation.  Requires feature `sim` (and `std`).
 //!
-//! Limitation: [`run`] polls ONE future that must contain all tasks (the
-//! firmware does, via `Ssd::drive`).  It is not an Embassy executor.
+//! [`run`] polls ONE root future (the firmware's core tasks live in it, via
+//! `Ssd::drive`) and, next to it, a raw `embassy-executor` for tasks spawned
+//! through [`spawner`] (supervised services, `#[embassy_executor::task]`
+//! functions).  Both run on the same virtual clock: the clock moves only when
+//! neither has work.
 
+use std::boxed::Box;
 use std::cell::RefCell;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +24,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::vec::Vec;
 
+use embassy_executor::raw;
+use embassy_executor::Spawner;
 use embassy_time_driver::Driver;
 
 struct Alarm {
@@ -121,28 +127,56 @@ impl Wake for Flag {
     }
 }
 
+/// The executor's pender: the executor has tasks to poll.  `context` is the run's `AtomicBool` (see [`run`]); the run loop polls
+/// the executor when it is set.  Never polls from here (the executor forbids re-entrant polls).
+#[unsafe(export_name = "__pender")]
+fn sim_pender(context: *mut ()) {
+    // SAFETY: `run` passes a pointer to a leaked `AtomicBool`, valid for the rest of the program.
+    unsafe { &*(context as *const AtomicBool) }.store(true, Ordering::SeqCst);
+}
+
+std::thread_local! {
+    /// The executor of the [`run`] in progress on this thread.
+    static EXECUTOR: core::cell::Cell<Option<&'static raw::Executor>> = const { core::cell::Cell::new(None) };
+}
+
+/// A spawner for the executor of the [`run`] in progress on this thread: tasks spawned through it run on the virtual clock next to
+/// the root future.  Panics outside [`run`].
+pub fn spawner() -> Spawner {
+    EXECUTOR.with(|e| e.get()).expect("sim::spawner() called outside sim::run").spawner()
+}
+
 /// Drive `fut` to completion on virtual time.
 ///
-/// Loop: poll; if something was woken during the poll, poll again; otherwise
-/// every task is blocked on a timer, so advance the clock to the next alarm.
-/// Panics on deadlock (blocked with no timer pending).
+/// Loop: poll the root future and the executor's queued tasks; if anything was woken meanwhile, poll again; otherwise every task
+/// is blocked on a timer, so advance the clock to the next alarm.  Panics on deadlock (blocked with no timer pending).  Executor
+/// tasks still running when `fut` completes are not polled again (stop them first, e.g. a supervisor's `teardown`).
 pub fn run<F: Future>(fut: F) -> F::Output {
     let mut fut = core::pin::pin!(fut);
     let flag = Arc::new(Flag(AtomicBool::new(false)));
     let waker = Waker::from(flag.clone());
     let mut cx = Context::from_waker(&waker);
+    // One executor per run, leaked: `raw::Executor::poll` needs `&'static self` (a few hundred bytes per run).
+    let pend: &'static AtomicBool = Box::leak(Box::new(AtomicBool::new(false)));
+    let exec: &'static raw::Executor = Box::leak(Box::new(raw::Executor::new(pend as *const AtomicBool as *mut ())));
+    let outer = EXECUTOR.with(|e| e.replace(Some(exec)));
     let out = loop {
         flag.0.store(false, Ordering::SeqCst);
         if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
             break v;
         }
-        if flag.0.load(Ordering::SeqCst) {
+        if pend.swap(false, Ordering::SeqCst) {
+            // SAFETY: only this loop polls `exec`, never re-entrantly (the pender only sets `pend`).
+            unsafe { exec.poll() };
+        }
+        if flag.0.load(Ordering::SeqCst) || pend.load(Ordering::SeqCst) {
             continue; // progress was made (a wake happened): poll again
         }
         if !advance_to_next() {
             panic!("simulation deadlock: all tasks blocked and no timers pending");
         }
     };
+    EXECUTOR.with(|e| e.set(outer));
     // Futures are dropped when this function returns; forget their alarms.
     STATE.with(|s| s.borrow_mut().alarms.clear());
     out
