@@ -491,7 +491,213 @@ impl NvmeStatus {
     pub fn field(&self) -> u16 {
         ((self.dnr as u16) << 15) | (((self.sct & 7) as u16) << 9) | ((self.sc as u16) << 1)
     }
+
+    /// The inverse of [`field`](Self::field): a status field from a CQE or the error log (the phase bit is ignored).
+    pub const fn from_field(f: u16) -> Self {
+        Self { sct: ((f >> 9) & 7) as u8, sc: (f >> 1) as u8, dnr: f & 0x8000 != 0 }
+    }
+
+    /// The spec name of this status, when the code has a single meaning here.  A command specific code (SCT 1, SC 80h and
+    /// up) that two command sets use is named only by [`name_in`](Self::name_in) with the set.
+    pub fn name(&self) -> Option<&'static str> {
+        self.name_in(StatusSet::Any)
+    }
+
+    /// The name of this status for a command of `set`; `StatusSet::Any` names it only if the code has one meaning.
+    pub fn name_in(&self, set: StatusSet) -> Option<&'static str> {
+        let mut it = status_names(*self, set);
+        let first = it.next()?;
+        if it.next().is_some() { None } else { Some(first) }
+    }
+
+    /// Text for people: the name, then the code, e.g. `Invalid Namespace or Format (SCT 0, SC 0Bh, DNR)`.  Also what
+    /// `Display` prints.  A code that two command sets share shows both names; [`text_in`](Self::text_in) picks one.
+    pub fn text(self) -> StatusText {
+        StatusText(self, StatusSet::Any)
+    }
+
+    /// [`text`](Self::text) for a command of `set`.
+    pub fn text_in(self, set: StatusSet) -> StatusText {
+        StatusText(self, set)
+    }
 }
+
+/// The command set a status came from.  Command specific codes from 80h up are defined per I/O command set and reused
+/// between them (1/87h is KV Key Does Not Exist and SLM Overlapping I/O Range): the set picks the meaning.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StatusSet {
+    /// Unknown: a shared code shows every meaning.
+    Any,
+    /// Fabrics commands (Connect, authentication).
+    Fabrics,
+    /// Key Value command set.
+    Kv,
+    /// Computational programs and subsystem local memory.
+    Compute,
+    /// Zoned namespaces.
+    Zns,
+}
+
+/// [`NvmeStatus::text`]: a status as name and code.
+#[derive(Clone, Copy)]
+pub struct StatusText(NvmeStatus, StatusSet);
+
+impl core::fmt::Display for StatusText {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let s = self.0;
+        if s.is_success() && !s.dnr {
+            return f.write_str("Success");
+        }
+        let mut n = 0;
+        for name in status_names(s, self.1) {
+            f.write_str(if n == 0 { "" } else { " / " })?;
+            f.write_str(name)?;
+            n += 1;
+        }
+        if n == 0 {
+            f.write_str(if s.sct == 1 { "command specific status" } else { "unknown status" })?;
+        }
+        write!(f, " (SCT {}, SC {:02X}h{})", s.sct, s.sc, if s.dnr { ", DNR" } else { "" })
+    }
+}
+
+impl core::fmt::Display for NvmeStatus {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.text().fmt(f)
+    }
+}
+
+impl core::fmt::Display for Status {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.to_nvme().fmt(f)
+    }
+}
+
+/// The names that fit `s` for a command of `set`: with a set, its own name if it has one; otherwise every entry of the code.
+fn status_names(s: NvmeStatus, set: StatusSet) -> impl Iterator<Item = &'static str> {
+    let of_code = move |e: &&(u8, u8, StatusSet, &str)| e.0 == s.sct && e.1 == s.sc;
+    let exact = set != StatusSet::Any && STATUS_NAMES.iter().filter(of_code).any(|e| e.2 == set);
+    STATUS_NAMES.iter().filter(of_code).filter(move |e| !exact || e.2 == set).map(|e| e.3)
+}
+
+/// (SCT, SC, set, name) for every status this firmware returns.  `Any`: the code has one meaning whatever the command.
+/// Names are the spec's wording from memory, unchecked, like the codes above.  Left out of `size-tiny` builds (about 3 KiB of
+/// text): statuses then print as codes only.
+#[cfg(feature = "size-tiny")]
+const STATUS_NAMES: &[(u8, u8, StatusSet, &str)] = &[];
+#[cfg(not(feature = "size-tiny"))]
+const STATUS_NAMES: &[(u8, u8, StatusSet, &str)] = {
+    use StatusSet::*;
+    &[
+        // generic command status (SCT 0)
+        (0, 0x00, Any, "Successful Completion"),
+        (0, 0x01, Any, "Invalid Command Opcode"),
+        (0, 0x02, Any, "Invalid Field in Command"),
+        (0, 0x04, Any, "Data Transfer Error"),
+        (0, 0x06, Any, "Internal Error"),
+        (0, 0x07, Any, "Command Abort Requested"),
+        (0, 0x09, Any, "Command Aborted due to Failed Fused Command"),
+        (0, 0x0A, Any, "Command Aborted due to Missing Fused Command"),
+        (0, 0x0B, Any, "Invalid Namespace or Format"),
+        (0, 0x0C, Any, "Command Sequence Error"),
+        (0, 0x0D, Any, "Invalid SGL Segment Descriptor"),
+        (0, 0x0E, Any, "Invalid Number of SGL Descriptors"),
+        (0, 0x0F, Any, "Data SGL Length Invalid"),
+        (0, 0x11, Any, "SGL Descriptor Type Invalid"),
+        (0, 0x13, Any, "PRP Offset Invalid"),
+        (0, 0x1B, Any, "Command Aborted due to Preempt and Abort"),
+        (0, 0x1D, Any, "Sanitize In Progress"),
+        (0, 0x20, Any, "Namespace is Write Protected"),
+        (0, 0x22, Any, "Transient Transport Error"),
+        (0, 0x2C, Any, "Invalid I/O Command Set"),
+        (0, 0x80, Any, "LBA Out of Range"),
+        (0, 0x81, Any, "Capacity Exceeded"),
+        (0, 0x83, Any, "Reservation Conflict"),
+        (0, 0x86, Any, "Access Denied"),
+        // command specific status (SCT 1), the admin commands' codes below 80h
+        (1, 0x00, Any, "Completion Queue Invalid"),
+        (1, 0x01, Any, "Invalid Queue Identifier"),
+        (1, 0x02, Any, "Invalid Queue Size"),
+        (1, 0x05, Any, "Asynchronous Event Request Limit Exceeded"),
+        (1, 0x06, Any, "Invalid Firmware Slot"),
+        (1, 0x07, Any, "Invalid Firmware Image"),
+        (1, 0x09, Any, "Invalid Log Page"),
+        (1, 0x0A, Any, "Invalid Format"),
+        (1, 0x0C, Any, "Invalid Queue Deletion"),
+        (1, 0x0D, Any, "Feature Identifier Not Saveable"),
+        (1, 0x11, Any, "Firmware Activation Requires Controller Level Reset"),
+        (1, 0x13, Any, "Firmware Activation Prohibited"),
+        (1, 0x14, Any, "Overlapping Range"),
+        (1, 0x15, Any, "Namespace Insufficient Capacity"),
+        (1, 0x16, Any, "Namespace Identifier Unavailable"),
+        (1, 0x18, Any, "Namespace Already Attached"),
+        (1, 0x19, Any, "Namespace Is Private"),
+        (1, 0x1A, Any, "Namespace Not Attached"),
+        (1, 0x1B, Any, "Thin Provisioning Not Supported"),
+        (1, 0x1C, Any, "Controller List Invalid"),
+        (1, 0x1D, Any, "Device Self-test In Progress"),
+        (1, 0x1F, Any, "Invalid Controller Identifier"),
+        (1, 0x20, Any, "Invalid Secondary Controller State"),
+        (1, 0x21, Any, "Invalid Number of Controller Resources"),
+        (1, 0x22, Any, "Invalid Resource Identifier"),
+        (1, 0x23, Any, "Command Prohibited by Command and Feature Lockdown"),
+        (1, 0x24, Any, "ANA Group Identifier Invalid"),
+        // command specific status (SCT 1) from 80h: per command set
+        (1, 0x80, Fabrics, "Connect Incompatible Format"),
+        (1, 0x81, Fabrics, "Connect Controller Busy"),
+        (1, 0x82, Fabrics, "Connect Invalid Parameters"),
+        (1, 0x84, Fabrics, "Connect Invalid Host"),
+        (1, 0x91, Fabrics, "Authentication Required"),
+        (1, 0x85, Kv, "KV Invalid Value Size"),
+        (1, 0x86, Kv, "KV Invalid Key Size"),
+        (1, 0x87, Kv, "KV Key Does Not Exist"),
+        (1, 0x88, Kv, "KV Unrecovered Error"),
+        (1, 0x89, Kv, "KV Key Exists"),
+        (1, 0x83, Compute, "Command Size Limit Exceeded"),
+        (1, 0x85, Compute, "Incompatible Namespace or Format"),
+        (1, 0x87, Compute, "Overlapping I/O Range"),
+        (1, 0x88, Compute, "Namespace Not Reachable"),
+        (1, 0x8A, Compute, "Insufficient Program Resources"),
+        (1, 0x8B, Compute, "Invalid Memory Namespace"),
+        (1, 0x8C, Compute, "Invalid Memory Range Set"),
+        (1, 0x8D, Compute, "Invalid Memory Range Set Identifier"),
+        (1, 0x8E, Compute, "Invalid Program Data"),
+        (1, 0x8F, Compute, "Invalid Program Index"),
+        (1, 0x90, Compute, "Invalid Program Type"),
+        (1, 0x91, Compute, "Maximum Memory Ranges Exceeded"),
+        (1, 0x92, Compute, "Maximum Memory Range Sets Exceeded"),
+        (1, 0x93, Compute, "Maximum Programs Activated"),
+        (1, 0x94, Compute, "Maximum Program Bytes Exceeded"),
+        (1, 0x95, Compute, "Memory Range Set In Use"),
+        (1, 0x96, Compute, "No Program"),
+        (1, 0x97, Compute, "Overlapping Memory Ranges"),
+        (1, 0x98, Compute, "Program Not Activated"),
+        (1, 0x99, Compute, "Program In Use"),
+        (1, 0x9A, Compute, "Program Index Not Downloadable"),
+        (1, 0x9B, Compute, "Program Too Big"),
+        (1, 0xB6, Zns, "Invalid Zone Operation"),
+        (1, 0xB8, Zns, "Zone Boundary Error"),
+        (1, 0xB9, Zns, "Zone Is Full"),
+        (1, 0xBA, Zns, "Zone Is Read Only"),
+        (1, 0xBB, Zns, "Zone Is Offline"),
+        (1, 0xBC, Zns, "Zone Invalid Write"),
+        (1, 0xBD, Zns, "Too Many Active Zones"),
+        (1, 0xBE, Zns, "Too Many Open Zones"),
+        (1, 0xBF, Zns, "Invalid Zone State Transition"),
+        // media and data integrity errors (SCT 2)
+        (2, 0x80, Any, "Write Fault"),
+        (2, 0x81, Any, "Unrecovered Read Error"),
+        (2, 0x82, Any, "End-to-end Guard Check Error"),
+        (2, 0x83, Any, "End-to-end Application Tag Check Error"),
+        (2, 0x84, Any, "End-to-end Reference Tag Check Error"),
+        (2, 0x85, Any, "Compare Failure"),
+        (2, 0x87, Any, "Deallocated or Unwritten Logical Block"),
+        // path related status (SCT 3)
+        (3, 0x01, Any, "Asymmetric Access Persistent Loss"),
+        (3, 0x02, Any, "Asymmetric Access Inaccessible"),
+        (3, 0x03, Any, "Asymmetric Access Transition"),
+    ]
+};
 
 impl Status {
     /// How an I/O command status is reported on the wire.

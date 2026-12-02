@@ -1019,7 +1019,7 @@ mod ext {
                 "opal" if a.first() == Some(&"block-sid") => match a {
                     [_, "confirm"] => {
                         let st = self.opal_block_sid().await;
-                        if st.is_success() { o.push_str("SID authentication blocked until the next power cycle\n") } else { w!(o, "Block SID failed: {st:?}\n") }
+                        if st.is_success() { o.push_str("SID authentication blocked until the next power cycle\n") } else { w!(o, "Block SID failed: {st}\n") }
                     }
                     _ => o.push_str("usage: opal block-sid confirm   (refuses SID authentication until the next power cycle)\n"),
                 },
@@ -1119,7 +1119,7 @@ mod ext {
                 Some("ctrl") => {
                     let c = self.admin(AdminCmd::identify(1, 0, buf)).await;
                     if !c.status.is_success() {
-                        return w!(o, "identify: {:?}\n", c.status);
+                        return w!(o, "identify: {}\n", c.status);
                     }
                     let b = self.host_copy_out(buf, 4096);
                     let (u16_, u32_) = (|i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as u32, |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]));
@@ -1134,7 +1134,7 @@ mod ext {
                     let nsid = a.get(1).and_then(|s| num(s)).unwrap_or(1) as u32;
                     let c = self.admin(AdminCmd::identify(0, nsid, buf)).await;
                     if !c.status.is_success() {
-                        return w!(o, "identify ns {nsid}: {:?}\n", c.status);
+                        return w!(o, "identify ns {nsid}: {}\n", c.status);
                     }
                     let b = self.host_copy_out(buf, 4096);
                     let u64_ = |i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap_or([0; 8]));
@@ -1150,7 +1150,7 @@ mod ext {
                 Some("list") => {
                     let c = self.admin(AdminCmd::identify(2, 0, buf)).await;
                     if !c.status.is_success() {
-                        return w!(o, "identify list: {:?}\n", c.status);
+                        return w!(o, "identify list: {}\n", c.status);
                     }
                     let b = self.host_copy_out(buf, 4096);
                     o.push_str("active namespaces:");
@@ -1174,7 +1174,7 @@ mod ext {
             self.host_fill(buf, 64, 0);
             let c = self.admin(AdminCmd { prp1: buf, ..AdminCmd::get_features(fid, sel) }).await;
             if !c.status.is_success() {
-                return w!(o, "getfeat {fid:#04x} ({}): {:?}\n", fid_name(fid), c.status);
+                return w!(o, "getfeat {fid:#04x} ({}): {}\n", fid_name(fid), c.status);
             }
             w!(o, "feature {fid:#04x} ({})  value {:#010x} ({})\n", fid_name(fid), c.dw0, c.dw0);
             let d = self.host_copy_out(buf, 32);
@@ -1189,7 +1189,7 @@ mod ext {
             let save = a.get(2) == Some(&"save");
             let buf = self.admin_buf();
             let c = self.admin(AdminCmd { prp1: buf, ..AdminCmd::set_features(fid, val as u32, save) }).await;
-            w!(o, "setfeat {fid:#04x} ({}) = {val:#x}: {:?}  result {:#x}\n", fid_name(fid), c.status, c.dw0);
+            w!(o, "setfeat {fid:#04x} ({}) = {val:#x}: {}  result {:#x}\n", fid_name(fid), c.status, c.dw0);
             if persist && c.status.is_success() {
                 self.sh_save(o).await;
             }
@@ -1216,8 +1216,8 @@ mod ext {
                 w!(o, "q{:<3} c{:<5} {:<12} ns {} lba {} n {}", r.qid, r.cid, n.as_str(), r.nsid, r.lba, r.n);
             }
             match r.res {
-                Res::Io(s) => w!(o, "  {s:?}  {}us\n", (r.t_done - r.t_submit) / 1000),
-                Res::Admin(s) => w!(o, "  {s:?}  {}us\n", (r.t_done - r.t_submit) / 1000),
+                Res::Io(s) => w!(o, "  {s}  {}us\n", (r.t_done - r.t_submit) / 1000),
+                Res::Admin(s) => w!(o, "  {s}  {}us\n", (r.t_done - r.t_submit) / 1000),
                 Res::Pending => w!(o, "  running {}us\n", now.saturating_sub(r.t_submit) / 1000),
             }
         }
@@ -1328,7 +1328,7 @@ mod ext {
             let t = now_ns();
             let st = self.execute_ns(Op::Read, nsid, lba, n as u32, buf).await;
             self.shell.buf_len.set(n as usize * PAGE_SIZE);
-            w!(o, "read ns {nsid} lba {lba} n {n}: {st:?}  {} us\n", (now_ns() - t) / 1000);
+            w!(o, "read ns {nsid} lba {lba} n {n}: {st}  {} us\n", (now_ns() - t) / 1000);
             if st == Status::Success {
                 self.host_with(buf, 64, |s| hexdump(o, s, 0));
                 o.push_str("(`hexdump <offset> <len>` shows more)\n");
@@ -1388,8 +1388,8 @@ mod ext {
         async fn kv_put(&self, key: &[u8], len: usize, so: u32, o: &mut ShellOut) {
             match self.kv_command(Op::KvStore, crate::kv::kv_cdw(key, len as u32, so), self.kv_buf()).await {
                 Ok(c) if c.status == Status::Success => w!(o, "stored {len} B\n"),
-                Ok(c) => w!(o, "not stored: {:?}\n", c.status),
-                Err(e) => w!(o, "failed: {e:?}\n"),
+                Ok(c) => w!(o, "not stored: {}\n", c.status.to_nvme().text_in(StatusSet::Kv)),
+                Err(e) => w!(o, "failed: {}\n", e.text_in(StatusSet::Kv)),
             }
         }
 
@@ -1444,7 +1444,7 @@ mod ext {
                     false
                 }
                 Err(e) => {
-                    w!(o, "  {name}: FAIL {e:?}\n");
+                    w!(o, "  {name}: FAIL {}\n", e.text_in(StatusSet::Compute));
                     false
                 }
             }
@@ -1713,7 +1713,7 @@ mod ext {
                 return o.push_str("not available before NVMe 2.0\n");
             }
             fn fail(o: &mut ShellOut, e: crate::nvme::NvmeStatus) {
-                w!(o, "failed: {e:?}\n");
+                w!(o, "failed: {}\n", e.text_in(StatusSet::Compute));
             }
             match a {
                 ["slm", "write", off, hex] => match (num(off), Self::cs_hex(hex)) {
@@ -1861,13 +1861,13 @@ mod ext {
             const LEN: usize = 256;
             let data: Vec<u8> = (0..LEN).map(|i| i as u8).collect();
             if let Err(e) = self.slm_write(0, &data).await {
-                return w!(o, "failed to write local memory: {e:?}\n");
+                return w!(o, "failed to write local memory: {}\n", e.text_in(StatusSet::Compute));
             }
             let sel = [(0u64, LEN as u32)];
             // device-defined programs must be active to run; activate the ones that are not and put them back afterwards
             let was: Vec<u16> = match self.cp_program_list().await {
                 Ok(l) => l.iter().filter(|p| (p.pind as usize) < CP_DEVICE_PROGRAMS && p.act).map(|p| p.pind).collect(),
-                Err(e) => return w!(o, "failed to read the program list: {e:?}\n"),
+                Err(e) => return w!(o, "failed to read the program list: {}\n", e.text_in(StatusSet::Compute)),
             };
             let mut raised = Vec::new();
             for pind in (0..CP_DEVICE_PROGRAMS as u16).filter(|p| !was.contains(p)) {
@@ -1996,21 +1996,21 @@ mod ext {
                                 w!(o, "... {} more bytes\n", v.len() - shown.len());
                             }
                         }
-                        Err(e) => w!(o, "{e:?}\n"),
+                        Err(e) => w!(o, "{}\n", e.text_in(StatusSet::Kv)),
                     }
                 }
                 ("del", [k]) => {
                     let Some(key) = Self::kv_key(k, &mut kb) else { return w!(o, "bad key (1..{KV_MAX_KEY_LEN} bytes)\n") };
                     match self.kv_delete(key).await {
                         Ok(()) => o.push_str("deleted\n"),
-                        Err(e) => w!(o, "{e:?}\n"),
+                        Err(e) => w!(o, "{}\n", e.text_in(StatusSet::Kv)),
                     }
                 }
                 ("exists", [k]) => {
                     let Some(key) = Self::kv_key(k, &mut kb) else { return w!(o, "bad key (1..{KV_MAX_KEY_LEN} bytes)\n") };
                     match self.kv_exist(key).await {
                         Ok(y) => w!(o, "{}\n", if y { "yes" } else { "no" }),
-                        Err(e) => w!(o, "{e:?}\n"),
+                        Err(e) => w!(o, "{}\n", e.text_in(StatusSet::Kv)),
                     }
                 }
                 ("list", _) => {
@@ -2033,7 +2033,7 @@ mod ext {
                     }
                     let keys = match self.kv_list_all(512).await {
                         Ok(k) => k,
-                        Err(e) => return w!(o, "{e:?}\n"),
+                        Err(e) => return w!(o, "{}\n", e.text_in(StatusSet::Kv)),
                     };
                     let total = keys.iter().filter(|k| k.starts_with(prefix)).count();
                     let mut next = from;
@@ -2054,7 +2054,7 @@ mod ext {
                                     }
                                 }
                                 Err(e) if e == NvmeStatus::KV_KEY_DOES_NOT_EXIST => o.push_str("  (deleted since the listing)"),
-                                Err(e) => w!(o, "  {e:?}"),
+                                Err(e) => w!(o, "  {}", e.text_in(StatusSet::Kv)),
                             }
                         }
                         o.push_str("\n");
@@ -2085,11 +2085,11 @@ mod ext {
                         match self.kv_command(Op::KvStore, crate::kv::kv_cdw(&name, len as u32, 0), self.kv_buf()).await {
                             Ok(c) if c.status == Status::Success => ok += 1,
                             Ok(c) => {
-                                w!(o, "k{i:04}: {:?}\n", c.status);
+                                w!(o, "k{i:04}: {}\n", c.status.to_nvme().text_in(StatusSet::Kv));
                                 break;
                             }
                             Err(e) => {
-                                w!(o, "{e:?}\n");
+                                w!(o, "{}\n", e.text_in(StatusSet::Kv));
                                 break;
                             }
                         }
@@ -2106,7 +2106,7 @@ mod ext {
                         }
                         w!(o, "deleted {gone} of {} keys\n", keys.len());
                     }
-                    Err(e) => w!(o, "{e:?}\n"),
+                    Err(e) => w!(o, "{}\n", e.text_in(StatusSet::Kv)),
                 },
                 _ => o.push_str(USAGE),
             }
@@ -2123,7 +2123,7 @@ mod ext {
             let mut seed = now_ns() | 1;
             self.host_with(buf, n as usize * PAGE_SIZE, |s| fill_pat(s, p, &mut seed));
             let st = self.execute_ns(Op::Write, nsid as u32, lba, n as u32, buf).await;
-            w!(o, "write ns {nsid} lba {lba} n {n}: {st:?}\n");
+            w!(o, "write ns {nsid} lba {lba} n {n}: {st}\n");
         }
 
         async fn sh_verify(&self, a: &[&str], o: &mut ShellOut) {
@@ -2141,7 +2141,7 @@ mod ext {
                         if s1 != Status::Success {
                             bad += 1;
                             if listed < 8 {
-                                w!(o, "  lba {}: {s1:?}\n", lba + done + i);
+                                w!(o, "  lba {}: {s1}\n", lba + done + i);
                                 listed += 1;
                             }
                         }
@@ -2168,7 +2168,7 @@ mod ext {
                     done += k;
                 }
             }
-            w!(o, "filled {done} of {n} blocks from lba {lba}: {st:?}\n");
+            w!(o, "filled {done} of {n} blocks from lba {lba}: {st}\n");
         }
 
         async fn sh_trim(&self, a: &[&str], o: &mut ShellOut) {
@@ -2177,7 +2177,7 @@ mod ext {
                 return o.push_str("n must be 1..1048576\n");
             }
             let st = self.execute_ns(Op::Trim, nsid, lba, n as u32, 0).await;
-            w!(o, "trim ns {nsid} lba {lba} n {n}: {st:?}\n");
+            w!(o, "trim ns {nsid} lba {lba} n {n}: {st}\n");
         }
 
         async fn sh_bench(&self, a: &[&str], o: &mut ShellOut) {
@@ -2415,7 +2415,7 @@ mod ext {
                 _ => return o.push_str("usage: selftest short | ext | abort\n"),
             };
             let c = self.admin(AdminCmd::device_self_test(NSID_ALL, stc)).await;
-            w!(o, "device self-test {}: {:?}\n", a[0], c.status);
+            w!(o, "device self-test {}: {}\n", a[0], c.status);
         }
 
         // ---- operations ----
@@ -2439,7 +2439,7 @@ mod ext {
                         self.host_fill(buf, RATE_BYTES, 0);
                         let c = self.admin(AdminCmd { nsid, prp1: buf, ..AdminCmd::get_features(FID_RATE_LIMIT, 0) }).await;
                         if !c.status.is_success() {
-                            return w!(o, "ratelimit: {:?}\n", c.status);
+                            return w!(o, "ratelimit: {}\n", c.status);
                         }
                         let d = self.host_copy_out(buf, RATE_BYTES);
                         let u = |i: usize| u32::from_le_bytes([d[i], d[i + 1], d[i + 2], d[i + 3]]);
@@ -2456,7 +2456,7 @@ mod ext {
                         b[8..12].copy_from_slice(&(burst as u32).to_le_bytes());
                         self.host_copy_in(buf, &b);
                         let c = self.admin(AdminCmd { nsid: nsid as u32, prp1: buf, ..AdminCmd::set_features(FID_RATE_LIMIT, 0, false) }).await;
-                        w!(o, "ratelimit set: {:?}\n", c.status);
+                        w!(o, "ratelimit set: {}\n", c.status);
                     }
                     _ => o.push_str("usage: ratelimit show [nsid] | set <nsid|0> <iops> <kib_s> <burst_us>\n"),
                 }
@@ -2474,7 +2474,7 @@ mod ext {
             self.host_fill(buf, 8, 0);
             let c = self.admin(AdminCmd { prp1: buf, ..AdminCmd::get_features(0x0E, 0) }).await;
             if !c.status.is_success() {
-                return w!(o, "timestamp feature: {:?}\n", c.status);
+                return w!(o, "timestamp feature: {}\n", c.status);
             }
             let d = self.host_copy_out(buf, 8);
             let ms = u64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], 0, 0]);
@@ -2509,15 +2509,15 @@ mod ext {
                 ("create", Some(blocks)) if blocks > 0 => self.sh_ns_create_opts(blocks, &a[2..], o).await,
                 ("delete", Some(n)) if a.get(2) == Some(&"confirm") => match self.ns_delete(n as u32).await {
                     Ok(()) => w!(o, "deleted namespace {n}\n"),
-                    Err(e) => w!(o, "delete failed: {e:?}\n"),
+                    Err(e) => w!(o, "delete failed: {e}\n"),
                 },
                 ("attach", Some(n)) => match self.ns_attach(n as u32).await {
                     Ok(()) => w!(o, "attached {n}\n"),
-                    Err(e) => w!(o, "attach failed: {e:?}\n"),
+                    Err(e) => w!(o, "attach failed: {e}\n"),
                 },
                 ("detach", Some(n)) => match self.ns_detach(n as u32).await {
                     Ok(()) => w!(o, "detached {n}\n"),
-                    Err(e) => w!(o, "detach failed: {e:?}\n"),
+                    Err(e) => w!(o, "detach failed: {e}\n"),
                 },
                 _ => o.push_str(usage),
             }
@@ -2901,7 +2901,7 @@ mod ext {
             if c.status.is_success() {
                 w!(o, "created namespace {} ({blocks} blocks{}{}); `ns attach {}` to expose it\n", c.dw0, if shared { ", shareable" } else { "" }, if group != 0 { " , ANA group set" } else { "" }, c.dw0);
             } else {
-                w!(o, "create failed: {:?}\n", c.status);
+                w!(o, "create failed: {}\n", c.status);
             }
         }
     }
@@ -2958,7 +2958,7 @@ mod ext {
             let st = self.execute_ns(Op::Read, nsid as u32, lba, n as u32, buf).await;
             self.shell.buf_len.set(len);
             if st != Status::Success {
-                return w!(o, "read failed: {st:?}\n");
+                return w!(o, "read failed: {st}\n");
             }
             let (mut bad, mut first) = (0usize, None);
             self.host_with(buf, len, |s| {
@@ -3947,7 +3947,7 @@ impl Ssd {
         let n = a.first().and_then(|v| v.parse::<usize>().ok()).unwrap_or(8);
         w!(o, "{} errors in total, newest first\n", self.nvme_err_export_count());
         self.nvme_err_each_newest(n, |x| {
-            w!(o, "  #{:<5} sq {} cid {:<5} status 0x{:04x}  nsid {}  lba {}\n", x.error_count, x.sqid, x.cid, x.status_field, x.nsid, x.lba);
+            w!(o, "  #{:<5} sq {} cid {:<5} nsid {}  lba {}  {}\n", x.error_count, x.sqid, x.cid, x.nsid, x.lba, NvmeStatus::from_field(x.status_field));
         });
     }
 
@@ -3966,7 +3966,7 @@ impl Ssd {
                     return w!(o, "slot must be 1..{FW_SLOTS}\n");
                 }
                 let st = self.fw_commit(slot, 2).await;
-                return if st == NvmeStatus::SUCCESS { w!(o, "slot {slot} will be activated at the next reset\n") } else { w!(o, "failed: {:?}\n", st) };
+                return if st == NvmeStatus::SUCCESS { w!(o, "slot {slot} will be activated at the next reset\n") } else { w!(o, "failed: {}\n", st) };
             }
             Some(x) => return w!(o, "fw: unknown subcommand {x}\n"),
             None => {}
@@ -4334,7 +4334,7 @@ impl Ssd {
             #[cfg(feature = "host")]
             {
                 let st = self.sanitize_block_erase().await;
-                w!(o, "block erase sanitize: {:?}\n", st);
+                w!(o, "block erase sanitize: {}\n", st);
             }
             #[cfg(not(feature = "host"))]
             o.push_str("starting a sanitize needs the host driver helpers (feature host)\n");
@@ -4343,7 +4343,7 @@ impl Ssd {
         w!(o, "ever sanitized {}  global data erased {}  last CDW10 0x{:08x}\n", sm.san_ran, sm.gde, sm.san_cdw10);
         match self.sanitize_log().await {
             Ok(l) => w!(o, "progress 0x{:04x}  status 0x{:04x}  est. block erase {} s\n", l.sprog, l.sstat, l.tbee),
-            Err(e) => w!(o, "sanitize log: {:?}\n", e),
+            Err(e) => w!(o, "sanitize log: {}\n", e),
         }
     }
 
@@ -4562,7 +4562,7 @@ impl Ssd {
             };
             return match self.ana_set_state(c, g, st) {
                 Ok(()) => w!(o, "controller {c} group {g}: {s}\n"),
-                Err(e) => w!(o, "failed: {e:?}\n"),
+                Err(e) => w!(o, "failed: {e}\n"),
             };
         }
         let name = |s: u8| match s {
@@ -4612,7 +4612,7 @@ impl Ssd {
         self.host_fill(buf, len, 0);
         let c = self.admin(AdminCmd::get_log_page(lid, NSID_ALL, buf, len as u32, true, 0)).await;
         if !c.status.is_success() {
-            return w!(o, "log {lid:#x}: {:?}\n", c.status);
+            return w!(o, "log {lid:#x}: {}\n", c.status);
         }
         self.host_with(buf, len, |s| {
             for (i, c) in s.chunks(16).enumerate() {

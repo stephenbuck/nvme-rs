@@ -724,3 +724,8 @@ required-features = ["sim", "rot"]
 name = "planes_tests"
 path = "tests/planes_tests.rs"
 required-features = ["sim"]
+
+[[test]]
+name = "status_text_tests"
+path = "tests/status_text_tests.rs"
+required-features = ["sim"]

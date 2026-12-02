@@ -75,5 +75,5 @@ pub mod sim;
 pub mod tasks;
 
 pub use system::Ssd;
-pub use nvme::{AdminCmd, AdminCqe, AdminTicket, NvmeStatus, NvmeVersion};
+pub use nvme::{AdminCmd, AdminCqe, AdminTicket, NvmeStatus, NvmeVersion, StatusSet, StatusText};
 pub use types::{Cqe, HostError, Op, Sqe, Status, Ticket};

@@ -69,7 +69,7 @@ fn inspection_commands() {
         assert!(ssd.shell_exec("identify list").await.contains("active namespaces: 1"));
         let f = ssd.shell_exec("getfeat kato").await;
         assert!(f.contains("kato"), "{f}");
-        assert!(ssd.shell_exec("setfeat kato 12400").await.contains("sct: 0, sc: 0"));
+        assert!(ssd.shell_exec("setfeat kato 12400").await.contains(": Success"));
         assert!(ssd.shell_exec("getfeat 0x0f").await.contains("12400"));
         assert!(ssd.shell_exec("getfeat zzz").await.contains("usage"));
         assert!(ssd.shell_exec("logpage 2").await.contains("critical warning"));
