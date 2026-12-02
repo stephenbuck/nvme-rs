@@ -45,7 +45,7 @@ The crate is the firmware of an *SSD emulator*, so two different things are call
    Cleaner, but changes ~1000 signatures' visibility and every test's imports.  Large.
 3. **Replace the models with HAL traits** (`NandHw`, `BusHw`/DMA, `HostMemory`) and keep emulation as one implementation.  Only worthwhile if
    the NAND or DMA becomes real hardware; the DMA-hardware model (`DmaHw` registers) is the intended seam.  Large, and it needs a target to test against.
-4. **Do nothing** and rely on the linker: measure first.  Build `board-template` for an ARM target with and without the unused host API (needs the
+4. **Do nothing** and rely on the linker: measure first.  Build `boards/template` for an ARM target with and without the unused host API (needs the
    target and packages: not available in this chat).
 
 ## Recommendation

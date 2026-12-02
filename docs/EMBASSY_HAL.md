@@ -1,8 +1,8 @@
 # embassy-embedded-hal
 
-**Status: wired into `board-template/` only, never compiled.** Package installs were off, so the crate could not be fetched, its API could not be
-checked, and `board-template/` is not built here at all.  Everything below is written from memory of the crate (version numbers in
-`board-template/Cargo.toml` are guesses).  The library crate itself does **not** depend on it, and nothing in the library's tests touches it.
+**Status: wired into `boards/template/` only, never compiled.** Package installs were off, so the crate could not be fetched, its API could not be
+checked, and `boards/template/` is not built here at all.  Everything below is written from memory of the crate (version numbers in
+`boards/template/Cargo.toml` are guesses).  The library crate itself does **not** depend on it, and nothing in the library's tests touches it.
 
 ## Where it fits
 
@@ -25,7 +25,7 @@ The adapters are tested against fakes of the standard traits in `tests/embedded_
 `embassy-embedded-hal` supplies the glue a board needs *before* those traits:
 
 1. **`adapter::BlockingAsync`**: makes a blocking driver (the STM32 on-chip flash, `embassy_stm32::flash::Flash::new_blocking`) look async.
-   `board-template/src/main.rs` has `nor_from_blocking(flash) -> EmbeddedNor<BlockingAsync<F>>`, which is the whole chain
+   `boards/template/src/main.rs` has `nor_from_blocking(flash) -> EmbeddedNor<BlockingAsync<F>>`, which is the whole chain
    blocking `NorFlash` -> `BlockingAsync` -> `EmbeddedNor` -> `NorStore` / `nor_boot` / `drive_with_nor`.
 2. **`flash::partition::Partition`**: several users of one flash (NOR record log, firmware image slots, the bootloader's state) each get a
    bounds-checked window.  Wrap the flash in an `embassy_sync` Mutex, make one `Partition::new(&mutex, offset, size)` per user, and pass

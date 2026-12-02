@@ -1,6 +1,6 @@
 # Raspberry Pi Pico 2 (plain: RP2350A, 520 KiB SRAM, 4 MiB flash, no PSRAM)
 
-**Status: builds for the target (`cd board-pico2 && cargo build --release`, thumbv8m.main-none-eabihf); not run on a board.**  What was tested: the library with `size-tiny` and the `NorNand` driver, on the host, against a RAM fake of a NOR flash.
+**Status: builds for the target (`cd boards/pico2 && cargo build --release`, thumbv8m.main-none-eabihf); not run on a board.**  What was tested: the library with `size-tiny` and the `NorNand` driver, on the host, against a RAM fake of a NOR flash.
 Chip facts (memory map, flash size, USB speed, erase time) are from memory and from the vendor's public figures, not re-read from the datasheet.
 
 ## What you get
@@ -36,17 +36,17 @@ datasheet figure not checked) stalls the USB interrupt that long.
 
 ## Flash adapters
 
-* `BlockingNor` is the driver's trait (`read` / `erase` / `write`, 256 B program page, 4 KiB sector).  `board-pico2/src/main.rs` wraps embassy-rp's blocking `Flash` in a newtype.
+* `BlockingNor` is the driver's trait (`read` / `erase` / `write`, 256 B program page, 4 KiB sector).  `boards/pico2/src/main.rs` wraps embassy-rp's blocking `Flash` in a newtype.
 * `EmbeddedBlocking` (feature `embedded-storage`): any `embedded_storage_async::nor_flash::NorFlash`, run to completion with `embassy_futures::block_on`.  Fine for a flash whose
   async methods call the blocking ones; it holds the executor for the duration with an interrupt driven flash.  Written from memory; compiled only against a stand-in.
 
 ## The board crate
 
-`board-pico2/` (Cargo.toml, memory.x, .cargo/config.toml, build.rs, src/main.rs): heap in the SRAM after `.bss`, mount-or-format, USB CDC-ACM console.
+`boards/pico2/` (Cargo.toml, memory.x, .cargo/config.toml, build.rs, src/main.rs): heap in the SRAM after `.bss`, mount-or-format, USB CDC-ACM console.
 Unverified and likely to need edits: the embassy-rp feature names (`rp235xa`, `time-driver`, ...), `Flash::new_blocking`, `FLASH::steal`, embassy-usb 0.5 builder
 signatures, the `memory.x` IMAGE_DEF sections (a wrong one gives a board that does not boot), `embedded-alloc` `init`.  Not done: LED, watchdog, temperature sensor (ADC channel 4),
 the NOR record log (SMART, saved features) in a second flash region, a measured RAM / flash footprint.
 
 ## RP2040
 
-See `docs/RP2040.md` and `board-rp2040/` (adapted from this board; never built).  The library needs no `portable-atomic`: it uses no atomic read-modify-write.
+See `docs/RP2040.md` and `boards/rp2040/` (adapted from this board; never built).  The library needs no `portable-atomic`: it uses no atomic read-modify-write.

@@ -8,7 +8,7 @@ license = "MIT"
 readme = "README.md"
 keywords = ["nvme", "ssd", "embassy", "firmware", "no_std"]
 categories = ["embedded", "no-std", "hardware-support"]
-exclude = ["/board-template", "/board-pico2", "/board-rp2040", "/pciem-host", "/.github", "/scripts", "/justfile"]
+exclude = ["/boards", "/pciem-host", "/.github", "/scripts", "/justfile"]
 
 [features]
 # Logging through `defmt` (src/log.rs, docs/DEFMT.md).  Off by default: the log macros then compile to nothing.  The application
@@ -39,9 +39,9 @@ file-media = ["std", "nand-async"]
 target-sim = ["sim"]
 # `target-pciem-linux`: the drive as a PCIe NVMe function of a Linux host through PCIem (`pciem-host/`); wall-clock time, RAM media.
 target-pciem-linux = ["pciem-linux"]
-# `target-rp2040`: Raspberry Pi Pico, 264 KiB SRAM, 2 MiB flash: the drive on the board's flash, shell on USB (`board-rp2040/`, docs/RP2040.md).
+# `target-rp2040`: Raspberry Pi Pico, 264 KiB SRAM, 2 MiB flash: the drive on the board's flash, shell on USB (`boards/rp2040/`, docs/RP2040.md).
 target-rp2040 = ["defmt", "executor", "embedded-storage", "embassy-usb", "nor-media", "size-tiny", "host", "shell", "usb", "format", "dsm", "write-zeroes", "timestamp"]
-# `target-rp2350`: Raspberry Pi Pico 2, 520 KiB SRAM, 4 MiB flash (`board-pico2/`, docs/PICO2.md).  Same feature set as the RP2040.
+# `target-rp2350`: Raspberry Pi Pico 2, 520 KiB SRAM, 4 MiB flash (`boards/pico2/`, docs/PICO2.md).  Same feature set as the RP2040.
 target-rp2350 = ["defmt", "executor", "embedded-storage", "embassy-usb", "nor-media", "size-tiny", "host", "shell", "usb", "format", "dsm", "write-zeroes", "timestamp"]
 # ---- feature sets --------------------------------------------------------------------------------------------------------------------
 # `default` = `full`: every optional capability.  Features are additive, so to pick a smaller set turn the defaults off and name a profile:
@@ -90,10 +90,10 @@ shell = []
 # UART console: the 16550 model and the shell on it (src/console/uart.rs, docs/UART.md).  Off: the module, its `Ssd` state, and the `uart` shell command are absent.
 uart = ["shell"]
 # USB CDC-ACM console: the shell over a packet pipe (src/console/usb.rs, docs/USB.md).  Needs no USB crate: the board adapts its `embassy-usb`
-# class to the `UsbSerial` trait (board-template/).  Off: the module, its `Ssd` state, and the `usb` shell command are absent.
+# class to the `UsbSerial` trait (boards/template/).  Off: the module, its `Ssd` state, and the `usb` shell command are absent.
 usb = ["shell"]
 # Telnet console: the shell over a TCP byte stream (src/console/telnet.rs, docs/TELNET.md).  Needs no network crate: the board adapts its `embassy-net` socket to
-# the `TelnetStream` trait (board-template/).  NO authentication or encryption.  Off: the module, its `Ssd` state, and the `telnet` shell command are absent.
+# the `TelnetStream` trait (boards/template/).  NO authentication or encryption.  Off: the module, its `Ssd` state, and the `telnet` shell command are absent.
 telnet = ["shell"]
 # Scatter Gather Lists as data pointers for I/O commands (src/transport/dataptr/sgl.rs).  Off: only PRPs, and Identify reports no SGL support.
 sgl = []

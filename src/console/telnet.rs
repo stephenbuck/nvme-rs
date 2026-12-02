@@ -3,7 +3,7 @@
 //! The library does not depend on a network stack.  [`TelnetStream`] is what it needs from one listening TCP socket (accept, read, write,
 //! close; `embassy_net::tcp::TcpSocket` has exactly these), [`TelnetConsole`] speaks enough of the Telnet protocol (RFC 854 / 855) to make a
 //! stock `telnet` client behave, and `Ssd::telnet_shell_task` serves one shell session per connection.  The board adapts its
-//! `embassy-net` socket in `board-template/src/main.rs`.  [`SimTelnet`] (feature `host`) is a simulated client for the tests.
+//! `embassy-net` socket in `boards/template/src/main.rs`.  [`SimTelnet`] (feature `host`) is a simulated client for the tests.
 //!
 //! **No authentication and no encryption.**  Anyone who can reach the port has the whole shell, including its fault-injection and
 //! destructive commands, and everything crosses the network in clear text.  Bind it to a management network only (docs/TELNET.md).

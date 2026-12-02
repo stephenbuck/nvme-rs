@@ -16,10 +16,10 @@ pciem:
     sudo pciem-host/target/release/pciem-host
 
 rp2040:
-    cd board-rp2040 && cargo run --release
+    cd boards/rp2040 && cargo run --release
 
 rp2350:
-    cd board-pico2 && cargo run --release
+    cd boards/pico2 && cargo run --release
 
 # every library configuration that is checked on the host
 check-all:

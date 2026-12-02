@@ -42,7 +42,7 @@ So adopting ector would mostly **re-spell** existing channels, not add capabilit
 ## Recommendation
 
 * Do **not** convert the core (dispatcher, workers, DMA, FTL).  It is already channel/Signal-based, and ector's cancel-panics-on-drop contradicts the power-loss testing.
-* If wanted, pilot ector in `board-template/` for the **board-side services** only (status LED, watchdog, shell on UART), where tasks are spawned on a real executor anyway.  That part is untestable here.
+* If wanted, pilot ector in `boards/template/` for the **board-side services** only (status LED, watchdog, shell on UART), where tasks are spawned on a real executor anyway.  That part is untestable here.
 * Alternative with no new dependency: keep `Channel` + `Signal` and document the "actor" convention (`on_mount`-style `run(&self, inbox)` functions) in `EMBASSY.md`.
 * Verify before any adoption: ector version and Embassy version compatibility (ector's last release listed is 0.9.0 per docs.rs), `async fn` in traits MSRV, behaviour of `request` under cancellation.
 

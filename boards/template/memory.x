@@ -1,4 +1,4 @@
-/* Linker memory map for cortex-m-rt (`link.x` INCLUDEs this file; board-template/build.rs puts this directory on the search path).
+/* Linker memory map for cortex-m-rt (`link.x` INCLUDEs this file; boards/template/build.rs puts this directory on the search path).
  *
  * Part: STM32H743ZI (Cortex-M7, 2 MiB flash, 1 MiB RAM in several banks).  UNTESTED: written without the part, the toolchain or a
  * probe.  Check addresses and sizes against the reference manual (RM0433, "Memory map") and edit for another part.  cortex-m-rt needs
@@ -45,7 +45,7 @@ MEMORY
 _stack_start = ORIGIN(DTCM) + LENGTH(DTCM);
 
 /* Heap for the `alloc` the library uses at construction (docs/HEAP.md): from `__sheap` (end of .bss / .uninit, defined by
-   cortex-m-rt) up to `__heap_end`.  Initialise the allocator once, before `Ssd::new()`; see board-template/src/main.rs. */
+   cortex-m-rt) up to `__heap_end`.  Initialise the allocator once, before `Ssd::new()`; see boards/template/src/main.rs. */
 __heap_end = ORIGIN(RAM) + LENGTH(RAM);
 
 /* Sections for the extra regions, to be used with #[link_section = ".sram_d2"] on buffers the DMA engine reaches.  cortex-m-rt

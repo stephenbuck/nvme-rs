@@ -1,4 +1,4 @@
-# cargo-embed: `cargo embed --release --target thumbv7em-none-eabihf --features defmt` (from board-template/, copy this file there).
+# cargo-embed: `cargo embed --release --target thumbv7em-none-eabihf --features defmt` (from boards/template/, copy this file there).
 # Change `chip` to your part (`probe-rs chip list`).
 [default.general]
 chip = "STM32H743ZITx"

@@ -1,4 +1,4 @@
-# `cargo run --release` (from board-pico2/) builds for the RP2350 and flashes through a debug probe.  Nothing here was run.
+# `cargo run --release` (from boards/pico2/) builds for the RP2350 and flashes through a debug probe.  Nothing here was run.
 [build]
 target = "thumbv8m.main-none-eabihf"
 

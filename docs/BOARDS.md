@@ -2,7 +2,7 @@
 
 **Status.** The library builds and its tests pass for the simulator (`target-sim` / the default test features).  `target-pciem-linux`, `target-rp2040` and `target-rp2350`
 select feature sets that were **checked to compile as a library on the host only** (the RP sets without `executor` / `embedded-storage`, whose crates were unavailable offline): no ARM toolchain, board, PCIem kernel module or network (so no embassy-rp) was available, so
-`board-rp2040/`, `board-pico2/` and `pciem-host/` were never built.
+`boards/rp2040/`, `boards/pico2/` and `pciem-host/` were never built.
 
 ## The seam
 
@@ -24,8 +24,8 @@ The firmware core (`Ssd`, the FTL, the command sets) never names a chip.  A boar
 |---|---|---|---|
 | simulator | `target-sim` | this crate | `cargo run --release --features sim --bin shell`, `cargo test --release` |
 | PCIem on Linux | `target-pciem-linux` | `pciem-host/` | `scripts/pciem_build.sh`, then `sudo pciem-host/target/release/pciem-host` |
-| Raspberry Pi Pico (RP2040) | `target-rp2040` | `board-rp2040/` | `cd board-rp2040 && cargo run --release` |
-| Raspberry Pi Pico 2 (RP2350) | `target-rp2350` | `board-pico2/` | `cd board-pico2 && cargo run --release` |
+| Raspberry Pi Pico (RP2040) | `target-rp2040` | `boards/rp2040/` | `cd boards/rp2040 && cargo run --release` |
+| Raspberry Pi Pico 2 (RP2350) | `target-rp2350` | `boards/pico2/` | `cd boards/pico2 && cargo run --release` |
 
 A `justfile` at the repository root has one recipe per row (`just sim`, `just test`, `just pciem`, `just rp2040`, `just rp2350`, `just check-all`).
 

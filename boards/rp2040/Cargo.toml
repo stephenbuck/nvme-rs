@@ -1,6 +1,6 @@
 # Firmware for the Raspberry Pi Pico (RP2040: dual Cortex-M0+, 264 KiB SRAM, 2 MiB QSPI flash): the drive on the board's own flash, shell on USB.
 # NOT part of the library crate.  It builds (`cargo build --release` here, target thumbv6m-none-eabi) but has not run on a board.  Derived from
-# board-pico2; see docs/RP2040.md.
+# boards/pico2; see docs/RP2040.md.
 [package]
 name = "ssd-rp2040"
 version = "0.1.0"
@@ -9,7 +9,7 @@ edition = "2021"
 [workspace]   # detach from any parent workspace
 
 [dependencies]
-ssd-dma-fw-embassy = { path = "..", default-features = false, features = ["target-rp2040"] }
+ssd-dma-fw-embassy = { path = "../..", default-features = false, features = ["target-rp2040"] }
 embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread"] }
 embassy-time = { version = "0.5", features = ["tick-hz-1_000_000"] }
 embassy-rp = { version = "0.9", features = ["rp2040", "time-driver", "critical-section-impl", "defmt"] }   # the feature names are from memory

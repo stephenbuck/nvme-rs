@@ -28,7 +28,7 @@ repeat; Ctrl-D on an empty line ends a session and a new one is offered after 10
 
 ## Board side (not verified)
 
-`board-template/src/main.rs` has the adapter shape: a local newtype over `embassy_usb::class::cdc_acm::CdcAcmClass` implementing `UsbSerial`
+`boards/template/src/main.rs` has the adapter shape: a local newtype over `embassy_usb::class::cdc_acm::CdcAcmClass` implementing `UsbSerial`
 (`wait_connection` = `wait_connection().await`, `read_packet` = `read_packet`, `write_packet` = `write_packet`, mapping `EndpointError::Disabled` to `IoError`).
 A newtype is needed because the trait and the class are both foreign to the board crate's dependency graph (orphan rule); executor tasks cannot be generic,
 so the board writes the task with its concrete type.  **No Embassy USB crate could be fetched in the environment this was written in: the adapter and the

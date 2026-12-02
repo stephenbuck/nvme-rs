@@ -35,9 +35,9 @@ Measured with `tests/memory_probe.rs` (`cargo test --release --features sim --te
 * The probe sees allocations on the calling thread only and only >= 4 KiB for the ranked list; it does not measure peak under load (a write workload, a firmware commit, GC) or stack use of the async futures.
 * No measurement on a real target; the real-board column is an assessment from the code.
 
-## Linker script (`board-template/memory.x`)
+## Linker script (`boards/template/memory.x`)
 
-`board-template/memory.x` is the linker memory map for cortex-m-rt, written for the STM32H743ZI (the part named in `.cargo/config.toml` and `Embed.toml`): flash 2 MiB at 0x0800_0000; AXI SRAM 512 KiB (`RAM`, .data / .bss / heap); D2 SRAM1-3 288 KiB and D3 SRAM4 64 KiB (extra regions for DMA-reachable buffers, with a commented `SECTIONS` template); DTCM 128 KiB for the stack (`_stack_start`); `__heap_end` for the allocator, which `board-template/src/main.rs` now initialises from `__sheap .. __heap_end` with `embedded-alloc` before `Ssd::new()`.
+`boards/template/memory.x` is the linker memory map for cortex-m-rt, written for the STM32H743ZI (the part named in `.cargo/config.toml` and `Embed.toml`): flash 2 MiB at 0x0800_0000; AXI SRAM 512 KiB (`RAM`, .data / .bss / heap); D2 SRAM1-3 288 KiB and D3 SRAM4 64 KiB (extra regions for DMA-reachable buffers, with a commented `SECTIONS` template); DTCM 128 KiB for the stack (`_stack_start`); `__heap_end` for the allocator, which `boards/template/src/main.rs` now initialises from `__sheap .. __heap_end` with `embedded-alloc` before `Ssd::new()`.
 
 **It cannot link the default configuration.**  The default config needs about 816 KiB of controller DRAM alone (write cache 512 KiB, scratch 32 KiB, copy area 256 KiB, PRP pool 16 KiB), plus 256 KiB CMB, 256 KiB SLM, 384 KiB PI metadata, about 1.1 MiB of KV store and 4 MiB of ZNS data: far more than this part's 1 MiB.  Either shrink `config.rs` and turn features off (every feature has a Cargo switch; `pi`, `cmb`, `cs`, `kv`, `zns` are the big ones), or fit external SDRAM and map the controller DRAM and KV arena there (commented `SDRAM` region).  `size` of the linked image against `RAM` is the check.
 

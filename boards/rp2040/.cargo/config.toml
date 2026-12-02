@@ -1,4 +1,4 @@
-# `cargo run --release` (from board-rp2040/) builds for the RP2040 and flashes through a debug probe.  Nothing here was run.
+# `cargo run --release` (from boards/rp2040/) builds for the RP2040 and flashes through a debug probe.  Nothing here was run.
 [build]
 target = "thumbv6m-none-eabi"
 

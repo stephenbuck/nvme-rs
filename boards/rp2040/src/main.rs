@@ -2,7 +2,7 @@
 //! console is the USB serial port (`usb`, `shell`: type `help`).  There is no NVMe host link on this chip (no PCIe); the drive is driven
 //! from the shell (`write`, `read`, `bench`, `selftest`, `dumpstate`, ...).
 //!
-//! UNTESTED: derived from board-pico2 (itself from memory of embassy-rp 0.9 / embassy-usb) without the crates, a toolchain or a board.  Everything marked UNVERIFIED
+//! UNTESTED: derived from boards/pico2 (itself from memory of embassy-rp 0.9 / embassy-usb) without the crates, a toolchain or a board.  Everything marked UNVERIFIED
 //! below is an API recalled from memory; expect to fix names.  See docs/RP2040.md.
 #![no_std]
 #![no_main]

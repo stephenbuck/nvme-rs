@@ -11,10 +11,10 @@ under a deterministic virtual-time driver for tests and benchmarks.
 > crates.io: `embassy-sync` 0.8, `embassy-executor` 0.10, `embassy-time` 0.5,
 > `embassy-futures` 0.1, `embassy-time-driver` 0.2 and `defmt` 1.  (The first versions
 > were written offline against hand-written stand-ins; those are gone.)  The
-> `board-rp2040` and `board-pico2` firmware crates build for their targets
+> `boards/rp2040` and `boards/pico2` firmware crates build for their targets
 > (`thumbv6m-none-eabi`, `thumbv8m.main-none-eabihf`), but **nothing has run on a
 > board yet**: timing, stack use and the HAL glue are unverified on hardware.
-> `board-template` compiles but needs a HAL (time driver, flash, pins) to link.
+> `boards/template` compiles but needs a HAL (time driver, flash, pins) to link.
 
 ```
 cargo test --release --features sim          # 708 tests in 53 files (default features), virtual time

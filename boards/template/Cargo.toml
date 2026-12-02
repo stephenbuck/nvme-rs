@@ -8,7 +8,7 @@ edition = "2021"
 [workspace]   # detach from any parent workspace
 
 [dependencies]
-ssd-dma-fw-embassy = { path = "..", default-features = false, features = ["defmt", "executor", "embedded-storage", "kv", "cs", "zns", "pel", "nswp", "hbs"] }
+ssd-dma-fw-embassy = { path = "../..", default-features = false, features = ["defmt", "executor", "embedded-storage", "kv", "cs", "zns", "pel", "nswp", "hbs"] }
 embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread"] }
 embassy-time = { version = "0.5", features = ["tick-hz-1_000_000"] }
 static_cell = "2"

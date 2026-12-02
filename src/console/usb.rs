@@ -2,7 +2,7 @@
 //!
 //! The library does not depend on a USB stack.  [`UsbSerial`] is the small interface it needs from one (a packet-oriented bulk
 //! pipe pair plus "is the host there"), [`UsbConsole`] turns it into a [`ShellIo`], and `Ssd::usb_shell_task` serves one shell session per
-//! connection.  The board adapts its `embassy-usb` CDC-ACM class to `UsbSerial` in a few lines (`board-template/src/main.rs`).
+//! connection.  The board adapts its `embassy-usb` CDC-ACM class to `UsbSerial` in a few lines (`boards/template/src/main.rs`).
 //! [`SimUsb`] (feature `host`) is a simulated host-side pipe for the tests.
 //!
 //! USB specifics handled here, because a byte stream over bulk endpoints is not quite a byte stream:

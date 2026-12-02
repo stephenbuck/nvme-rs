@@ -54,7 +54,7 @@ async fn main(spawner: Spawner) {
     // TODO: activity / status LED: pass the HAL's `gpio::Output` (an embedded-hal `OutputPin`) to
     //       `tasks::activity_led_task` / `tasks::status_led_task` (see docs/LED.md, docs/STATUSLED.md).
     // TODO: DMA: implement `ssd_dma_fw_embassy::dma_hw::DmaCopy` on one of the HAL's DMA channels (memory to memory, run to completion)
-    //       and `ssd.dma.set_copier(Box::new(..))` before `spawn_all`; see `RpDma` in board-rp2040/src/main.rs.
+    //       and `ssd.dma.set_copier(Box::new(..))` before `spawn_all`; see `RpDma` in boards/rp2040/src/main.rs.
     // TODO: NOR flash persistence: `let nor = nor_from_blocking(<region of the HAL flash>);` then run the controller under
     //       `ssd.drive_with_nor(nor, body)` (docs/NOR.md, docs/EMBASSY_HAL.md).
     // TODO: UART shell (docs/UART.md), PCIe / host link front end.

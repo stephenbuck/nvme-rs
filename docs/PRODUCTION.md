@@ -18,7 +18,7 @@ A wide NVMe feature surface; an FTL with garbage collection, wear leveling, ECC-
 | Performance | Dies and channels overlap in the model, and the FTL spreads writes over dies (`PERFORMANCE.md`); but the media lock admits one operation at a time (a real blocking driver would serialise), one boxed future per media call, one executor (multicore only sketched in `MULTICORE.md`). | Operation queues with several operations in flight, per-die scheduling, QoS and latency work, profiling on target. |
 | Spec conformance | Register layouts, log pages and fields are from memory (`SPEC_CHECK.md` covers part). | Checking against the specifications; conformance tests. |
 | Security | Opal, secure boot and firmware update are implemented from memory. | Independent review; TCG Opal test suite; a certification if sold as a self-encrypting drive. |
-| Targets | `board-template` and `board-pico2` were never built.  The Pico 2 has 520 KiB of RAM and no PCIe. | A real target platform and bring-up. |
+| Targets | `boards/template` and `boards/pico2` were never built.  The Pico 2 has 520 KiB of RAM and no PCIe. | A real target platform and bring-up. |
 
 ## Work outside the code
 

@@ -7,7 +7,7 @@ array, a virtual clock and stand-ins for the hardware.  Before sending a change,
 
 * Verified: the library's behaviour on the host (`cargo test`), including the simulated drive, the FTL, the shell, the NOR persistence and the new flash-media driver
   (with a RAM fake that enforces NOR rules and cuts power at many points).
-* **Not** verified: anything that needs a target or a device: the board crates (`board-template/`, `board-pico2/`), the Embassy HAL / USB / network adapters, real flash, a real
+* **Not** verified: anything that needs a target or a device: the board crates (`boards/template/`, `boards/pico2/`), the Embassy HAL / USB / network adapters, real flash, a real
   NVMe host.  Spec details (register layouts, field positions, log pages, command opcodes) are written from memory of the NVM Express specifications and have not been
   checked against them.  If you have the specification, corrections are very welcome and are the most valuable kind of contribution.
 * Say in your pull request what you tested and how.  "Compiled only" and "tested against the simulator" are both fine; claiming more than that is not.
