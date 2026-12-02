@@ -8,9 +8,10 @@
 //! * **Data** (this crate's reading of the layout, from memory): a 16-byte header (`u32` NLSD = descriptors that follow,
 //!   `u8` RECS = 1 when more runs exist than fitted, 0 otherwise), then 16-byte descriptors: `u64` DSLBA (namespace
 //!   relative), `u32` NLB (blocks in the run, 1-based), `u8` reserved, `u8` status (0 = mapped, 1 = deallocated /
-//!   never written), 2 reserved.  Adjacent LBAs of the same status are one run.  The data is limited by MNDW and by the
-//!   admin buffer (4 KiB, so at most 255 runs per command); a run is not split to fit.  The data is built in a PRP pool
-//!   page and DMAed from there, not in a heap buffer.
+//!   never written), 2 reserved.  Adjacent LBAs of the same status are one run.  The data is limited by MNDW and by
+//!   [`LBA_STATUS_MAX_BYTES`] (MDTS: 64 KiB on the default build, so at most 4095 runs per command); a run is not split to
+//!   fit.  The runs are built a pool page (256 runs) at a time and each page is DMAed to its place in the host buffer, then
+//!   the header: no heap buffer.
 //!
 //! Poisoned (Write Uncorrectable) LBAs count as mapped.
 //!
@@ -37,6 +38,11 @@ pub const OP_GET_LBA_STATUS: u8 = 0x86;
 pub const ATYPE_SCAN: u8 = 0x10;
 pub const LBAS_MAPPED: u8 = 0;
 pub const LBAS_DEALLOCATED: u8 = 1;
+
+/// The most data one Get LBA Status returns: the controller's maximum data transfer size (MDTS).
+pub const LBA_STATUS_MAX_BYTES: usize = MAX_XFER_BLOCKS * PAGE_SIZE;
+/// Run descriptors in one pool page.
+const RUNS_PER_PAGE: usize = PAGE_SIZE / 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LbaStatusDesc {
@@ -167,7 +173,7 @@ impl Ssd {
         }
         let slba = cmd.cdw10 as u64 | (cmd.cdw11 as u64) << 32;
         let rl = (cmd.cdw13 & 0xFFFF) as u64;
-        let cap = (((cmd.cdw12 as u64) + 1) * 4).min(ADMIN_BUF_SIZE as u64) as usize;
+        let cap = (((cmd.cdw12 as u64) + 1) * 4).min(LBA_STATUS_MAX_BYTES as u64) as usize;
         if cap < 16 {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
@@ -178,44 +184,62 @@ impl Ssd {
         if end > ns.nsze {
             return (NvmeStatus::LBA_OUT_OF_RANGE, 0);
         }
-        let max_runs = (cap - 16) / 16;
-        // The runs are written straight into a PRP pool page of controller DRAM (no heap buffer) and DMAed from there.
+        // at most one run per LBA: the host buffer is resolved for no more than the data can fill
+        let max_runs = ((cap - 16) / 16).min((end - slba).min(usize::MAX as u64) as usize);
         let page = self.prp.acquire().await;
-        let pg = page.dev_off();
-        let n = {
-            let ftl = self.ftl.lock().await;
-            let mut m = self.mem.borrow_mut();
-            let b = &mut m.dev[pg..pg + PAGE_SIZE];
-            b[..16 + max_runs * 16].fill(0);
-            let status_of = |l: u64| if ftl.is_mapped((ns.base + l) as u32) { LBAS_MAPPED } else { LBAS_DEALLOCATED };
-            let (mut n, mut more, mut l) = (0usize, false, slba);
-            while l < end {
-                let st = status_of(l);
-                let mut e = l + 1;
-                while e < end && status_of(e) == st {
-                    e += 1;
-                }
-                if n == max_runs {
-                    more = true;
-                    break;
-                }
-                let o = 16 + n * 16;
-                b[o..o + 8].copy_from_slice(&l.to_le_bytes());
-                b[o + 8..o + 12].copy_from_slice(&((e - l) as u32).to_le_bytes());
-                b[o + 13] = st;
-                n += 1;
-                l = e;
-            }
-            b[0..4].copy_from_slice(&(n as u32).to_le_bytes());
-            b[4] = more as u8;
-            n
-        };
-        let len = 16 + n * 16;
-        let pl = match self.prp_resolve(cmd.prp1, cmd.prp2, len).await {
+        let (pg, dev) = (page.dev_off(), page.dev_addr());
+        let pl = match self.prp_resolve(cmd.prp1, cmd.prp2, 16 + max_runs * 16).await {
             Ok(p) => p,
             Err(e) => return (e, 0),
         };
-        let r = self.dma.transfer(DMA_CH_D2H, &pl.descs_out(0, len, page.dev_addr())).await;
+        // The FTL is held for the whole scan, so every page of runs describes the same moment.
+        let ftl = self.ftl.lock().await;
+        let status_of = |l: u64| if ftl.is_mapped((ns.base + l) as u32) { LBAS_MAPPED } else { LBAS_DEALLOCATED };
+        let (mut n, mut more, mut l, mut at) = (0usize, false, slba, 16usize);
+        loop {
+            // one pool page of runs (the memory model is not borrowed across the DMA below)
+            let k = {
+                let mut m = self.mem.borrow_mut();
+                let b = &mut m.dev[pg..pg + PAGE_SIZE];
+                b.fill(0);
+                let mut k = 0;
+                while l < end && k < RUNS_PER_PAGE {
+                    let st = status_of(l);
+                    let mut e = l + 1;
+                    while e < end && status_of(e) == st {
+                        e += 1;
+                    }
+                    if n == max_runs {
+                        more = true;
+                        break;
+                    }
+                    let o = k * 16;
+                    b[o..o + 8].copy_from_slice(&l.to_le_bytes());
+                    b[o + 8..o + 12].copy_from_slice(&((e - l) as u32).to_le_bytes());
+                    b[o + 13] = st;
+                    (n, k, l) = (n + 1, k + 1, e);
+                }
+                k
+            };
+            if k > 0 {
+                if self.dma.transfer(DMA_CH_D2H, &pl.descs_out(at, k * 16, dev)).await.is_err() {
+                    return (NvmeStatus::DATA_TRANSFER_ERROR, 0);
+                }
+                at += k * 16;
+            }
+            if more || l >= end {
+                break;
+            }
+        }
+        drop(ftl);
+        {
+            let mut m = self.mem.borrow_mut();
+            let h = &mut m.dev[pg..pg + 16];
+            h.fill(0);
+            h[0..4].copy_from_slice(&(n as u32).to_le_bytes());
+            h[4] = more as u8;
+        }
+        let r = self.dma.transfer(DMA_CH_D2H, &pl.descs_out(0, 16, dev)).await;
         drop(page);
         if r.is_err() {
             return (NvmeStatus::DATA_TRANSFER_ERROR, 0);
@@ -226,12 +250,23 @@ impl Ssd {
     #[cfg(feature = "host")]
     /// Get LBA Status for `nsid`: runs in `[slba, slba + rl)` (`rl` = 0 for to the end), at most `max_dwords` of data.
     pub async fn get_lba_status(&self, nsid: u32, slba: u64, rl: u16, max_dwords: u32) -> Result<LbaStatus, NvmeStatus> {
-        let buf = self.admin_buf();
-        self.host_fill(buf, ADMIN_BUF_SIZE, 0);
+        // a PRP list buffer when more than the one-page admin buffer is asked for
+        let len = (max_dwords as usize).saturating_mul(4).clamp(16, LBA_STATUS_MAX_BYTES);
+        let big = (len > ADMIN_BUF_SIZE).then(|| self.host_prp_buf(len, 0));
+        let (prp1, prp2) = match &big {
+            Some(b) => (b.prp1, b.prp2),
+            None => (self.admin_buf(), 0),
+        };
+        if let Some(b) = &big {
+            self.prp_write_data(b, &alloc::vec![0u8; len]);
+        } else {
+            self.host_fill(prp1, ADMIN_BUF_SIZE, 0);
+        }
         let cmd = AdminCmd {
             opcode: OP_GET_LBA_STATUS,
             nsid,
-            prp1: buf,
+            prp1,
+            prp2,
             cdw10: slba as u32,
             cdw11: (slba >> 32) as u32,
             cdw12: max_dwords.saturating_sub(1),
@@ -242,7 +277,10 @@ impl Ssd {
         if !c.status.is_success() {
             return Err(c.status);
         }
-        let d = self.host_copy_out(buf, ADMIN_BUF_SIZE);
+        let d = match &big {
+            Some(b) => self.prp_read_data(b),
+            None => self.host_copy_out(prp1, ADMIN_BUF_SIZE),
+        };
         let n = u32::from_le_bytes([d[0], d[1], d[2], d[3]]) as usize;
         let mut runs = Vec::new();
         for i in 0..n {

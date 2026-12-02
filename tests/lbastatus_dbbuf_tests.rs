@@ -68,6 +68,31 @@ fn the_buffer_limit_truncates_and_says_so() {
 }
 
 #[test]
+fn more_runs_than_one_page_holds() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        // every other LBA written: 600 runs of one block, 9.4 KiB of descriptors (one page holds 255 after the header)
+        for l in (1..600u64).step_by(2) {
+            wr(&ssd, l, 1).await;
+        }
+        ssd.flush().await;
+        let s = ssd.get_lba_status(1, 0, 600, (16 + 600 * 16) / 4).await.unwrap();
+        assert!(!s.more);
+        assert_eq!(s.runs.len(), 600);
+        for (i, r) in s.runs.iter().enumerate() {
+            assert_eq!((r.slba, r.nlb, r.status), (i as u64, 1, if i % 2 == 1 { LBAS_MAPPED } else { LBAS_DEALLOCATED }), "run {i}");
+        }
+        // one run short of room: the last is left out and flagged
+        let s = ssd.get_lba_status(1, 0, 600, (16 + 599 * 16) / 4).await.unwrap();
+        assert!(s.more);
+        assert_eq!(s.runs.len(), 599);
+        // the data stops at MDTS whatever MNDW says
+        let s = ssd.get_lba_status(1, 0, 0, u32::MAX).await.unwrap();
+        assert_eq!(s.runs.len(), 601, "600 runs and the rest of the namespace");
+    });
+}
+
+#[test]
 fn bad_arguments() {
     let ssd = Ssd::new();
     run(&ssd, async {
