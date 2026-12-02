@@ -15,7 +15,7 @@
 //!   (low 8 bytes filled).  One domain, id 1 ([`DOMAIN_ID`]), holding the whole drive.  CDW11 bits 15:0 = first domain id returned.
 //! * **19h** (2.0+): `u16` number of identifiers at byte 0, then `u16` ids ascending from byte 2.  One endurance group, id 1
 //!   ([`ENDURANCE_GROUP_ID`]), with every namespace in it.  CDW11 bits 15:0 = first id returned.  The Endurance Group Information log (09h),
-//!   the events log (0Fh) and FID 18h exist (`logpages.rs`, `featmisc/`), but CTRATT bit 4 (Endurance Groups) is not set: the group exists as
+//!   the events log (0Fh) and FID 18h exist (`logpages.rs`, `eg_event.rs`), but CTRATT bit 4 (Endurance Groups) is not set: the group exists as
 //!   one fixed id, there is no Endurance Group management.
 //! * **1Ah** (2.0+): like 10h (allocated NSIDs above CDW1.NSID) but only namespaces of the command set in CDW11 bits 31:24.
 //! * **1Bh** (2.0+): like 05h (command set specific Identify Namespace, CSI in CDW11 bits 31:24) but for an allocated namespace

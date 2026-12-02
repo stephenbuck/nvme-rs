@@ -47,6 +47,17 @@ use crate::ns::ns_managed;
 use crate::system::Ssd;
 use crate::time::{now_ns, sleep_ns, sleep_until_ns};
 use crate::types::*;
+use crate::eg_event::FID_EG_EVENT_CONFIG;
+use crate::iocs_profile::FID_IOCS_PROFILE;
+use crate::lba_status_attrs::FID_LBA_STATUS_ATTRS;
+use crate::nops::FID_NOP_POWER_STATE;
+use crate::ns_label::FID_NS_ADMIN_LABEL;
+use crate::performance::FID_PERFORMANCE;
+use crate::plm::{FID_PLM_CONFIG, FID_PLM_WINDOW};
+use crate::power_loss::FID_POWER_LOSS_SIGNALING;
+use crate::sanitize_config::FID_SANITIZE_CONFIG;
+use crate::spinup::FID_SPINUP_CONTROL;
+use crate::{eg_event, iocs_profile, lba_status_attrs, nops, plm, power_loss, sanitize_config, spinup};
 
 // ---------------------------------------------------------------------------
 // Controller state
@@ -73,7 +84,7 @@ pub struct CqInfo {
 }
 
 /// Current feature values: every dword feature that Set Features changes and a controller reset returns to its default (or its saved
-/// value).  The miscellaneous ones (`features/featmisc/`) follow the general ones.
+/// value).  The miscellaneous ones (see "miscellaneous feature identifiers" below) follow the general ones.
 #[derive(Clone, Copy, Debug)]
 pub struct FeatState {
     pub arbitration: u32,
@@ -117,14 +128,14 @@ impl Default for FeatState {
             hctm: 0,
             noppme: false,
             plm_enabled: false,
-            plm_window: crate::featmisc::WINDOW_NONE,
+            plm_window: crate::plm::WINDOW_NONE,
             lsiri: 0,
             lsipi: 0,
             ndas: false,
             eg_warn_enable: 0,
             iocs_index: 0,
             spinup: false,
-            pls_mode: crate::featmisc::PLS_OFF,
+            pls_mode: crate::power_loss::PLS_OFF,
         }
     }
 }
@@ -143,8 +154,104 @@ impl FeatState {
             FID_SOFTWARE_PROGRESS => u32::from(self.spm),
             crate::thermal::FID_HCTM => self.hctm,
             FID_WRITE_ATOMICITY => u32::from(self.write_atomicity_dn),
-            _ => return crate::featmisc::get(self, fid),
+            _ => return misc_get(self, fid),
         })
+    }
+}
+
+// ---- miscellaneous feature identifiers -------------------------------------------------------------------
+// One module each in src/features/, which owns the feature's dword layout and its get / set:
+//
+// | FID | Module | Feature |
+// |---|---|---|
+// | 11h | `nops` | NOP Power State Config |
+// | 13h, 14h | `plm` | Predictable Latency Mode config and window |
+// | 15h | `lba_status_attrs` | LBA Status Information Attributes |
+// | 17h | `sanitize_config` | Sanitize Config |
+// | 18h | `eg_event` | Endurance Group Event Config |
+// | 19h | `iocs_profile` | I/O Command Set Profile |
+// | 1Ah | `spinup` | Spinup Control |
+// | 1Bh | `power_loss` | Power Loss Signaling Config |
+// | 1Ch | `performance` | Performance Characteristics (read only) |
+// | 1Fh | `ns_label` | Namespace Admin Label |
+//
+// (03h, 05h and 12h are in `errrec.rs`; 1Dh Flexible Data Placement is in `fdp.rs`.)
+//
+// FIDs, dword layouts and values are from memory of the NVMe specification and unverified; 1Bh, 1Ch and 1Fh are the least certain
+// numbers.  The dword values are fields of `FeatState`, so they return to their defaults at a controller reset; the namespace labels belong
+// to the namespace and are kept.  None of them is saveable (Set Features with the Save bit completes Feature Not Saveable).
+
+/// One of the miscellaneous feature identifiers (feature `featmisc`).
+pub const fn is_misc_fid(fid: u8) -> bool {
+    matches!(
+        fid,
+        FID_NOP_POWER_STATE | FID_PLM_CONFIG | FID_PLM_WINDOW | FID_LBA_STATUS_ATTRS | FID_SANITIZE_CONFIG | FID_EG_EVENT_CONFIG | FID_IOCS_PROFILE | FID_SPINUP_CONTROL | FID_POWER_LOSS_SIGNALING | FID_NS_ADMIN_LABEL | FID_PERFORMANCE
+    )
+}
+
+/// The miscellaneous feature identifiers.
+pub const MISC_FIDS: [u8; 11] = [FID_NOP_POWER_STATE, FID_PLM_CONFIG, FID_PLM_WINDOW, FID_LBA_STATUS_ATTRS, FID_SANITIZE_CONFIG, FID_EG_EVENT_CONFIG, FID_IOCS_PROFILE, FID_SPINUP_CONTROL, FID_POWER_LOSS_SIGNALING, FID_NS_ADMIN_LABEL, FID_PERFORMANCE];
+
+/// Get Features select 3 for the features whose capabilities differ from "changeable" (bit 1 namespace specific, bit 2 changeable).
+pub(crate) const fn misc_capabilities(fid: u8) -> Option<u32> {
+    match fid {
+        FID_NS_ADMIN_LABEL => Some(0b110),
+        FID_PERFORMANCE => Some(0),
+        _ => None,
+    }
+}
+
+/// The current dword value of a miscellaneous value feature (`None`: not one of them).
+pub(crate) fn misc_get(f: &FeatState, fid: u8) -> Option<u32> {
+    Some(match fid {
+        FID_NOP_POWER_STATE => nops::get(f),
+        FID_PLM_CONFIG => plm::get_config(f),
+        FID_PLM_WINDOW => plm::get_window(f),
+        FID_LBA_STATUS_ATTRS => lba_status_attrs::get(f),
+        FID_SANITIZE_CONFIG => sanitize_config::get(f),
+        FID_EG_EVENT_CONFIG => eg_event::get(f),
+        FID_IOCS_PROFILE => iocs_profile::get(f),
+        FID_SPINUP_CONTROL => spinup::get(f),
+        FID_POWER_LOSS_SIGNALING => power_loss::get(f),
+        FID_NS_ADMIN_LABEL | FID_PERFORMANCE => 0, // the value is in a data buffer
+        _ => return None,
+    })
+}
+
+/// Are Get Features' CDW11 selectors valid for `fid` (the NVM set, the endurance group)?
+pub(crate) fn misc_get_ok(fid: u8, cmd: &AdminCmd) -> bool {
+    match fid {
+        FID_PLM_CONFIG | FID_PLM_WINDOW => plm::get_ok(cmd),
+        FID_EG_EVENT_CONFIG => eg_event::get_ok(cmd),
+        _ => true,
+    }
+}
+
+/// Set Features of a miscellaneous value feature: `false` is Invalid Field (also for the read-only and buffer features).
+pub(crate) fn misc_set(f: &mut FeatState, fid: u8, cmd: &AdminCmd) -> bool {
+    match fid {
+        FID_NOP_POWER_STATE => nops::set(f, cmd),
+        FID_PLM_CONFIG => plm::set_config(f, cmd),
+        FID_PLM_WINDOW => plm::set_window(f, cmd),
+        FID_LBA_STATUS_ATTRS => lba_status_attrs::set(f, cmd),
+        FID_SANITIZE_CONFIG => sanitize_config::set(f, cmd),
+        FID_EG_EVENT_CONFIG => eg_event::set(f, cmd),
+        FID_IOCS_PROFILE => iocs_profile::set(f, cmd),
+        FID_SPINUP_CONTROL => spinup::set(f, cmd),
+        FID_POWER_LOSS_SIGNALING => power_loss::set(f, cmd),
+        _ => false,
+    }
+}
+
+#[cfg(feature = "host")]
+impl crate::system::Ssd {
+    pub async fn set_misc_feature(&self, fid: u8, cdw11: u32, cdw12: u32) -> crate::nvme::NvmeStatus {
+        self.admin(AdminCmd { cdw12, ..AdminCmd::set_features(fid, cdw11, false) }).await.status
+    }
+
+    pub async fn get_misc_feature(&self, fid: u8, cdw11: u32) -> Result<u32, crate::nvme::NvmeStatus> {
+        let c = self.admin(AdminCmd { cdw11, ..AdminCmd::get_features(fid, 0) }).await;
+        if c.status.is_success() { Ok(c.dw0) } else { Err(c.status) }
     }
 }
 
@@ -321,7 +428,7 @@ pub struct NvmeCtl {
     pub(crate) sf: crate::savefeat::SaveState,
     pub(crate) err: crate::errrec::ErrRecState,
     /// 1Fh Namespace Admin Label of every namespace (kept through a controller reset).
-    pub(crate) ns_labels: crate::featmisc::NsLabels,
+    pub(crate) ns_labels: crate::ns_label::NsLabels,
     /// When the LBA Status Information alert (FID 15h) was last raised.
     pub(crate) lsi_last_alert: Cell<Option<u64>>,
     /// Endurance group 1 is listed in log 0Fh (FID 18h).
@@ -421,7 +528,7 @@ impl NvmeCtl {
             rdma: crate::nvmerdma::RdmaState::new(),
             sf: crate::savefeat::SaveState::new(),
             err: crate::errrec::ErrRecState::new(),
-            ns_labels: crate::featmisc::NsLabels::new(),
+            ns_labels: crate::ns_label::NsLabels::new(),
             lsi_last_alert: Cell::new(None),
             eg_event_pending: Cell::new(false),
             pls_signals: Cell::new(0),
@@ -1179,7 +1286,7 @@ impl Ssd {
     // ---- Features --------------------------------------------------------------------
 
     pub(crate) async fn admin_set_features(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {
-        if (cmd.cdw10 & 0xFF) as u8 == crate::featmisc::FID_NS_ADMIN_LABEL && cmd.cdw10 >> 31 == 0 {
+        if (cmd.cdw10 & 0xFF) as u8 == FID_NS_ADMIN_LABEL && cmd.cdw10 >> 31 == 0 {
             return self.set_ns_label(cmd).await; // the one feature whose value is in a data buffer
         }
         self.set_feature_value(cmd)
@@ -1266,8 +1373,7 @@ impl Ssd {
                         f.write_atomicity_dn = v & 1 != 0;
                         (NvmeStatus::SUCCESS, 0)
                     }
-                    _ if crate::featmisc::set(&mut f, fid, cmd) => {
-                        use crate::featmisc::{FID_NOP_POWER_STATE, FID_PLM_CONFIG, FID_PLM_WINDOW};
+                    _ if misc_set(&mut f, fid, cmd) => {
                         if matches!(fid, FID_NOP_POWER_STATE | FID_PLM_CONFIG | FID_PLM_WINDOW) {
                             self.fw.bg.signal(()); // what holds background work changed
                         }
@@ -1299,16 +1405,16 @@ impl Ssd {
             2 => self.nor.saved(),             // saved
             3 => {
                 return match FeatState::default().get(fid) {
-                    Some(_) => (NvmeStatus::SUCCESS, crate::featmisc::capabilities(fid).unwrap_or(u32::from(crate::savefeat::saveable(fid)) | 0b100)),
+                    Some(_) => (NvmeStatus::SUCCESS, misc_capabilities(fid).unwrap_or(u32::from(crate::savefeat::saveable(fid)) | 0b100)),
                     None => (NvmeStatus::INVALID_FIELD, 0),
                 };
             }
             _ => return (NvmeStatus::INVALID_FIELD, 0),
         };
         match fid {
-            crate::featmisc::FID_NS_ADMIN_LABEL => return self.get_ns_label(cmd, sel == 0).await,
-            crate::featmisc::FID_PERFORMANCE => return self.get_performance(cmd).await,
-            _ if !crate::featmisc::get_ok(fid, cmd) => return (NvmeStatus::INVALID_FIELD, 0),
+            FID_NS_ADMIN_LABEL => return self.get_ns_label(cmd, sel == 0).await,
+            FID_PERFORMANCE => return self.get_performance(cmd).await,
+            _ if !misc_get_ok(fid, cmd) => return (NvmeStatus::INVALID_FIELD, 0),
             _ => {}
         }
         if fid == FID_TEMP_THRESHOLD {

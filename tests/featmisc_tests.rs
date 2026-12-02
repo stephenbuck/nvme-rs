@@ -1,9 +1,19 @@
-//! The miscellaneous Set / Get Features (src/features/featmisc/): one test per feature identifier, plus the shared rules (no feature is
+//! The miscellaneous Set / Get Features (one module each in src/features/, dispatched in src/controller/admin.rs): one test per feature identifier, plus the shared rules (no feature is
 //! saveable, select 3 reports capabilities, a controller reset restores the defaults).
 //!
 //! Run:  cargo test --release --features sim --test featmisc_tests
 
-use ssd_dma_fw_embassy::featmisc::*;
+use ssd_dma_fw_embassy::admin::{is_misc_fid, MISC_FIDS};
+use ssd_dma_fw_embassy::eg_event::*;
+use ssd_dma_fw_embassy::iocs_profile::*;
+use ssd_dma_fw_embassy::lba_status_attrs::*;
+use ssd_dma_fw_embassy::nops::*;
+use ssd_dma_fw_embassy::ns_label::*;
+use ssd_dma_fw_embassy::performance::*;
+use ssd_dma_fw_embassy::plm::*;
+use ssd_dma_fw_embassy::power_loss::*;
+use ssd_dma_fw_embassy::sanitize_config::*;
+use ssd_dma_fw_embassy::spinup::*;
 use ssd_dma_fw_embassy::nvme::CW_SPARE;
 use ssd_dma_fw_embassy::{sim, AdminCmd, NvmeStatus, Ssd};
 

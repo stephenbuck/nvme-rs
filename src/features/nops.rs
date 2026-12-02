@@ -27,7 +27,7 @@ impl Ssd {
     /// Is non-urgent background work held right now (deterministic window, or a NOPS power state without the permissive mode)?
     pub(crate) fn bg_deferred(&self) -> bool {
         let f = self.nvme.features.borrow();
-        if f.plm_window() == super::WINDOW_DETERMINISTIC {
+        if f.plm_window() == super::plm::WINDOW_DETERMINISTIC {
             return true;
         }
         let ps = self.power_state_now() as usize;

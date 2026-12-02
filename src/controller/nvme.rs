@@ -1607,7 +1607,7 @@ pub fn for_each_builtin_feature(ver: NvmeVersion, f: &mut dyn FnMut(u8, u32)) {
 }
 
 fn for_each_feature_unfiltered(ver: NvmeVersion, f: &mut dyn FnMut(u8, u32)) {
-    for fid in crate::featmisc::MISC_FIDS {
+    for fid in crate::admin::MISC_FIDS {
         f(fid, FE_FSUPP);
     }
     #[cfg(feature = "fdp")]

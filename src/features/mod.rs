@@ -39,7 +39,16 @@ pub mod telemetry {
 pub mod errrec;
 pub mod idlists;
 pub mod logpages;
-pub mod featmisc;
+pub mod eg_event;
+pub mod iocs_profile;
+pub mod lba_status_attrs;
+pub mod nops;
+pub mod ns_label;
+pub mod performance;
+pub mod plm;
+pub mod power_loss;
+pub mod sanitize_config;
+pub mod spinup;
 #[cfg(feature = "fdp")]
 pub mod fdp;
 pub mod lbastatus;
