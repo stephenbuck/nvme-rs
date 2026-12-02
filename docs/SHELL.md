@@ -91,7 +91,7 @@ not compiled in is left out.  `help <category>` lists one with descriptions, `he
 
 ## Extended commands (part of the `shell` feature)
 
-`mod ext` in `src/console/shell.rs`, tests `tests/shell_ext_tests.rs`.  Destructive commands need the word `confirm` last.
+the extended commands in `src/console/shell.rs`, tests `tests/shell_ext_tests.rs`.  Destructive commands need the word `confirm` last.
 
 | Command | |
 |---|---|

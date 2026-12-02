@@ -85,7 +85,7 @@ smbus = ["mctp"]
 # Command shell (src/console/shell.rs): transport independent, it runs over any `ShellIo`.  The service supervisor (src/controller/supervisor.rs) is always built.
 # Off: the shell is compiled out (and with it the console transports below).
 shell = []
-# The shell includes the extended commands (`mod ext` in src/console/shell.rs, docs/SHELL.md): register / Identify / feature / log decoding, data path (read, write, verify, bench), latency, wear, tracing,
+# The shell includes the extended commands (src/console/shell.rs, docs/SHELL.md): register / Identify / feature / log decoding, data path (read, write, verify, bench), latency, wear, tracing,
 # fault injection, namespace management, aliases, history and completion.  They are part of `shell`; there is no separate feature.
 # UART console: the 16550 model and the shell on it (src/console/uart.rs, docs/UART.md).  Off: the module, its `Ssd` state, and the `uart` shell command are absent.
 uart = ["shell"]

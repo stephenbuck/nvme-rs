@@ -1094,7 +1094,7 @@ impl Ssd {
     }
 }
 
-// Shell command log and the `inject delay` fault (see `mod ext` in `console/shell.rs`): inert without `shell`.
+// Shell command log and the `inject delay` fault (see the extended commands in `console/shell.rs`): inert without `shell`.
 #[cfg(not(feature = "shell"))]
 impl Ssd {
     #[inline(always)]
