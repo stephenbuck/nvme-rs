@@ -1,0 +1,4 @@
+[env]
+# Test threads (and any std thread spawned without a size) get 8 MiB: several simulator tests keep a whole drive model on
+# the stack and overflowed the 2 MiB default, depending on the test order and inlining.
+RUST_MIN_STACK = "8388608"
