@@ -298,8 +298,12 @@ fn pool_is_shared_and_contention_is_counted() {
     let ssd = Ssd::new();
     let flat = ssd.host_alloc(16 * PAGE_SIZE);
     run(&ssd, async {
-        // more concurrent walks than pool pages: SSD_NUM_CTX workers, PRP_POOL_PAGES pool pages
-        assert!(std::hint::black_box(SSD_NUM_CTX) > PRP_POOL_PAGES);
+        // more concurrent walks than free pool pages: SSD_NUM_CTX workers share what the test leaves of the pool
+        let left = (SSD_NUM_CTX / 2).max(1);
+        let mut held = Vec::new();
+        for _ in 0..PRP_POOL_PAGES - left {
+            held.push(ssd.prp_pool_take().await);
+        }
         let len = 16 * PAGE_SIZE;
         let mut bufs = Vec::new();
         let mut tickets = Vec::new();
@@ -316,6 +320,8 @@ fn pool_is_shared_and_contention_is_counted() {
         assert_eq!(st.list_fetches, SSD_NUM_CTX as u64);
         assert_eq!(st.pool_max_in_use as usize, PRP_POOL_PAGES);
         assert!(st.pool_waits > 0, "{st:?}");
+        assert_eq!(ssd.prp_pool_free(), left);
+        drop(held);
         assert_eq!(ssd.prp_pool_free(), PRP_POOL_PAGES);
         for i in 0..SSD_NUM_CTX {
             assert_eq!(ssd.read(i as u64 * 16, 16, flat).await, Status::Success);

@@ -116,12 +116,16 @@ pub const LED_OFF_NS: u64 = 30_000_000; // minimum off time between blinks
 pub const ADMIN_QUEUE_DEPTH: usize = if cfg!(feature = "size-tiny") { 4 } else { 8 }; // admin SQ/CQ entries
 pub const MAX_IO_QUEUES: usize = if cfg!(feature = "size-tiny") { 4 } else { 16 }; // I/O queue pairs the controller supports (QIDs 1..=16), each with its own priority class
 pub const ADMIN_BUF_SIZE: usize = 4096; // largest admin data transfer (one page, staged in a PRP pool page)
+/// Largest admin data staged in adjacent PRP pool pages (Security Send / Receive, and every admin transfer built or parsed in
+/// place): two pages.  At least one pool page is left for the PRP list such a transfer may need.
+pub const ADMIN_XFER_MAX: usize = 2 * PAGE_SIZE;
+const _: () = assert!(ADMIN_XFER_MAX.div_ceil(PAGE_SIZE) < PRP_POOL_PAGES);
 /// One scratch page per worker (Compare / Verify read the media into it), right after the per-worker I/O staging buffers.
 /// (This place used to hold the admin staging buffer, which admin commands no longer use.)
 pub const SCRATCH_OFF: usize = SSD_NUM_CTX * MAX_XFER_BLOCKS * PAGE_SIZE;
 pub const SCRATCH_SIZE: usize = SSD_NUM_CTX * PAGE_SIZE;
 /// PRP list page pool: controller DRAM pages that PRP list pages are fetched into.
-pub const PRP_POOL_PAGES: usize = 4;
+pub const PRP_POOL_PAGES: usize = 8;
 /// Simple Copy staging: every source block is read here before anything is written (ranges may overlap the destination),
 /// so it holds the largest copy.  It is used inside one synchronous step (no await), so workers never share it at once.
 pub const COPY_OFF: usize = SCRATCH_OFF + SCRATCH_SIZE;

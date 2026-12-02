@@ -40,14 +40,13 @@
 #[cfg(feature = "host")]
 use alloc::vec;
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
+use core::cell::RefCell;
 
-use embassy_sync::channel::Channel;
 
-use crate::config::{DEV_DRAM_BASE, PAGE_SIZE, PRP_ENTRY_NS, PRP_LIST_SETUP_NS, PRP_POOL_OFF, PRP_POOL_PAGES};
+use crate::config::{PAGE_SIZE, PRP_ENTRY_NS, PRP_LIST_SETUP_NS, PRP_POOL_OFF, PRP_POOL_PAGES};
+use crate::pagepool::{PagePool, PageRun};
 use crate::dma_drv::DMA_CH_H2D;
 use crate::dma_hw::{DescChain, DescStatus, DmaDesc};
-use crate::fw::Rm;
 use crate::nvme::NvmeStatus;
 #[cfg(feature = "host")]
 use crate::nvme::NSID;
@@ -226,8 +225,7 @@ pub struct PrpStats {
 
 /// Controller state of the PRP engine: the pool and its counters.
 pub struct PrpState {
-    free: Channel<Rm, u8, PRP_POOL_PAGES>,
-    in_use: Cell<usize>,
+    pool: PagePool<PRP_POOL_PAGES>,
     stats: RefCell<PrpStats>,
 }
 
@@ -240,58 +238,31 @@ impl Default for PrpState {
 impl PrpState {
     #[must_use]
     pub fn new() -> Self {
-        let s = PrpState { free: Channel::new(), in_use: Cell::new(0), stats: RefCell::new(PrpStats::default()) };
-        for i in 0..PRP_POOL_PAGES {
-            let _ = s.free.try_send(i as u8);
-        }
-        s
+        PrpState { pool: PagePool::new(PRP_POOL_OFF), stats: RefCell::new(PrpStats::default()) }
     }
 
-    /// Take a pool page, waiting (FIFO) if all are in use.
+    /// Take a pool page, waiting if all are in use.
     pub(crate) async fn acquire(&self) -> PoolPage<'_> {
-        let idx = if let Ok(i) = self.free.try_receive() {
-            i
-        } else {
-            self.stats.borrow_mut().pool_waits += 1;
-            self.free.receive().await
-        };
-        self.in_use.set(self.in_use.get() + 1);
-        let mut st = self.stats.borrow_mut();
-        st.pool_max_in_use = st.pool_max_in_use.max(self.in_use.get() as u32);
-        PoolPage { pool: self, idx }
+        self.pool.acquire(1).await
+    }
+
+    /// Take a run of adjacent pool pages holding `len` bytes (at least one page), waiting until one is free.
+    pub(crate) async fn acquire_bytes(&self, len: usize) -> PoolPage<'_> {
+        self.pool.acquire(len.div_ceil(PAGE_SIZE).max(1)).await
     }
 
     /// Pool pages currently free.
     pub fn free_pages(&self) -> usize {
-        PRP_POOL_PAGES - self.in_use.get()
+        self.pool.free_pages()
     }
 
     pub fn stats(&self) -> PrpStats {
-        *self.stats.borrow()
+        PrpStats { pool_waits: self.pool.waits(), pool_max_in_use: self.pool.max_in_use() as u32, ..*self.stats.borrow() }
     }
 }
 
-/// A pool page on loan; returned to the pool when dropped.
-pub(crate) struct PoolPage<'a> {
-    pool: &'a PrpState,
-    idx: u8,
-}
-
-impl PoolPage<'_> {
-    pub(crate) fn dev_off(&self) -> usize {
-        PRP_POOL_OFF + self.idx as usize * PAGE_SIZE
-    }
-    pub(crate) fn dev_addr(&self) -> u64 {
-        DEV_DRAM_BASE + self.dev_off() as u64
-    }
-}
-
-impl Drop for PoolPage<'_> {
-    fn drop(&mut self) {
-        self.pool.in_use.set(self.pool.in_use.get() - 1);
-        let _ = self.pool.free.try_send(self.idx);
-    }
-}
+/// Pool pages on loan (one page, or a run of adjacent pages); returned to the pool when dropped.
+pub type PoolPage<'a> = PageRun<'a, PRP_POOL_PAGES>;
 
 // ---------------------------------------------------------------------------
 // Firmware: resolve PRPs
@@ -351,6 +322,12 @@ impl Ssd {
     /// PRP list pool pages not currently on loan.
     pub fn prp_pool_free(&self) -> usize {
         self.prp.free_pages()
+    }
+
+    /// Take a pool page (waiting if none is free) and hold it until the result is dropped: lets a test leave the workers fewer pages.
+    #[cfg(feature = "host")]
+    pub async fn prp_pool_take(&self) -> PoolPage<'_> {
+        self.prp.acquire().await
     }
 
     /// Resolve `prp1` / `prp2` for a transfer of `len` bytes into a [`PageList`],

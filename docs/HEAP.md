@@ -193,7 +193,7 @@ Removing the box needs a generic (non-`dyn`) media type or a per-worker future s
 
 The harness's "firmware" attribution matches on task names that also appear in the `Join` type names, so a host helper polled inside the firmware future can be counted; the `ALLOC_BT=1` environment variable prints where each allocation comes from.  Check any non-zero row that way before acting on it.
 
-**Does the PRP pool fit?**  The pool (`PRP_POOL_PAGES` = 4 pages of controller DRAM, FIFO, `acquire().await`) hands out whole 4 KiB pages that live for one command's DMA.  It fits transient page-sized buffers and nothing smaller.  Of the remaining allocators:
+**Does the PRP pool fit?**  The pool (`PRP_POOL_PAGES` = 8 pages of controller DRAM, FIFO, `acquire().await`) hands out whole 4 KiB pages that live for one command's DMA.  It fits transient page-sized buffers and nothing smaller.  Of the remaining allocators:
 
 - `Ssd::staging` copies up to a worker staging buffer.  The Execute code only reads the copy (ranges, then program data).  A fix needs no pool: read from `mem.dev` under the borrow, or copy the (small) range descriptors into a `SmallVec` and take the program data by slice.  The borrow would have to be dropped before any `await`; that needs checking, not assumed.
 - The PMR undo log is a fixed-limit list (`UNDO_MAX` = 256) of small entries.  A fixed array in `PmrState` (or a ring) removes the allocation; a pool adds nothing, since a page per entry would waste 4 KiB for a few bytes.

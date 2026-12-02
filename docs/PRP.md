@@ -14,7 +14,7 @@ may sit anywhere in its page; the list runs to the page end and, if more entries
 is a pointer to the next list page** (page aligned). List entries are page aligned.
 
 ## Resolve: `Ssd::prp_resolve(prp1, prp2, len) -> PageList`
-Each list page is DMA-ed (H2D channel) into a page of the **PRP page pool** — `PRP_POOL_PAGES` (4) pages of controller
+Each list page is DMA-ed (H2D channel) into a page of the **PRP page pool** — `PRP_POOL_PAGES` (8) pages of controller
 DRAM after the admin buffer — decoded (`PRP_LIST_SETUP_NS` + `PRP_ENTRY_NS` per entry) and returned to the pool. A walk
 holds only one pool page at a time, so the pool cannot deadlock; with more concurrent walks than pages (there are 8
 workers) the extra ones wait FIFO (`PrpStats::pool_waits`). Pages return to the pool on every exit path, errors included.

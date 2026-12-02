@@ -22,6 +22,9 @@ use crate::nvme::*;
 use crate::system::Ssd;
 use crate::types::*;
 
+/// Largest Security Send / Receive transfer (staged in adjacent PRP pool pages); also the advertised MaxComPacketSize.
+pub const SEC_XFER_MAX: usize = ADMIN_XFER_MAX;
+
 pub const SECP_INFO: u8 = 0x00;
 pub const SECP_TCG: u8 = 0x01;
 /// Security protocol 02h (IEEE 1667 / Block SID): ComID 0005h carries the Block SID Authentication command.
@@ -776,7 +779,7 @@ impl Ssd {
         let secp = (cmd.cdw10 >> 24) as u8;
         let spsp = (cmd.cdw10 >> 8) as u16;
         let tl = cmd.cdw11 as usize;
-        if secp == SECP_BLOCK_SID && spsp == SPSP_BLOCK_SID && tl > 0 && tl <= ADMIN_BUF_SIZE {
+        if secp == SECP_BLOCK_SID && spsp == SPSP_BLOCK_SID && tl > 0 && tl <= SEC_XFER_MAX {
             // Block SID Authentication: bit 0 of the first byte asks for the block
             return match self.admin_data_in_secret(cmd.prp1, cmd.prp2, tl, |d| d.first().copied()).await {
                 Ok(first) => {
@@ -788,7 +791,7 @@ impl Ssd {
                 Err(st) => (st, 0),
             };
         }
-        if secp != SECP_TCG || spsp != COMID_BASE || tl == 0 || tl > ADMIN_BUF_SIZE {
+        if secp != SECP_TCG || spsp != COMID_BASE || tl == 0 || tl > SEC_XFER_MAX {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
         // the ComPacket is parsed and executed straight out of the pool page (the TPer state does not touch `mem`);
@@ -821,11 +824,11 @@ impl Ssd {
         let secp = (cmd.cdw10 >> 24) as u8;
         let spsp = (cmd.cdw10 >> 8) as u16;
         let al = cmd.cdw11 as usize;
-        if al == 0 || al > ADMIN_BUF_SIZE {
+        if al == 0 || al > SEC_XFER_MAX {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
-        // the response is assembled in a PRP pool page (no heap buffer) and DMAed from there
-        let page = self.admin_page_begin().await;
+        // the response is assembled in adjacent PRP pool pages, as many as the allocation length needs (no heap buffer), and DMAed from there
+        let page = self.admin_pages_begin(al).await;
         let _wipe = self.wipe_guard(&page); // the page is zeroed after the transfer, whatever happens
         let n = match (secp, spsp) {
             (SECP_INFO, 0) => self.admin_page_with(&page, |w| {
@@ -885,7 +888,7 @@ impl Ssd {
                     return Some(wrap_compacket(COMID_BASE, 0, 0, &tok_status(Enc::new().start_list().end_list(), MS_INVALID_PARAMETER)));
                 }
                 match method {
-                    UID_M_PROPERTIES => (0, 0, tok_status(Enc::new().start_list().start_list().tok(T_START_NAME).bytes(b"MaxComPacketSize").int(2048).tok(T_END_NAME).tok(T_START_NAME).bytes(b"MaxPacketSize").int(2028).tok(T_END_NAME).tok(T_START_NAME).bytes(b"MaxIndTokenSize").int(1992).tok(T_END_NAME).tok(T_START_NAME).bytes(b"MaxPackets").int(1).tok(T_END_NAME).tok(T_START_NAME).bytes(b"MaxSubpackets").int(1).tok(T_END_NAME).tok(T_START_NAME).bytes(b"MaxMethods").int(1).tok(T_END_NAME).end_list().end_list(), MS_OK)),
+                    UID_M_PROPERTIES => (0, 0, tok_status(Enc::new().start_list().start_list().tok(T_START_NAME).bytes(b"MaxComPacketSize").int(SEC_XFER_MAX as u64).tok(T_END_NAME).tok(T_START_NAME).bytes(b"MaxPacketSize").int(SEC_XFER_MAX as u64 - 20).tok(T_END_NAME).tok(T_START_NAME).bytes(b"MaxIndTokenSize").int(SEC_XFER_MAX as u64 - 56).tok(T_END_NAME).tok(T_START_NAME).bytes(b"MaxPackets").int(1).tok(T_END_NAME).tok(T_START_NAME).bytes(b"MaxSubpackets").int(1).tok(T_END_NAME).tok(T_START_NAME).bytes(b"MaxMethods").int(1).tok(T_END_NAME).end_list().end_list(), MS_OK)),
                     UID_M_START_SESSION => match start_session(&mut o, &args) {
                         Ok((ssn, host_sn)) => {
                             let e = Enc::new().tok(T_CALL).uid(UID_SMUID).uid(UID_M_SYNC_SESSION).start_list().int(host_sn as u64).int(ssn as u64).end_list().tok(T_END_DATA).start_list().int(0).int(0).int(0).end_list();
@@ -1674,6 +1677,7 @@ impl Ssd {
         self.host_copy_in(buf, data);
         let mut c = AdminCmd { opcode: OP_SECURITY_SEND, ..Default::default() };
         c.prp1 = buf;
+        c.prp2 = if data.len() > PAGE_SIZE { buf + PAGE_SIZE as u64 } else { 0 }; // the admin buffer is two contiguous pages
         c.cdw10 = (secp as u32) << 24 | (spsp as u32) << 8;
         c.cdw11 = data.len() as u32;
         let st = self.admin(c).await.status;
@@ -1688,6 +1692,7 @@ impl Ssd {
         self.host_fill(buf, len, 0);
         let mut c = AdminCmd { opcode: OP_SECURITY_RECEIVE, ..Default::default() };
         c.prp1 = buf;
+        c.prp2 = if len > PAGE_SIZE { buf + PAGE_SIZE as u64 } else { 0 };
         c.cdw10 = (secp as u32) << 24 | (spsp as u32) << 8;
         c.cdw11 = len as u32;
         let r = self.admin(c).await;
@@ -1713,7 +1718,7 @@ impl Ssd {
         if !st.is_success() {
             return Err(st);
         }
-        let r = self.security_receive(SECP_TCG, COMID_BASE, 2048).await?;
+        let r = self.security_receive(SECP_TCG, COMID_BASE, SEC_XFER_MAX).await?;
         Ok(unwrap_compacket(&r).map(|x| x.3).unwrap_or_default())
     }
 

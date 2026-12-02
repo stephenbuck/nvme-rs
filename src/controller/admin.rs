@@ -677,17 +677,24 @@ impl Ssd {
     /// Take a zeroed PRP pool page to assemble an admin command's output in (no heap buffer).  Hand it to
     /// [`admin_page_send`](Self::admin_page_send) with the number of bytes written; the page returns to the pool when dropped.
     pub(crate) async fn admin_page_begin(&self) -> crate::prp::PoolPage<'_> {
-        let page = self.prp.acquire().await;
+        self.admin_pages_begin(PAGE_SIZE).await
+    }
+
+    /// [`admin_page_begin`](Self::admin_page_begin) for output of up to `len` bytes: a zeroed run of adjacent pool pages
+    /// (at most [`ADMIN_XFER_MAX`]).
+    pub(crate) async fn admin_pages_begin(&self, len: usize) -> crate::prp::PoolPage<'_> {
+        assert!(len <= ADMIN_XFER_MAX);
+        let page = self.prp.acquire_bytes(len).await;
         let o = page.dev_off();
-        self.mem.borrow_mut().dev[o..o + PAGE_SIZE].fill(0);
+        self.mem.borrow_mut().dev[o..o + page.len()].fill(0);
         page
     }
 
-    /// The bytes of a pool page (for building output in place; do not call other code that borrows `mem` meanwhile).
+    /// The bytes of a pool page or run (for building output in place; do not call other code that borrows `mem` meanwhile).
     pub(crate) fn admin_page_with<R>(&self, page: &crate::prp::PoolPage<'_>, f: impl FnOnce(&mut PageW<'_>) -> R) -> R {
         let o = page.dev_off();
         let mut m = self.mem.borrow_mut();
-        let mut w = PageW::new(&mut m.dev[o..o + PAGE_SIZE]);
+        let mut w = PageW::new(&mut m.dev[o..o + page.len()]);
         f(&mut w)
     }
 
@@ -714,21 +721,18 @@ impl Ssd {
         self.admin_page_send(&page, prp1, prp2, n).await
     }
 
-    /// DMA `data` (a slice built elsewhere, at most one page) to the host buffer given by `prp1` / `prp2` through a pool page.
+    /// DMA `data` (a slice built elsewhere, at most [`ADMIN_XFER_MAX`]) to the host buffer given by `prp1` / `prp2` through pool pages.
     pub(crate) async fn admin_data_out(&self, prp1: u64, prp2: u64, data: &[u8]) -> Result<(), NvmeStatus> {
-        assert!(data.len() <= PAGE_SIZE);
-        self.admin_page_out(prp1, prp2, |w| {
-            w.bytes(data);
-            Ok(())
-        })
-        .await
+        let page = self.admin_pages_begin(data.len()).await;
+        self.admin_page_with(&page, |w| w.bytes(data));
+        self.admin_page_send(&page, prp1, prp2, data.len()).await
     }
 
-    /// DMA `len` bytes (at most one page) from the host buffer given by `prp1` / `prp2` into a PRP pool page and run `f` on
-    /// them in place: no heap buffer.  `f` must not touch `Ssd::mem` (it is borrowed) and cannot await.
+    /// DMA `len` bytes (at most [`ADMIN_XFER_MAX`]) from the host buffer given by `prp1` / `prp2` into adjacent PRP pool pages and
+    /// run `f` on them in place: no heap buffer.  `f` must not touch `Ssd::mem` (it is borrowed) and cannot await.
     pub(crate) async fn admin_data_in_with<R>(&self, prp1: u64, prp2: u64, len: usize, f: impl FnOnce(&[u8]) -> R) -> Result<R, NvmeStatus> {
-        assert!(len <= PAGE_SIZE);
-        let page = self.prp.acquire().await;
+        assert!(len <= ADMIN_XFER_MAX);
+        let page = self.prp.acquire_bytes(len).await;
         if len > 0 {
             // (the pool page is held while the PRP list, which may need a pool page of its own, is fetched)
             let pl = self.prp_resolve(prp1, prp2, len).await?;
@@ -739,12 +743,12 @@ impl Ssd {
         Ok(f(&m.dev[o..o + len]))
     }
 
-    /// DMA `len` bytes (at most one page) from the host buffer into a PRP pool page and hand the page back, so the caller can
-    /// work on the bytes in place (`dev_off()`) and reuse the page for a reply.
+    /// DMA `len` bytes (at most [`ADMIN_XFER_MAX`]) from the host buffer into adjacent PRP pool pages and hand them back, so the
+    /// caller can work on the bytes in place (`dev_off()`) and reuse the pages for a reply.
     #[cfg(feature = "vendor")]
     pub(crate) async fn admin_data_in_hold(&self, prp1: u64, prp2: u64, len: usize) -> Result<crate::prp::PoolPage<'_>, NvmeStatus> {
-        assert!(len <= PAGE_SIZE);
-        let page = self.prp.acquire().await;
+        assert!(len <= ADMIN_XFER_MAX);
+        let page = self.prp.acquire_bytes(len).await;
         if len > 0 {
             let pl = self.prp_resolve(prp1, prp2, len).await?;
             self.dma.transfer(DMA_CH_H2D, &pl.descs_in(0, len, page.dev_addr())).await.map_err(|_| NvmeStatus::DATA_TRANSFER_ERROR)?;
@@ -756,15 +760,15 @@ impl Ssd {
     /// dropped).  Declare it after the page so it runs before the page goes back to the pool.
     #[cfg(feature = "tcg")]
     pub(crate) fn wipe_guard<'a>(&'a self, page: &crate::prp::PoolPage<'_>) -> PageWipe<'a> {
-        PageWipe { ssd: self, off: page.dev_off() }
+        PageWipe { ssd: self, off: page.dev_off(), len: page.len() }
     }
 
-    /// [`admin_data_in_with`](Self::admin_data_in_with) for secret data (Security Send): the pool page is zeroed when
+    /// [`admin_data_in_with`](Self::admin_data_in_with) for secret data (Security Send): the pool pages are zeroed when
     /// `f` is done, and also when the transfer fails or the command is dropped.
     #[cfg(feature = "tcg")]
     pub(crate) async fn admin_data_in_secret<R>(&self, prp1: u64, prp2: u64, len: usize, f: impl FnOnce(&[u8]) -> R) -> Result<R, NvmeStatus> {
-        assert!(len <= PAGE_SIZE);
-        let page = self.prp.acquire().await;
+        assert!(len <= ADMIN_XFER_MAX);
+        let page = self.prp.acquire_bytes(len).await;
         let _wipe = self.wipe_guard(&page);
         if len > 0 {
             let pl = self.prp_resolve(prp1, prp2, len).await?;
@@ -1301,16 +1305,16 @@ impl Ssd {
             }
             _ => return (NvmeStatus::INVALID_FIELD, 0),
         };
-        if fid == FID_TEMP_THRESHOLD {
-            let tmpsel = ((cmd.cdw11 >> 16) & 0xF) as usize;
-            let thsel = (cmd.cdw11 >> 20) & 3;
-            if tmpsel > 1 || thsel > 1 {
         match fid {
             crate::featmisc::FID_NS_ADMIN_LABEL => return self.get_ns_label(cmd, sel == 0).await,
             crate::featmisc::FID_PERFORMANCE => return self.get_performance(cmd).await,
             _ if !crate::featmisc::get_ok(fid, cmd) => return (NvmeStatus::INVALID_FIELD, 0),
             _ => {}
         }
+        if fid == FID_TEMP_THRESHOLD {
+            let tmpsel = ((cmd.cdw11 >> 16) & 0xF) as usize;
+            let thsel = (cmd.cdw11 >> 20) & 3;
+            if tmpsel > 1 || thsel > 1 {
                 return (NvmeStatus::INVALID_FIELD, 0);
             }
             let v = if thsel == 0 { src.temp_over[tmpsel] } else { src.temp_under[tmpsel] };
@@ -1965,7 +1969,7 @@ impl Ssd {
     /// A host buffer reserved for the convenience helpers below.
     pub(crate) fn admin_buf(&self) -> u64 {
         if let Some(a) = self.nvme.host_buf.get() { a } else {
-            let a = self.host_alloc(ADMIN_BUF_SIZE);
+            let a = self.host_alloc(ADMIN_XFER_MAX); // contiguous: PRP2 = the second page
             self.nvme.host_buf.set(Some(a));
             a
         }
@@ -2202,6 +2206,7 @@ impl Ssd {
 pub(crate) struct PageWipe<'a> {
     ssd: &'a Ssd,
     off: usize,
+    len: usize,
 }
 
 #[cfg(feature = "tcg")]
@@ -2209,7 +2214,7 @@ impl Drop for PageWipe<'_> {
     fn drop(&mut self) {
         // (skipped only if `mem` is borrowed at this very moment, which no caller does)
         if let Ok(mut m) = self.ssd.mem.try_borrow_mut() {
-            crate::types::wipe(&mut m.dev[self.off..self.off + PAGE_SIZE]);
+            crate::types::wipe(&mut m.dev[self.off..self.off + self.len]);
         }
     }
 }

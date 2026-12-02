@@ -105,7 +105,7 @@ fn properties() {
     run(&ssd, async {
         let p = ssd.opal_properties().await.unwrap();
         let get = |k: &str| p.iter().find(|(n, _)| n == k).map(|x| x.1);
-        assert_eq!(get("MaxComPacketSize"), Some(2048));
+        assert_eq!(get("MaxComPacketSize"), Some(SEC_XFER_MAX as u64));
         assert_eq!(get("MaxMethods"), Some(1));
     });
 }
@@ -608,5 +608,27 @@ fn erases_wait_for_the_commit() {
         assert_eq!(get(&ssd, 100, 1).await, (Status::Success, 0x5A), "not yet");
         ssd.opal_end_transaction(&s, true).await.unwrap();
         assert_eq!(get(&ssd, 100, 1).await, (Status::Success, 0), "committed: erased");
+    });
+}
+
+#[test]
+fn security_send_and_receive_take_up_to_8_kib() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        assert_eq!(SEC_XFER_MAX, 8192);
+        // an 8 KiB Block SID payload: two adjacent pool pages, parsed in place
+        let mut d = vec![0u8; SEC_XFER_MAX];
+        d[0] = 1;
+        assert_eq!(ssd.security_send(SECP_BLOCK_SID, SPSP_BLOCK_SID, &d).await, NvmeStatus::SUCCESS);
+        assert_eq!(ssd.security_send(SECP_BLOCK_SID, SPSP_BLOCK_SID, &[1; SEC_XFER_MAX + 1]).await, NvmeStatus::INVALID_FIELD, "over 8 KiB");
+        // an 8 KiB allocation length: the Level 0 header and features, the rest zero
+        let r = ssd.security_receive(SECP_TCG, 1, SEC_XFER_MAX).await.unwrap();
+        assert_eq!(r.len(), SEC_XFER_MAX);
+        let l0 = parse_level0(&r);
+        assert!(l0.tper);
+        assert!(l0.sid_blocked, "the 8 KiB Block SID payload was acted on");
+        assert!(r[PAGE_SIZE..].iter().all(|&b| b == 0));
+        assert_eq!(ssd.security_receive(SECP_TCG, 1, SEC_XFER_MAX + 1).await.unwrap_err(), NvmeStatus::INVALID_FIELD);
+        assert_eq!(ssd.prp_pool_free(), PRP_POOL_PAGES, "the runs went back to the pool");
     });
 }
