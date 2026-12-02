@@ -1928,7 +1928,7 @@ mod ext {
         #[cfg(all(feature = "kv", feature = "host"))]
         async fn sh_kv_cmd(&self, a: &[&str], o: &mut ShellOut) {
             use crate::kv::{SO_ONLY_IF_EXISTS, SO_ONLY_IF_NEW};
-            const USAGE: &str = "usage: kv                              counters\n       kv put [-n|-e] <key> <text...>   store text (-n only if new, -e only if it exists)\n       kv putx [-n|-e] <key> <hex>      store bytes given in hex\n       kv putp <key> <byte|inc|rand> <len>  store a patterned value of len bytes\n       kv get <key>                     show a value\n       kv del <key>                     delete a key\n       kv exists <key>\n       kv list [-v] [prefix] [from <n>] keys in order, -v adds each value (first 16 B); from <n> pages\n       kv fill <n> [len]                keys k0000.. with an incrementing pattern\n       kv clear confirm                 delete every key\nkey: up to 16 bytes of text, or 0x and hex digits\n";
+            const USAGE: &str = "usage: kv                              counters\n       kv put [-n|-e] <key> <text...>   store text (-n only if new, -e only if it exists)\n       kv putx [-n|-e] <key> <hex>      store bytes given in hex\n       kv putp <key> <byte|inc|rand> <len>  store a patterned value of len bytes\n       kv get <key>                     show a value\n       kv del <key>                     delete a key\n       kv exists <key>\n       kv list [-k] [prefix] [from <n>] keys and values (first 16 B) in order, -k keys only; from <n> pages\n       kv fill <n> [len]                keys k0000.. with an incrementing pattern\n       kv clear confirm                 delete every key\nkey: up to 16 bytes of text, or 0x and hex digits\n";
             let mut kb = [0u8; KV_MAX_KEY_LEN];
             let (sub, mut rest) = (a[0], &a[1..]);
             let mut so = 0u32;
@@ -2014,14 +2014,15 @@ mod ext {
                     }
                 }
                 ("list", _) => {
-                    // kv list [-v] [prefix] [from <n>]
+                    // kv list [-k] [prefix] [from <n>]: keys with their values unless -k (-v, the old switch for values, is accepted)
                     const PREVIEW: usize = 16;
                     const PAGE: usize = 40;
-                    let (mut verbose, mut prefix, mut from) = (false, &[][..], 0usize);
+                    let (mut verbose, mut prefix, mut from) = (true, &[][..], 0usize);
                     let mut it = rest.iter();
                     while let Some(&t) = it.next() {
                         match t {
                             "-v" => verbose = true,
+                            "-k" => verbose = false,
                             "from" => match it.next().and_then(|s| num(s)) {
                                 Some(v) => from = v as usize,
                                 None => return o.push_str(USAGE),
@@ -2060,7 +2061,7 @@ mod ext {
                         next += 1;
                     }
                     if next < total {
-                        w!(o, "  ... {} more (kv list{} from {next})\n", total - next, if verbose { " -v" } else { "" });
+                        w!(o, "  ... {} more (kv list{} from {next})\n", total - next, if verbose { "" } else { " -k" });
                     }
                     if from > 0 {
                         w!(o, "{total} key(s) matching, shown from #{from} (positions move if keys change between calls)\n");

@@ -70,20 +70,24 @@ fn list_with_values_and_paging() {
         ssd.shell_exec("kv put apple red fruit").await;
         ssd.shell_exec("kv putx 0x01 00ff10").await;
         ssd.shell_exec("kv putp longval inc 100").await;
-        let l = ssd.shell_exec("kv list -v").await;
+        let l = ssd.shell_exec("kv list").await;
         assert!(l.contains("apple  (9 B) red fruit"), "{l}");
         assert!(l.contains("0x01  (3 B) 0x00ff10"), "{l}");
         assert!(l.contains("longval  (100 B) 0x000102030405060708090a0b0c0d0e0f..."), "{l}");
         assert!(l.contains("3 key(s)"), "{l}");
         // prefix and paging
-        let p = ssd.shell_exec("kv list -v long").await;
+        let p = ssd.shell_exec("kv list long").await;
         assert!(p.contains("longval") && !p.contains("apple") && p.contains("1 key(s)"), "{p}");
         ssd.shell_exec("kv fill 50 8").await;
-        let first = ssd.shell_exec("kv list -v k").await;
-        assert!(first.contains("k0000  (8 B)") && first.contains("... 10 more (kv list -v from 40)"), "{first}");
-        let next = ssd.shell_exec("kv list -v k from 40").await;
+        let first = ssd.shell_exec("kv list k").await;
+        assert!(first.contains("k0000  (8 B)") && first.contains("... 10 more (kv list from 40)"), "{first}");
+        let next = ssd.shell_exec("kv list k from 40").await;
         assert!(next.contains("k0049  (8 B)") && next.contains("50 key(s) matching, shown from #40"), "{next}");
         assert!(!next.contains("more ("), "{next}");
+        // -k: keys only; -v (values, now the default) still accepted
+        let keys = ssd.shell_exec("kv list -k k").await;
+        assert!(keys.contains("  k0000\n") && !keys.contains("(8 B)") && keys.contains("... 10 more (kv list -k from 40)"), "{keys}");
+        assert!(ssd.shell_exec("kv list -v long").await.contains("longval  (100 B)"));
         assert!(ssd.shell_exec("kv list from").await.contains("usage"));
         assert!(ssd.shell_exec("kv list a b").await.contains("usage"));
     });

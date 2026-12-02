@@ -51,7 +51,7 @@ creates one.  On real hardware, give `shell_run` a UART implementing `ShellIo`.
 | `kv putp <key> <byte\|inc\|rand> <len>` | store a patterned value of `len` bytes |
 | `kv get <key>` | show a value (text, or a hexdump of the first 128 bytes) and its size |
 | `kv del <key>`, `kv exists <key>` | delete a key; test for it |
-| `kv list [-v] [prefix] [from <n>]` | keys in order (40 per page), with the count; `-v` adds each value's size and first 16 bytes; `from <n>` shows the next page |
+| `kv list [-k] [prefix] [from <n>]` | keys in order (40 per page) with each value's size and first 16 bytes, and the count; `-k` lists keys only; `from <n>` shows the next page |
 | `kv fill <n> [len]` | store keys `k0000`.. with an incrementing pattern |
 | `kv clear confirm` | delete every key |
 
