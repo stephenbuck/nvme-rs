@@ -39,7 +39,6 @@ slow but tiny: the right trade for firmware without a table in flash; a table va
 
 | Item | Copies |
 |---|---|
-| `buf_off(id)`, `buf_dev(id)` (per-worker staging buffer offsets) | `controller/fw.rs:256, 264` and `cmdset/compute.rs:280, 283` (identical) |
 | `fail(s) -> IoRes` (`(Status::Other(s), 0, 0)`) | `cmdset/compute.rs:862`, `kv.rs:339`, `zns.rs:501` |
 | `put_str` / `get_str` fixed width ASCII fields | one copy, in `nvme.rs` |
 

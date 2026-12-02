@@ -30,7 +30,7 @@ use alloc::boxed::Box;
 use alloc::vec;
 
 use crate::config::*;
-use crate::fw::{buf_off, scratch_off};
+use crate::fw::scratch_off;
 use crate::nvme::*;
 use crate::system::Ssd;
 use crate::types::*;
@@ -247,7 +247,7 @@ impl Ssd {
         let m = &mut *m;
         let so = scratch_off(id);
         for i in 0..n {
-            let data = &m.dev[buf_off(id) + i * PAGE_SIZE..buf_off(id) + (i + 1) * PAGE_SIZE];
+            let data = &m.dev[self.buf_off(id) + i * PAGE_SIZE..self.buf_off(id) + (i + 1) * PAGE_SIZE];
             let mut md = [0u8; MD_MAX];
             if let Some(h) = host {
                 md[..ms].copy_from_slice(&m.host[h + i * ms..h + (i + 1) * ms]);
@@ -299,7 +299,7 @@ impl Ssd {
         let mut m = self.mem.borrow_mut();
         let m = &mut *m;
         for i in 0..n {
-            let data = &m.dev[buf_off(id) + i * PAGE_SIZE..buf_off(id) + (i + 1) * PAGE_SIZE];
+            let data = &m.dev[self.buf_off(id) + i * PAGE_SIZE..self.buf_off(id) + (i + 1) * PAGE_SIZE];
             let mut md = [0u8; MD_MAX];
             self.md_get((sqe.lba + i as u64) as u32, fmt, &mut md);
             if fmt.pi_on() && status == Status::Success {

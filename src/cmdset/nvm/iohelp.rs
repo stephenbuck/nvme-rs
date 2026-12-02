@@ -1,6 +1,6 @@
 //! DMA helpers shared by the I/O command sets (NVM, KV, ZNS, computational storage, vendor): host buffer <-> a worker's staging buffer.
 
-use crate::controller::fw::{buf_dev, fail, IoRes};
+use crate::controller::fw::{fail, IoRes};
 use crate::nvme::*;
 use crate::dma_drv::{DMA_CH_D2H, DMA_CH_H2D};
 use crate::system::Ssd;
@@ -14,7 +14,7 @@ impl Ssd {
             return Ok(());
         }
         let pl = self.sqe_pages(sqe, len).await?;
-        self.dma.transfer(DMA_CH_H2D, &pl.descs_in(0, len, buf_dev(id))).await.map_err(|_| Status::DmaError)
+        self.dma.transfer(DMA_CH_H2D, &pl.descs_in(0, len, self.buf_dev(id))).await.map_err(|_| Status::DmaError)
     }
 
     /// This worker's staging buffer (`len` bytes) -> host buffer of `sqe`.
@@ -24,7 +24,7 @@ impl Ssd {
             return Ok(());
         }
         let pl = self.sqe_pages(sqe, len).await?;
-        self.dma.transfer(DMA_CH_D2H, &pl.descs_out(0, len, buf_dev(id))).await.map_err(|_| Status::DmaError)
+        self.dma.transfer(DMA_CH_D2H, &pl.descs_out(0, len, self.buf_dev(id))).await.map_err(|_| Status::DmaError)
     }
 
     /// Entry point from the firmware worker for the commands of the extra namespaces: computational storage (Execute Program, SLM access),

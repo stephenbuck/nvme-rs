@@ -46,7 +46,7 @@ use alloc::vec::Vec;
 use crate::config::*;
 use crate::dma_drv::{DMA_CH_D2H, DMA_CH_H2D};
 use embassy_sync::signal::Signal;
-use crate::fw::{buf_dev, buf_off, Rm};
+use crate::fw::Rm;
 use crate::nvme::*;
 use crate::system::Ssd;
 use crate::types::*;
@@ -628,11 +628,11 @@ impl Ssd {
                 Ok(p) => p,
                 Err(s) => return (s, now),
             };
-            if self.dma.transfer(DMA_CH_H2D, &pages.descs_in(0, want, buf_dev(id))).await.is_err() {
+            if self.dma.transfer(DMA_CH_H2D, &pages.descs_in(0, want, self.buf_dev(id))).await.is_err() {
                 return (Status::DmaError, now);
             }
             let m = self.mem.borrow();
-            data[..want].copy_from_slice(&m.dev[buf_off(id)..buf_off(id) + want]);
+            data[..want].copy_from_slice(&m.dev[self.buf_off(id)..self.buf_off(id) + want]);
         }
         let host = self.rsv_host_of(sqe.qid);
         let r = &self.nvme.rsv;
@@ -866,7 +866,7 @@ impl Ssd {
             };
             let total = hdr + esz * n.regs.len();
             let mut m = self.mem.borrow_mut();
-            let o = buf_off(id);
+            let o = self.buf_off(id);
             let b = &mut m.dev[o..o + total.max(want as usize)]; // the rest of the requested length reads as zeros
             b.fill(0);
             b[0..4].copy_from_slice(&n.gen.to_le_bytes());
@@ -891,7 +891,7 @@ impl Ssd {
             Ok(p) => p,
             Err(s) => return (s, now),
         };
-        if self.dma.transfer(DMA_CH_D2H, &pages.descs_out(0, want as usize, buf_dev(id))).await.is_err() {
+        if self.dma.transfer(DMA_CH_D2H, &pages.descs_out(0, want as usize, self.buf_dev(id))).await.is_err() {
             return (Status::DmaError, now);
         }
         self.nvme.rsv.bump(|s| s.reports += 1);

@@ -88,7 +88,14 @@ pub const WL_ERASE_INTERVAL: u32 = 8; // min block erases between two WL moves
 // ---- Firmware queues / buffers ---------------------------------------------
 pub const QUEUE_DEPTH: usize = if cfg!(feature = "size-tiny") { 8 } else { 32 }; // SQ/CQ entries (power of two)
 pub const SSD_NUM_CTX: usize = if cfg!(feature = "size-tiny") { 2 } else if cfg!(feature = "size-psram") { 4 } else { 8 }; // max commands executing concurrently (at most 8: the worker task pool)
-pub const MAX_XFER_BLOCKS: usize = if cfg!(feature = "size-tiny") { 4 } else if cfg!(feature = "size-psram") { 8 } else { 16 }; // max LBAs per READ/WRITE command (a power of two: MDTS)
+/// Most pages of the NVM staging pool one I/O command stages its data in: the configurable maximum transfer of an NVM command.
+pub const NVM_STAGE_MAX_PAGES: usize = if cfg!(feature = "size-tiny") { 4 } else if cfg!(feature = "size-psram") { 8 } else { 16 };
+/// NVM staging pool: controller DRAM pages shared by the running I/O commands, each taking a run of adjacent pages sized to its
+/// data (at most [`NVM_STAGE_MAX_PAGES`]) for as long as it runs.  The default lets every worker hold a full-size run at once;
+/// fewer pages make large commands wait for each other.
+pub const NVM_STAGE_POOL_PAGES: usize = SSD_NUM_CTX * NVM_STAGE_MAX_PAGES;
+pub const MAX_XFER_BLOCKS: usize = NVM_STAGE_MAX_PAGES; // max LBAs per READ/WRITE command (a power of two: MDTS)
+const _: () = assert!(MAX_XFER_BLOCKS.is_power_of_two() && NVM_STAGE_MAX_PAGES <= NVM_STAGE_POOL_PAGES);
 pub const WRITE_BUF_SLOTS: usize = SSD_NUM_CTX * MAX_XFER_BLOCKS; // DRAM write cache
 
 // ---- Bus address map seen by the DMA engine --------------------------------
@@ -120,9 +127,9 @@ pub const ADMIN_BUF_SIZE: usize = 4096; // largest admin data transfer (one page
 /// place): two pages.  At least one pool page is left for the PRP list such a transfer may need.
 pub const ADMIN_XFER_MAX: usize = 2 * PAGE_SIZE;
 const _: () = assert!(ADMIN_XFER_MAX.div_ceil(PAGE_SIZE) < PRP_POOL_PAGES);
-/// One scratch page per worker (Compare / Verify read the media into it), right after the per-worker I/O staging buffers.
+/// One scratch page per worker (Compare / Verify read the media into it), right after the NVM staging pool.
 /// (This place used to hold the admin staging buffer, which admin commands no longer use.)
-pub const SCRATCH_OFF: usize = SSD_NUM_CTX * MAX_XFER_BLOCKS * PAGE_SIZE;
+pub const SCRATCH_OFF: usize = NVM_STAGE_POOL_PAGES * PAGE_SIZE;
 pub const SCRATCH_SIZE: usize = SSD_NUM_CTX * PAGE_SIZE;
 /// PRP list page pool: controller DRAM pages that PRP list pages are fetched into.
 pub const PRP_POOL_PAGES: usize = 8;

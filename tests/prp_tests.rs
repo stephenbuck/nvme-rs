@@ -506,3 +506,35 @@ fn a_prp_buffer_with_too_many_pieces_is_refused_and_the_pool_is_whole_again() {
         assert_eq!(ssd.prp_pool_free(), PRP_POOL_PAGES);
     });
 }
+
+#[test]
+fn nvm_commands_stage_in_runs_of_the_staging_pool_sized_to_their_data() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        assert_eq!(ssd.stage_pool_free(), NVM_STAGE_POOL_PAGES);
+        // one-block writes on every worker: each takes one staging page, not a full-size run
+        let mut tickets = Vec::new();
+        for i in 0..SSD_NUM_CTX {
+            let b = ssd.host_prp_buf(PAGE_SIZE, 0);
+            ssd.prp_write_data(&b, &pat(PAGE_SIZE, i as u8));
+            tickets.push(ssd.submit_prp(1, Op::Write, NSID, i as u64, 1, [0; 16], b.prp1, b.prp2).unwrap());
+        }
+        for t in tickets {
+            assert_eq!(ssd.wait(t).await.status, Status::Success);
+        }
+        let (_, most) = ssd.stage_pool_stats();
+        assert!(most <= SSD_NUM_CTX, "{most} pages for {SSD_NUM_CTX} one-block writes");
+        // a full-size read takes NVM_STAGE_MAX_PAGES adjacent pages, and its data comes back intact
+        let len = NVM_STAGE_MAX_PAGES * PAGE_SIZE;
+        let w = ssd.host_prp_buf(len, 0);
+        ssd.prp_write_data(&w, &pat(len, 0x77));
+        let t = ssd.submit_prp(1, Op::Write, NSID, 64, NVM_STAGE_MAX_PAGES as u32, [0; 16], w.prp1, w.prp2).unwrap();
+        assert_eq!(ssd.wait(t).await.status, Status::Success);
+        let r = ssd.host_prp_buf(len, 0);
+        let t = ssd.submit_prp(1, Op::Read, NSID, 64, NVM_STAGE_MAX_PAGES as u32, [0; 16], r.prp1, r.prp2).unwrap();
+        assert_eq!(ssd.wait(t).await.status, Status::Success);
+        assert_eq!(ssd.prp_read_data(&r), pat(len, 0x77));
+        assert!(ssd.stage_pool_stats().1 >= NVM_STAGE_MAX_PAGES);
+        assert_eq!(ssd.stage_pool_free(), NVM_STAGE_POOL_PAGES, "every run went back");
+    });
+}

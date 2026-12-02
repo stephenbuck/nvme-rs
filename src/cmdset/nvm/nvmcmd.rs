@@ -16,7 +16,7 @@
 use crate::config::*;
 use crate::dma_drv::DMA_CH_H2D;
 use crate::dma_hw::DescChain;
-use crate::fw::{buf_dev, buf_off, scratch_off, wbuf_pick};
+use crate::fw::{scratch_off, wbuf_pick};
 use crate::nvme::*;
 use crate::system::Ssd;
 use crate::time::now_ns;
@@ -181,7 +181,7 @@ impl Ssd {
             Err(s) => return (s, 0),
         };
         let descs: DescChain = (0..n)
-            .flat_map(|i| pages.descs_in(i * PAGE_SIZE, PAGE_SIZE, buf_dev(id) + (i * PAGE_SIZE) as u64))
+            .flat_map(|i| pages.descs_in(i * PAGE_SIZE, PAGE_SIZE, self.buf_dev(id) + (i * PAGE_SIZE) as u64))
             .collect();
         if self.dma.transfer(DMA_CH_H2D, &descs).await.is_err() {
             return (Status::DmaError, 0);
@@ -193,7 +193,7 @@ impl Ssd {
             match self.media_block(sqe.lba as u32 + i as u32, now, &mut tmp).await {
                 Ok(t) => {
                     ready = ready.max(t);
-                    let off = buf_off(id) + i * PAGE_SIZE;
+                    let off = self.buf_off(id) + i * PAGE_SIZE;
                     differ |= self.mem.borrow().dev[off..off + PAGE_SIZE] != tmp[..];
                 }
                 Err(s) => status = s,
@@ -220,7 +220,7 @@ impl Ssd {
             Ok(p) => p,
             Err(s) => return (s, 0),
         };
-        let d = pages.descs_in(0, nr * 32, buf_dev(id));
+        let d = pages.descs_in(0, nr * 32, self.buf_dev(id));
         if self.dma.transfer(DMA_CH_H2D, &d).await.is_err() {
             return (Status::DmaError, 0);
         }
@@ -229,7 +229,7 @@ impl Ssd {
         {
             let mem = self.mem.borrow();
             for r in 0..nr {
-                let b = &mem.dev[buf_off(id) + r * 32..buf_off(id) + r * 32 + 32];
+                let b = &mem.dev[self.buf_off(id) + r * 32..self.buf_off(id) + r * 32 + 32];
                 let slba = get_u64(b, 8);
                 let nlb = u64::from(get_u16(b, 16)) + 1;
                 if slba + nlb > size {
@@ -261,7 +261,7 @@ impl Ssd {
             Ok(p) => p,
             Err(s) => return (s, 0),
         };
-        let d = pages.descs_in(0, nr * 16, buf_dev(id));
+        let d = pages.descs_in(0, nr * 16, self.buf_dev(id));
         if self.dma.transfer(DMA_CH_H2D, &d).await.is_err() {
             return (Status::DmaError, 0);
         }
@@ -270,7 +270,7 @@ impl Ssd {
         {
             let mem = self.mem.borrow();
             for r in 0..nr {
-                let DsmRange { nlb, slba, .. } = DsmRange::from_le_bytes(&mem.dev[buf_off(id) + r * 16..buf_off(id) + r * 16 + 16]);
+                let DsmRange { nlb, slba, .. } = DsmRange::from_le_bytes(&mem.dev[self.buf_off(id) + r * 16..self.buf_off(id) + r * 16 + 16]);
                 let n = nlb as u64;
                 if slba > size || n > size - slba {
                     return (Status::InvalidField, 0);
@@ -285,7 +285,7 @@ impl Ssd {
         for r in 0..nr {
             let (n, slba) = {
                 let mem = self.mem.borrow();
-                let d = DsmRange::from_le_bytes(&mem.dev[buf_off(id) + r * 16..buf_off(id) + r * 16 + 16]);
+                let d = DsmRange::from_le_bytes(&mem.dev[self.buf_off(id) + r * 16..self.buf_off(id) + r * 16 + 16]);
                 (d.nlb as u64, base + d.slba)
             };
             if n == 0 {

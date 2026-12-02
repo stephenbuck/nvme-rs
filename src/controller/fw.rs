@@ -206,6 +206,9 @@ pub struct FwState {
     pub(crate) lba_status_gen: Rc<Cell<u32>>,
     /// Second half of a fused pair handed to each worker along with its first.
     pub(crate) fused_second: [Cell<Option<Sqe>>; SSD_NUM_CTX],
+    /// NVM staging pool (at the start of controller DRAM) and the offset of the run each worker's command holds.
+    pub(crate) stage: crate::pagepool::PagePool<NVM_STAGE_POOL_PAGES>,
+    pub(crate) stage_off: [Cell<usize>; SSD_NUM_CTX],
     /// A fused pair is executing: other writes wait.
     pub(crate) fused_hold: Cell<bool>,
     /// Write-type commands past the lock check (a fused pair waits for them to finish).
@@ -245,6 +248,8 @@ impl FwState {
             poison: sub.poison.clone(),
             lba_status_gen: sub.lba_status_gen.clone(),
             fused_second: core::array::from_fn(|_| Cell::new(None)),
+            stage: crate::pagepool::PagePool::new(0),
+            stage_off: core::array::from_fn(|_| Cell::new(0)),
             fused_hold: Cell::new(false),
             wr_active: Cell::new(0),
             fused_first: Cell::new(None),
@@ -326,17 +331,39 @@ pub(crate) fn fail(s: NvmeStatus) -> IoRes {
     (Status::Other(s), 0, 0)
 }
 
-/// Staging buffer of worker `id` inside controller DRAM: byte offset ...
-pub(crate) fn buf_off(id: usize) -> usize {
-    id * MAX_XFER_BLOCKS * PAGE_SIZE
-}
 /// Scratch page of worker `id` (see `SCRATCH_OFF`).
 pub(crate) fn scratch_off(id: usize) -> usize {
     SCRATCH_OFF + id * PAGE_SIZE
 }
-/// ... and its bus address.
-pub(crate) fn buf_dev(id: usize) -> u64 {
-    DEV_DRAM_BASE + buf_off(id) as u64
+
+impl Ssd {
+    /// Staging buffer of the command worker `id` runs, inside controller DRAM: byte offset of its run of the staging pool ...
+    pub(crate) fn buf_off(&self, id: usize) -> usize {
+        self.fw.stage_off[id].get()
+    }
+    /// ... and its bus address.
+    pub(crate) fn buf_dev(&self, id: usize) -> u64 {
+        DEV_DRAM_BASE + self.buf_off(id) as u64
+    }
+
+    /// Staging pages `sqe` needs: one per block for the commands whose data is their blocks, one for those without data, the
+    /// maximum for the rest (their buffers are not sized by `nblocks`).
+    fn stage_pages(sqe: &Sqe) -> usize {
+        match sqe.op {
+            Op::Read | Op::Write | Op::Compare | Op::ZoneAppend => (sqe.nblocks as usize).clamp(1, NVM_STAGE_MAX_PAGES),
+            Op::Flush | Op::Trim | Op::WriteZeroes | Op::WriteUncorrectable => 1,
+            _ => NVM_STAGE_MAX_PAGES,
+        }
+    }
+
+    /// Staging pool pages not on loan.
+    pub fn stage_pool_free(&self) -> usize {
+        self.fw.stage.free_pages()
+    }
+    /// Staging pool counters: (acquires that waited, most pages in use at once).
+    pub fn stage_pool_stats(&self) -> (u64, usize) {
+        (self.fw.stage.waits(), self.fw.stage.max_in_use())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -413,6 +440,9 @@ impl Ssd {
         loop {
             let sqe = self.fw.ctx_cmd[id].wait().await;
             {
+                // the command's staging run (a fused pair shares one: the Write moves what the Compare did)
+                let run = self.fw.stage.acquire(Self::stage_pages(&sqe)).await;
+                self.fw.stage_off[id].set(run.dev_off());
                 let _wd = self.watchdog_busy(id);
                 match sqe.fuse {
                     1 | 2 if !cfg!(all(feature = "fused", feature = "compare")) => self.abort_cmd(&sqe, NvmeStatus::INVALID_FIELD).await,
@@ -743,7 +773,7 @@ impl Ssd {
             #[allow(clippy::needless_range_loop)] // `i` also gives the LBA and the buffer offset
             for i in 0..n {
                 let lba = sqe.lba as u32 + i as u32;
-                let off = buf_off(id) + i * PAGE_SIZE;
+                let off = self.buf_off(id) + i * PAGE_SIZE;
                 if self.fw.poison.borrow().contains(lba) {
                     status = Status::MediaError; // Write Uncorrectable: nothing to send
                 } else if dulbe && !self.ftl.lock().await.is_mapped(lba) {
@@ -792,7 +822,7 @@ impl Ssd {
             None => return true,
         };
         sleep_until_ns(t).await;
-        let d = pages.descs_out(i * PAGE_SIZE, PAGE_SIZE, buf_dev(id) + (i * PAGE_SIZE) as u64);
+        let d = pages.descs_out(i * PAGE_SIZE, PAGE_SIZE, self.buf_dev(id) + (i * PAGE_SIZE) as u64);
         self.dma.transfer(DMA_CH_D2H, &d).await.is_ok()
     }
 
@@ -835,7 +865,7 @@ impl Ssd {
         // Scatter-gather chain, host -> staging buffer: one descriptor per LBA
         // (more if a block straddles two non-adjacent host pages).
         let descs: DescChain = (0..n)
-            .flat_map(|i| pages.descs_in(i * PAGE_SIZE, PAGE_SIZE, buf_dev(id) + (i * PAGE_SIZE) as u64))
+            .flat_map(|i| pages.descs_in(i * PAGE_SIZE, PAGE_SIZE, self.buf_dev(id) + (i * PAGE_SIZE) as u64))
             .collect();
         let r = self.dma.transfer(DMA_CH_H2D, &descs).await;
 
@@ -887,7 +917,7 @@ impl Ssd {
                     (s, now.max(wbuf[s].free_at)) // back-pressure
                 };
                 let lba = sqe.lba as u32 + i as u32;
-                let off = buf_off(id) + i * PAGE_SIZE;
+                let off = self.buf_off(id) + i * PAGE_SIZE;
                 let mut page = self.fw.page_take();
                 page.copy_from_slice(&self.mem.borrow().dev[off..off + PAGE_SIZE]);
                 let w = {

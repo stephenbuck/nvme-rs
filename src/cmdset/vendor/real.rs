@@ -571,7 +571,7 @@ impl Ssd {
         }
         let (r_status, r_dw0, r_busy, n) = {
             // the input is in the worker's staging buffer, the reply is built in the copy area (no await in between)
-            let o = crate::controller::fw::buf_off(id);
+            let o = self.buf_off(id);
             let mut m = self.mem.borrow_mut();
             let (lo, hi) = m.dev.split_at_mut(COPY_OFF);
             let out = &mut hi[..len];

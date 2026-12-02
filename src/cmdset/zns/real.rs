@@ -33,7 +33,6 @@ use persist::data_lba;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use crate::controller::fw::buf_off;
 use crate::config::*;
 use crate::nvme::*;
 use crate::subsystem::MAX_CONTROLLERS;
@@ -639,7 +638,7 @@ impl Ssd {
             let mut g = self.ftl.lock().await;
             let t0 = now_ns().max(zns.busy.get()) + ZNS_SETUP_NS;
             let mut done = t0 + len as u64 * 1000 / KV_BYTES_PER_US;
-            let o = buf_off(id);
+            let o = self.buf_off(id);
             for i in 0..n {
                 let p = slba + i - z0 as u64 * ZNS_ZONE_SIZE;
                 let dst = o + i as usize * PAGE_SIZE;
@@ -751,7 +750,7 @@ impl Ssd {
         for i in 0..n {
             let r = {
                 let mut b = zns.store.bounce.borrow_mut();
-                let o = buf_off(id) + i as usize * PAGE_SIZE;
+                let o = self.buf_off(id) + i as usize * PAGE_SIZE;
                 b.copy_from_slice(&self.mem.borrow().dev[o..o + PAGE_SIZE]);
                 zone_write(&mut **g, z, at + i, &b, t0).await
             };
@@ -804,7 +803,7 @@ impl Ssd {
             let m = self.mem.borrow();
             for i in 0..n as usize {
                 let ix = (off - wp) as usize + i;
-                let s = buf_off(id) + i * PAGE_SIZE;
+                let s = self.buf_off(id) + i * PAGE_SIZE;
                 w.data[ix * PAGE_SIZE..(ix + 1) * PAGE_SIZE].copy_from_slice(&m.dev[s..s + PAGE_SIZE]);
                 w.mask |= 1 << ix;
             }
@@ -1042,7 +1041,7 @@ impl Ssd {
             let n = total.min(fit);
             let nz = if partial { n } else { total } as u64;
             let len = (64 + 64 * n).min(bytes);
-            let o = buf_off(id);
+            let o = self.buf_off(id);
             let mut m = self.mem.borrow_mut();
             let out = &mut m.dev[o..o + len];
             out.fill(0);

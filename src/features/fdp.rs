@@ -36,7 +36,6 @@
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use crate::controller::fw::{buf_dev, buf_off};
 use crate::config::*;
 use crate::dma_drv::{DMA_CH_D2H, DMA_CH_H2D};
 use crate::ftl::MAX_RUH;
@@ -193,13 +192,13 @@ pub(crate) struct Place {
     pub first_die: usize,
     pub ndies: usize,
 }
+
 impl Ssd {
     /// Does any managed namespace exist?  (The FDP configuration can change only while none does.)
     pub(crate) fn ns_any_allocated(&self) -> bool {
         (1..=num_namespaces(self.nvme.version)).any(|n| self.ns_alloc_csi(n).is_some() && crate::ns::ns_managed(n))
     }
 }
-
 
 impl Ssd {
     /// Is a write DTYPE acceptable?  (Streams are off while FDP is on, placement is off while FDP is off.)
@@ -507,7 +506,7 @@ impl Ssd {
             {
                 let ftl = self.ftl.lock().await;
                 let mut m = self.mem.borrow_mut();
-                let o = buf_off(id);
+                let o = self.buf_off(id);
                 let b = &mut m.dev[o..o + total.max(want)];
                 b.fill(0);
                 put_u16(b, 14, nd as u16);
@@ -527,7 +526,7 @@ impl Ssd {
                 Ok(p) => p,
                 Err(s) => return (s, now),
             };
-            if self.dma.transfer(DMA_CH_D2H, &pages.descs_out(0, want, buf_dev(id))).await.is_err() {
+            if self.dma.transfer(DMA_CH_D2H, &pages.descs_out(0, want, self.buf_dev(id))).await.is_err() {
                 return (Status::DmaError, now);
             }
             return (Status::Success, crate::time::now_ns());
@@ -544,14 +543,14 @@ impl Ssd {
             Ok(p) => p,
             Err(s) => return (s, now),
         };
-        if self.dma.transfer(DMA_CH_H2D, &pages.descs_in(0, count * 2, buf_dev(id))).await.is_err() {
+        if self.dma.transfer(DMA_CH_H2D, &pages.descs_in(0, count * 2, self.buf_dev(id))).await.is_err() {
             return (Status::DmaError, now);
         }
         let rgbits = 16 - cfg.rgif as u32;
         let mut targets = [(0usize, 0usize); 64];
         {
             let m = self.mem.borrow();
-            let d = &m.dev[buf_off(id)..buf_off(id) + count * 2];
+            let d = &m.dev[self.buf_off(id)..self.buf_off(id) + count * 2];
             for (i, c) in d.chunks_exact(2).enumerate() {
                 let pid = u16::from_le_bytes([c[0], c[1]]) as u32;
                 let (rg, ph) = ((pid >> rgbits) as usize, (pid & ((1 << rgbits) - 1)) as usize);

@@ -50,7 +50,10 @@ Facts from the code (`transport/prp.rs`, `config.rs`):
 * **8 pages** of controller DRAM (`PRP_POOL_PAGES`), taken one at a time (`prp.acquire().await`) or as a run of adjacent pages (`prp.acquire_bytes(len)`, up to
   `ADMIN_XFER_MAX` = 8 KiB for admin data built or parsed in place), first fit, waiting when no run is free, returned on drop (`transport/dataptr/pagepool.rs`).  Used today by
   Identify, Get Log Page, vendor admin commands, Security Send / Receive (up to 8 KiB), MI, PEL, LBA status, self-test, PRP list fetches and SGL.
-* There are other fixed pages too: **per-worker staging buffers** (`MAX_XFER_BLOCKS` pages each), **one scratch page per worker** (`SCRATCH_OFF`, used by Compare / Verify),
+* **NVM staging pool** (`NVM_STAGE_POOL_PAGES`, at the start of controller DRAM): before a command runs, its worker takes a run of adjacent pages sized to the command's data
+  (one page per block for Read / Write / Compare / Zone Append, one for commands without data, `NVM_STAGE_MAX_PAGES` = MDTS for the rest), and `buf_off(id)` points into it.
+  The default pool lets every worker hold a full run at once; a smaller one makes large commands wait for each other.
+* There are other fixed pages too: **one scratch page per worker** (`SCRATCH_OFF`, used by Compare / Verify),
   the **copy area** (`COPY_OFF`, `COPY_MAX_BLOCKS` pages, only valid inside one synchronous step) and the admin buffer.  Most of what the census calls "a page for this command" can
   use one of those without any waiting at all.
 

@@ -36,7 +36,6 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use crate::controller::fw::buf_off;
 use crate::config::*;
 use crate::nvme::*;
 use crate::system::Ssd;
@@ -455,13 +454,13 @@ impl Ssd {
         };
         // the record is on the flash before the command completes (and before the store changes: a failed write leaves the old value)
         let h = rec_hdr(R_PUT, key.len(), vs);
-        let done = match self.kv_log_record(&[Part::B(&h), Part::B(key), Part::M(buf_off(id), vs)], REC_HDR + total).await {
+        let done = match self.kv_log_record(&[Part::B(&h), Part::B(key), Part::M(self.buf_off(id), vs)], REC_HDR + total).await {
             Ok(t) => t,
             Err(s) => return fail(s),
         };
         {
             // the value goes from the worker's staging buffer straight into the arena
-            let o = buf_off(id);
+            let o = self.buf_off(id);
             let m = self.mem.borrow();
             kv.store.borrow_mut().put(key, &m.dev[o..o + vs]);
         }
@@ -484,7 +483,7 @@ impl Ssd {
             let sl = &store.slots[i];
             let (off, vl) = (sl.off as usize, sl.vlen as usize);
             let n = hbs.min(vl);
-            let o = buf_off(id);
+            let o = self.buf_off(id);
             self.mem.borrow_mut().dev[o..o + n].copy_from_slice(&store.arena[off..off + n]);
             (n, vl, key.len() + vl)
         };
@@ -535,7 +534,7 @@ impl Ssd {
             return fail(NvmeStatus::INVALID_FIELD);
         }
         // the list is written straight into the worker's staging buffer (no intermediate Vec)
-        let o = buf_off(id);
+        let o = self.buf_off(id);
         let (nrk, dlen) = {
             let store = self.nvme.kv.store.borrow();
             // first key after `start`

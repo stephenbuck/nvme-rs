@@ -1000,7 +1000,7 @@ impl Ssd {
 // Controller side: I/O commands
 // ---------------------------------------------------------------------------
 
-use crate::controller::fw::{buf_off, fail, IoRes};
+use crate::controller::fw::{fail, IoRes};
 
 impl Ssd {
     /// Completion time of an SLM access of `bytes` (the memory serves one access at a time).
@@ -1034,7 +1034,7 @@ impl Ssd {
         // The data sits in the worker's staging buffer of controller DRAM: it is read in place under this borrow (nothing is copied).  From here to the
         // end of the run there is no await, and nothing below (programs run on the SLM cell and on slices) touches `Ssd::mem`, so the borrow is safe.
         let dram = self.mem.borrow();
-        let buf = &dram.dev[buf_off(id)..buf_off(id) + dlen];
+        let buf = &dram.dev[self.buf_off(id)..self.buf_off(id) + dlen];
 
         // ---- from here to the end of the run there is no await: nothing can change under us
         let ranges: SmallVec<MemRange, CP_MAX_RANGES> = if rsid != 0 {
@@ -1285,7 +1285,7 @@ impl Ssd {
                 {
                     let slm = self.nvme.cs.slm.borrow();
                     let mut mem = self.mem.borrow_mut();
-                    let o = buf_off(id);
+                    let o = self.buf_off(id);
                     mem.dev[o..o + len].copy_from_slice(&slm[sb as usize..sb as usize + len]);
                 }
                 self.nvme.cs.count(|s| {
@@ -1307,7 +1307,7 @@ impl Ssd {
                 }
                 // staging buffer -> memory directly (two different cells)
                 let m = self.mem.borrow();
-                self.nvme.cs.slm.borrow_mut()[sb as usize..sb as usize + len].copy_from_slice(&m.dev[buf_off(id)..buf_off(id) + len]);
+                self.nvme.cs.slm.borrow_mut()[sb as usize..sb as usize + len].copy_from_slice(&m.dev[self.buf_off(id)..self.buf_off(id) + len]);
                 drop(m);
                 self.nvme.cs.count(|s| {
                     s.slm_writes += 1;
@@ -1354,7 +1354,7 @@ impl Ssd {
         let mut src: SmallVec<(u64, usize), SLM_MAX_COPY_RANGES> = SmallVec::new(); // (start, len)
         let mut sum = 0u64;
         let m = self.mem.borrow();
-        let d = &m.dev[buf_off(id)..buf_off(id) + nr * 32];
+        let d = &m.dev[self.buf_off(id)..self.buf_off(id) + nr * 32];
         for i in 0..nr {
             let e = &d[i * 32..];
             let (snsid, saddr, nbyte) = (get_u32(e, 0), get_u64(e, 8), get_u32(e, 16));
