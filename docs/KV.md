@@ -57,7 +57,7 @@ KV commands while running.  The feature setting (EDNEK) is a record of the log a
 ## Timing
 One KV engine timeline: each command costs `KV_SETUP_NS` (5 us).  Store and Delete complete when their record is on the flash
 (`T_PROG_NS` plus the channel transfer, a little more for values over several pages); Retrieve pays `T_READ_NS` per wave plus
-the transfer (modelled: the value is read from RAM); List pays per key.  The log's pages go through the FTL, so KV traffic does
+the transfer, and reads the value's log pages through the FTL (the index holds where each value is); List pays per key.  The log's pages go through the FTL, so KV traffic does
 count towards garbage collection and wear.  `KV_CAPACITY`, `KV_MAX_KEYS` shrink for `size-psram` (256 KiB / 256 keys) and
 `size-tiny` (16 KiB / 64 keys); the log takes 2 * (a full store) + a few pages of the flash, at most a quarter of it (compile-time check).
 
@@ -75,8 +75,9 @@ multiple KV formats, SGL/PRP lists, fused operations, ANA / endurance groups.
 
 ## Limits of the persistence
 * Tested only on the NAND simulator (`Ftl` over `Nand`, torn programs at the cut), not on real flash.
-* The RAM copy means KV RAM use is `KV_CAPACITY + KV_MAX_VALUE` bytes of arena plus the index; a drive without that much RAM would
-  need a read-through cache and an index that points into the log (not done).
+* Only the index is in RAM (`KV_MAX_KEYS` slots: key, value length, position of the value in the log); the values are read from the log
+  pages, so RAM use does not grow with `KV_CAPACITY`.  A Retrieve holds the KV lock while it reads, so it waits for a running Store or
+  compaction (and they for it).
 * Values and keys are not scrambled or encrypted on the flash; TCG Opal does not cover the KV namespace.
 * The log's pages are ordinary FTL pages: a read error in the middle of the log truncates the replay there (reported in the mount stats), and the keys after it are lost.
 * Compaction writes the whole store while holding the KV lock, so a Store that triggers it takes as long as the snapshot; the cost is

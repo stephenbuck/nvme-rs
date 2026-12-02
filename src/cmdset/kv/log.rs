@@ -1,9 +1,11 @@
 //! The key-value store's log on flash.
 //!
-//! The store (`KvStore`: index + value arena) is RAM; what makes it persistent is a **record log** kept in `KV_LOG_PAGES` hidden LBAs of the FTL
+//! The index (`KvStore`) is RAM; the values, and what makes the store persistent, are a **record log** kept in `KV_LOG_PAGES` hidden LBAs of the FTL
 //! (`LOGICAL_BLOCKS ..FTL_LBAS`, never reachable by a host command).  Every Store, Delete and feature change appends a record and the command
 //! completes when the page(s) holding it are programmed (write-through: there is no volatile KV write cache, so nothing needs power-loss
-//! protection).  At power-up the log is replayed into RAM (`kv_mount`, once, before the first KV command or Identify of the namespace).
+//! protection).  Each key's slot holds the byte position of its value in the record stream, and a Retrieve reads the value from the log pages
+//! ([`Ssd::kv_read_value`]).  At power-up the log is replayed to rebuild the index (`kv_mount`, once, before the first KV command or Identify of
+//! the namespace): only keys, lengths and positions; the values stay on the flash.
 //!
 //! **Pages.** The log is a ring of `KV_LOG_PAGES` pages; page number (sequence) `s` lives in ring slot `s % KV_LOG_PAGES`, i.e. LBA
 //! `LOGICAL_BLOCKS + s % KV_LOG_PAGES`.  A page is `KV_LOG_HDR` header bytes (magic, CRC-32C over the rest, `seq`, `start`, `snap_from`, `used`) and
@@ -13,7 +15,8 @@
 //! **Records:** `tag u8, klen u8, vlen u32, key, value`: PUT (1), DEL (2, no value), CFG (3, one value byte: the EDNEK bit).
 //!
 //! **Compaction.** `start` is the oldest page a mount must replay.  When the log is nearly full the live store is written again as a *snapshot*
-//! (CFG, then every key in order) beginning on a fresh page `K`.  While the snapshot is being written its pages carry `snap_from = K` and the *old*
+//! (CFG, then every key in order, each value read from its old log pages) beginning on a fresh page `K`; the slots point at the new copies once
+//! the snapshot is committed (the positions follow from the snapshot's layout).  While the snapshot is being written its pages carry `snap_from = K` and the *old*
 //! `start`; the page that completes it carries `start = K` and no `snap_from` and so commits it in one page write.  A mount that finds the newest page
 //! marked `snap_from = K` knows the snapshot was cut short and replays only the pages before `K`.  Afterwards the ring slots of the old pages are
 //! trimmed so the FTL does not keep (or garbage-collect) them.  Format NVM of the KV namespace and Sanitize write an empty snapshot.
@@ -183,7 +186,10 @@ struct Replay<'a> {
     key: [u8; KV_MAX_KEY_LEN],
     kn: usize,
     vn: usize,
-    voff: usize,
+    /// Stream position of the value being replayed.
+    vpos: u64,
+    /// Sequence of the page being fed.
+    seq: u64,
     cfg: u8,
     records: u32,
     bad: bool,
@@ -191,7 +197,7 @@ struct Replay<'a> {
 
 impl<'a> Replay<'a> {
     fn new(store: &'a mut KvStore) -> Self {
-        Replay { store, ednek: false, state: 0, hdr: [0; REC_HDR], hn: 0, tag: 0, klen: 0, vlen: 0, key: [0; KV_MAX_KEY_LEN], kn: 0, vn: 0, voff: 0, cfg: 0, records: 0, bad: false }
+        Replay { store, ednek: false, state: 0, hdr: [0; REC_HDR], hn: 0, tag: 0, klen: 0, vlen: 0, key: [0; KV_MAX_KEY_LEN], kn: 0, vn: 0, vpos: 0, seq: 0, cfg: 0, records: 0, bad: false }
     }
 
     /// The header is complete: check it and get ready for the key.  `false` = malformed.
@@ -210,12 +216,6 @@ impl<'a> Replay<'a> {
         }
         self.kn = 0;
         self.vn = 0;
-        if self.tag == R_PUT {
-            match self.store.alloc(self.vlen) {
-                Some(o) => self.voff = o,
-                None => return false,
-            }
-        }
         self.state = 1;
         true
     }
@@ -228,7 +228,7 @@ impl<'a> Replay<'a> {
                 if self.store.find(key).is_err() && self.store.n >= KV_MAX_KEYS {
                     return false;
                 }
-                self.store.commit(key, self.voff, self.vlen);
+                self.store.commit(key, self.vpos, self.vlen);
             }
             R_DEL => {
                 if let Ok(i) = self.store.find(key) {
@@ -243,8 +243,17 @@ impl<'a> Replay<'a> {
         true
     }
 
-    /// Feed bytes; returns the offset just after the last record completed in `b` (`None`: none did).  Sets `bad` on a malformed record.
-    fn feed(&mut self, b: &[u8]) -> Option<usize> {
+    /// The key is complete: the value starts at offset `pos` of the page being fed (pages before the last are full, so at its end this is the
+    /// start of the next page).
+    fn to_value(&mut self, pos: usize) {
+        self.state = 2;
+        self.vpos = self.seq * KV_LOG_PAYLOAD as u64 + pos as u64;
+    }
+
+    /// Feed the payload of page `seq`; returns the offset just after the last record completed in it (`None`: none did).  Sets `bad` on a
+    /// malformed record.
+    fn feed(&mut self, seq: u64, b: &[u8]) -> Option<usize> {
+        self.seq = seq;
         let (mut pos, mut last) = (0usize, None);
         while pos < b.len() {
             match self.state {
@@ -264,14 +273,13 @@ impl<'a> Replay<'a> {
                     self.kn += n;
                     pos += n;
                     if self.kn == self.klen {
-                        self.state = 2;
+                        self.to_value(pos);
                     }
                 }
                 _ => {
+                    // a value stays on the flash: only its position matters (the CFG byte is read)
                     let n = (self.vlen - self.vn).min(b.len() - pos);
-                    if self.tag == R_PUT {
-                        self.store.arena[self.voff + self.vn..self.voff + self.vn + n].copy_from_slice(&b[pos..pos + n]);
-                    } else if n > 0 {
+                    if self.tag != R_PUT && n > 0 {
                         self.cfg = b[pos];
                     }
                     self.vn += n;
@@ -280,7 +288,7 @@ impl<'a> Replay<'a> {
             }
             // a record with no key or no value left is complete as soon as its header (key) is in
             if self.state == 1 && self.kn == self.klen {
-                self.state = 2;
+                self.to_value(pos);
             }
             if self.state == 2 && self.vn == self.vlen {
                 if !self.finish() {
@@ -368,7 +376,7 @@ impl Ssd {
                     };
                     ms.pages_replayed += 1;
                     let used = h.used;
-                    if let Some(off) = rp.feed(&st.rd[KV_LOG_HDR..KV_LOG_HDR + used]) {
+                    if let Some(off) = rp.feed(s, &st.rd[KV_LOG_HDR..KV_LOG_HDR + used]) {
                         head = s;
                         fill = off;
                     }
@@ -516,18 +524,50 @@ impl Ssd {
         let cfg = rec_hdr(R_CFG, 0, 1);
         self.kv_append(m, st, &[Part::B(&cfg), Part::B(&[kv.ednek.get() as u8])]).await?;
         {
-            let store = kv.store.borrow();
-            for sl in &store.slots[..store.n] {
-                let h = rec_hdr(R_PUT, sl.klen as usize, sl.vlen as usize);
-                let v = &store.arena[sl.off as usize..sl.off as usize + sl.vlen as usize];
-                self.kv_append(m, st, &[Part::B(&h), Part::B(sl.key()), Part::B(v)]).await?;
+            // each value is read from its old log pages (still valid: they are trimmed only after the commit below), a page at a time,
+            // into a buffer lent by the log state
+            let mut cb = core::mem::take(&mut st.rd);
+            let r = async {
+                let store = kv.store.borrow();
+                for sl in &store.slots[..store.n] {
+                    let h = rec_hdr(R_PUT, sl.klen as usize, sl.vlen as usize);
+                    self.kv_append(m, st, &[Part::B(&h), Part::B(sl.key())]).await?;
+                    let (mut p, mut left) = (sl.pos, sl.vlen as usize);
+                    while left > 0 {
+                        let (seq, off) = (p / KV_LOG_PAYLOAD as u64, (p % KV_LOG_PAYLOAD as u64) as usize);
+                        let (d, r) = m.read(lba(seq), &mut cb, st.t_issue).await;
+                        r?;
+                        if parse_hdr(&cb).is_none_or(|h| h.seq != seq) {
+                            return Err(FtlError::Media); // the page was overwritten: the log is damaged
+                        }
+                        st.t_issue = st.t_issue.max(d); // the copy is programmed after it was read
+                        let n = left.min(KV_LOG_PAYLOAD - off);
+                        self.kv_append(m, st, &[Part::B(&cb[KV_LOG_HDR + off..KV_LOG_HDR + off + n])]).await?;
+                        (p, left) = (p + n as u64, left - n);
+                    }
+                }
+                Ok(())
             }
+            .await;
+            st.rd = cb;
+            r?;
         }
         // the page that holds the end of the snapshot commits it: only once every page before it is on the flash
         st.t_issue = st.t_done;
         st.start = k;
         st.snap_from = NONE;
         self.kv_flush(m, st).await?;
+        // the slots point at the copies now: the snapshot's layout gives their positions (CFG, then each key's header, key and value in order)
+        {
+            let mut store = kv.store.borrow_mut();
+            let mut p = k * KV_LOG_PAYLOAD as u64 + (REC_HDR + 1) as u64;
+            let n = store.n;
+            for sl in &mut store.slots[..n] {
+                p += (REC_HDR + sl.klen as usize) as u64;
+                sl.pos = p;
+                p += sl.vlen as u64;
+            }
+        }
         // the old pages are garbage now
         let mut s = old_start;
         while s < k {
@@ -541,8 +581,8 @@ impl Ssd {
         Ok(())
     }
 
-    /// Append one record and make it durable.  Returns the time it is on the flash.
-    pub(super) async fn kv_log_record(&self, parts: &[Part<'_>], bytes: usize) -> Result<u64, NvmeStatus> {
+    /// Append one record and make it durable.  Returns the time it is on the flash and the stream position where the record starts.
+    pub(super) async fn kv_log_record(&self, parts: &[Part<'_>], bytes: usize) -> Result<(u64, u64), NvmeStatus> {
         let kv = &self.nvme.kv;
         if kv.log.failed.get() {
             return Err(NvmeStatus::KV_UNRECOVERED_ERROR);
@@ -554,12 +594,14 @@ impl Ssd {
         st.t_done = t;
         let r = async {
             self.kv_make_room(&mut **g, &mut st, bytes).await?;
+            let at = st.head * KV_LOG_PAYLOAD as u64 + st.fill as u64;
             self.kv_append(&mut **g, &mut st, parts).await?;
-            self.kv_sync(&mut **g, &mut st).await
+            self.kv_sync(&mut **g, &mut st).await?;
+            Ok(at)
         }
         .await;
         match r {
-            Ok(()) => Ok(st.t_done),
+            Ok(at) => Ok((st.t_done, at)),
             Err(e) => {
                 kv.log.failed.set(true);
                 Err(match e {
@@ -600,6 +642,28 @@ impl Ssd {
         }
     }
 
+    /// Read `len` bytes of the value at stream position `pos` from the log pages into controller DRAM at `dst` (the worker's staging buffer).
+    /// The caller holds the log lock (no compaction moves the value meanwhile).  Returns when the last page read is done.
+    pub(super) async fn kv_read_value(&self, pos: u64, len: usize, dst: usize) -> Result<u64, NvmeStatus> {
+        let kv = &self.nvme.kv;
+        let t0 = now_ns().max(kv.busy.get());
+        let mut m = self.ftl.lock().await;
+        let mut st = kv.log.st.borrow_mut();
+        let (mut p, mut done, mut t) = (pos, 0usize, t0);
+        while done < len {
+            let (seq, off) = (p / KV_LOG_PAYLOAD as u64, (p % KV_LOG_PAYLOAD as u64) as usize);
+            let (d, r) = m.read(lba(seq), &mut st.rd, t0).await;
+            t = t.max(d);
+            if r.is_err() || parse_hdr(&st.rd).is_none_or(|h| h.seq != seq) {
+                return Err(NvmeStatus::KV_UNRECOVERED_ERROR);
+            }
+            let n = (len - done).min(KV_LOG_PAYLOAD - off);
+            self.mem.borrow_mut().dev[dst + done..dst + done + n].copy_from_slice(&st.rd[KV_LOG_HDR + off..KV_LOG_HDR + off + n]);
+            (p, done) = (p + n as u64, done + n);
+        }
+        Ok(t)
+    }
+
     /// Persist the EDNEK setting (after Set Features).
     pub(crate) async fn kv_persist_cfg(&self) -> Result<(), NvmeStatus> {
         self.kv_mount().await;
@@ -607,7 +671,7 @@ impl Ssd {
         let _l = kv.log.lock.lock().await;
         let h = rec_hdr(R_CFG, 0, 1);
         let v = [kv.ednek.get() as u8];
-        let t = self.kv_log_record(&[Part::B(&h), Part::B(&v)], REC_HDR + 1).await?;
+        let (t, _) = self.kv_log_record(&[Part::B(&h), Part::B(&v)], REC_HDR + 1).await?;
         kv.busy.set(kv.busy.get().max(t));
         sleep_until_ns(t).await; // the command completes when the record is on the flash
         Ok(())

@@ -12,19 +12,17 @@
 //! command sets it **survives a power cycle** (as does the NAND).  Format NVM
 //! of NSID 4 (or FFFFFFFFh) and Sanitize erase it.
 //!
-//! Storage: **no heap use per command**.  The index is a sorted table of `KV_MAX_KEYS` slots (key bytes,
-//! offset, length) and the values live in one `KV_CAPACITY` byte arena; both are allocated once when the
-//! subsystem is built.  A Store copies the value from the worker's staging buffer straight into the arena
-//! (a new value goes to the end of the arena; when the end is reached the arena is compacted, which always
-//! frees enough because keys + values never exceed `KV_CAPACITY`); Retrieve and List copy back out into the
-//! staging buffer.  The PRP pool is not involved: its four pages are for transient transfers, the staging
-//! buffers already carry the KV data, and the store itself is state that must outlive any command.
+//! Storage: **only the index is in RAM**.  It is a sorted table of `KV_MAX_KEYS` slots (key bytes, value
+//! length, and where the value sits in the log on the flash: its byte position in the record stream), allocated
+//! once when the subsystem is built.  The values are only on the flash, in the log (`log.rs`): a Store appends
+//! the record from the worker's staging buffer and notes where the value landed; a Retrieve reads the value's
+//! log page(s) through the FTL into the staging buffer; List and Exist need only the index.  RAM use is the
+//! slot table whatever the capacity.  No heap use per command.
 //!
 //! Timing: one KV engine timeline.  Every command costs `KV_SETUP_NS` (index
-//! lookup).  Store acknowledges once the data is staged (like a cached write)
-//! but occupies the engine for the NAND program time of the pages it writes
-//! (spread over all dies, `T_PROG_NS` per wave); Retrieve pays one NAND read
-//! wave per `NUM_DIES` pages plus the host transfer; List pays per key.
+//! lookup).  Store completes when its record is programmed; Retrieve when the
+//! log pages holding the value are read (one NAND read wave per `NUM_DIES`
+//! pages at least) and the host transfer is done; List pays per key.
 
 #[path = "log.rs"]
 mod log;
@@ -45,34 +43,32 @@ use crate::types::*;
 #[cfg(feature = "host")]
 pub type Key = Vec<u8>;
 
-/// One key of the index: the key bytes, and where its value is in the arena.
+/// One key of the index: the key bytes, the value length, and where the value is in the log (byte position in the record stream:
+/// page sequence `pos / KV_LOG_PAYLOAD`, offset `pos % KV_LOG_PAYLOAD` in that page's payload; a value may run on into the next pages).
 #[derive(Clone, Copy)]
 struct Slot {
     key: [u8; KV_MAX_KEY_LEN],
     klen: u8,
-    off: u32,
     vlen: u32,
+    pos: u64,
 }
 
 impl Slot {
-    const EMPTY: Slot = Slot { key: [0; KV_MAX_KEY_LEN], klen: 0, off: 0, vlen: 0 };
+    const EMPTY: Slot = Slot { key: [0; KV_MAX_KEY_LEN], klen: 0, vlen: 0, pos: 0 };
     fn key(&self) -> &[u8] {
         &self.key[..self.klen as usize]
     }
 }
 
-/// The store: a sorted index and a value arena, allocated once.  What survives a power cycle.
+/// The store's index, allocated once.  The values are in the log on the flash.
 pub struct KvStore {
     slots: Box<[Slot]>,
     n: usize,
-    arena: Box<[u8]>,
-    /// Arena bytes handed out so far (values are packed up to here; deleted ones leave holes).
-    tail: usize,
 }
 
 impl KvStore {
     fn new() -> Self {
-        KvStore { slots: alloc::vec![Slot::EMPTY; KV_MAX_KEYS].into_boxed_slice(), n: 0, arena: alloc::vec![0u8; KV_CAPACITY as usize + KV_MAX_VALUE].into_boxed_slice(), tail: 0 }
+        KvStore { slots: alloc::vec![Slot::EMPTY; KV_MAX_KEYS].into_boxed_slice(), n: 0 }
     }
 
     /// `Ok(index)` of `key`, or `Err(index)` where it would be inserted (keys sort as byte strings).
@@ -80,38 +76,8 @@ impl KvStore {
         self.slots[..self.n].binary_search_by(|s| s.key().cmp(key))
     }
 
-    /// Slide the values together, in arena order.
-    fn compact(&mut self) {
-        let n = self.n;
-        let mut order = [0u16; KV_MAX_KEYS];
-        for (i, o) in order[..n].iter_mut().enumerate() {
-            *o = i as u16;
-        }
-        let slots = &mut self.slots;
-        order[..n].sort_unstable_by_key(|&i| slots[i as usize].off);
-        let mut t = 0usize;
-        for &i in &order[..n] {
-            let sl = &mut slots[i as usize];
-            let (o, l) = (sl.off as usize, sl.vlen as usize);
-            if o != t {
-                self.arena.copy_within(o..o + l, t);
-            }
-            sl.off = t as u32;
-            t += l;
-        }
-        self.tail = t;
-    }
-
-    /// Reserve `len` bytes at the end of the arena (compacting first if it does not fit).  `None` if even a compacted arena has no room.
-    fn alloc(&mut self, len: usize) -> Option<usize> {
-        if self.tail + len > self.arena.len() {
-            self.compact();
-        }
-        (self.tail + len <= self.arena.len()).then_some(self.tail)
-    }
-
-    /// Bind `key` to the `len` bytes at `off` (from `alloc`, filled by the caller); the key's previous value becomes garbage.
-    fn commit(&mut self, key: &[u8], off: usize, len: usize) {
+    /// Bind `key` to the `len` byte value at log position `pos` (the key's previous value becomes garbage in the log).
+    fn commit(&mut self, key: &[u8], pos: u64, len: usize) {
         let i = match self.find(key) {
             Ok(i) => i,
             Err(i) => {
@@ -124,26 +90,13 @@ impl KvStore {
                 i
             }
         };
-        self.slots[i].off = off as u32;
+        self.slots[i].pos = pos;
         self.slots[i].vlen = len as u32;
-        self.tail = self.tail.max(off + len);
     }
 
-    /// Store `value` under `key` (the caller has checked the key and capacity limits and that the value fits).
-    fn put(&mut self, key: &[u8], value: &[u8]) {
-        if let Ok(i) = self.find(key) {
-            self.slots[i].vlen = 0; // the old value is garbage from here on
-        }
-        let off = self.alloc(value.len()).expect("the arena holds every value that passed the capacity check");
-        self.arena[off..off + value.len()].copy_from_slice(value);
-        self.commit(key, off, value.len());
-    }
-
-    /// Forget every key (and the values: Format and Sanitize leave none behind).
+    /// Forget every key (Format and Sanitize; the log pages are rewritten and trimmed by the caller).
     fn reset(&mut self) {
         self.n = 0;
-        self.tail = 0;
-        self.arena.fill(0);
     }
 
     fn remove(&mut self, i: usize) {
@@ -452,18 +405,14 @@ impl Ssd {
             }
             nu
         };
-        // the record is on the flash before the command completes (and before the store changes: a failed write leaves the old value)
+        // the record is on the flash before the command completes (and before the index changes: a failed write leaves the old value)
         let h = rec_hdr(R_PUT, key.len(), vs);
-        let done = match self.kv_log_record(&[Part::B(&h), Part::B(key), Part::M(self.buf_off(id), vs)], REC_HDR + total).await {
-            Ok(t) => t,
+        let (done, at) = match self.kv_log_record(&[Part::B(&h), Part::B(key), Part::M(self.buf_off(id), vs)], REC_HDR + total).await {
+            Ok(r) => r,
             Err(s) => return fail(s),
         };
-        {
-            // the value goes from the worker's staging buffer straight into the arena
-            let o = self.buf_off(id);
-            let m = self.mem.borrow();
-            kv.store.borrow_mut().put(key, &m.dev[o..o + vs]);
-        }
+        // the value follows the record header and the key in the stream
+        kv.store.borrow_mut().commit(key, at + (REC_HDR + key.len()) as u64, vs);
         kv.used.set(new_used);
         kv.busy.set(kv.busy.get().max(done));
         let t = self.kv_slot(Self::kv_xfer_ns(total), 0).max(done);
@@ -475,21 +424,25 @@ impl Ssd {
         if key.is_empty() {
             return fail(NvmeStatus::KV_INVALID_KEY_SIZE);
         }
-        let (n, vlen, total) = {
-            let store = self.nvme.kv.store.borrow();
+        // the log lock keeps a compaction from moving the value while its pages are read
+        let kv = &self.nvme.kv;
+        let _r = kv.log.lock.lock().await;
+        let (pos, vlen) = {
+            let store = kv.store.borrow();
             let Ok(i) = store.find(key) else {
                 return fail(NvmeStatus::KV_KEY_DOES_NOT_EXIST);
             };
-            let sl = &store.slots[i];
-            let (off, vl) = (sl.off as usize, sl.vlen as usize);
-            let n = hbs.min(vl);
-            let o = self.buf_off(id);
-            self.mem.borrow_mut().dev[o..o + n].copy_from_slice(&store.arena[off..off + n]);
-            (n, vl, key.len() + vl)
+            (store.slots[i].pos, store.slots[i].vlen as usize)
         };
-        let waves = pages(total).div_ceil(NUM_DIES as u64);
+        let n = hbs.min(vlen);
+        let waves = pages(key.len() + vlen).div_ceil(NUM_DIES as u64);
         let t = self.kv_slot(waves * T_READ_NS + Self::kv_xfer_ns(n), waves * T_READ_NS);
-        sleep_until_ns(t).await;
+        // the value's log pages, read through the FTL into the worker's staging buffer
+        let read = match self.kv_read_value(pos, n, self.buf_off(id)).await {
+            Ok(d) => d,
+            Err(s) => return fail(s),
+        };
+        sleep_until_ns(t.max(read)).await;
         if let Err(s) = self.dma_out(id, sqe, n).await {
             return (s, 0, 0);
         }
@@ -511,7 +464,7 @@ impl Ssd {
         };
         let h = rec_hdr(R_DEL, key.len(), 0);
         let done = match self.kv_log_record(&[Part::B(&h), Part::B(key)], REC_HDR + key.len()).await {
-            Ok(t) => t,
+            Ok((t, _)) => t,
             Err(s) => return fail(s),
         };
         let vl = {

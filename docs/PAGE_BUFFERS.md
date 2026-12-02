@@ -39,7 +39,7 @@ a check that no firmware code calls them (the compiler finds out in the default 
 ### C. State allocated once at construction (not temporaries): leave alone
 
 `hw/nand.rs:113-116` (32 MiB model), `hw/dma_hw.rs:190-192` (host RAM model 4 MiB, device DRAM, CMB), `hw/ftl.rs:128-129, 749` (page-valid, block table, L2P),
-`cmdset/zns.rs:127` (4 MiB zone data, boxed), `cmdset/kv.rs` (index + 1 MiB arena, boxed), `cmdset/compute.rs:142-149` (programs, SLM), `hw/nor.rs:1137`,
+`cmdset/zns.rs:127` (4 MiB zone data, boxed), `cmdset/kv/` (index, boxed), `cmdset/compute.rs:142-149` (programs, SLM), `hw/nor.rs:1137`,
 `transport/mctp.rs:147, 158`.  These are allocated **once**; the heap does not grow or fragment after the subsystem is built.  Removing them from the heap
 means replacing them with static memory (a linker section / `static mut` / `StaticCell`), a board-level decision, not a refactor.
 
