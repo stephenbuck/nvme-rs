@@ -504,15 +504,24 @@ mod adapter {
     use super::*;
     use embedded_storage_async::nor_flash as es;
 
-    /// Stand-in for an Embassy HAL flash: the embedded-storage-async traits over the simulated chip.
+    /// Stand-in for an Embassy HAL flash: the embedded-storage-async traits over the simulated chip, with the HAL's own error type.
     struct Hal(SimNor);
+
+    #[derive(Debug)]
+    struct HalError;
+    impl es::NorFlashError for HalError {
+        fn kind(&self) -> es::NorFlashErrorKind {
+            es::NorFlashErrorKind::Other
+        }
+    }
+
     impl es::ErrorType for Hal {
-        type Error = NorError;
+        type Error = HalError;
     }
     impl es::ReadNorFlash for Hal {
         const READ_SIZE: usize = 1;
-        async fn read(&mut self, o: u32, b: &mut [u8]) -> Result<(), NorError> {
-            self.0.read(o, b).await
+        async fn read(&mut self, o: u32, b: &mut [u8]) -> Result<(), HalError> {
+            self.0.read(o, b).await.map_err(|_| HalError)
         }
         fn capacity(&self) -> usize {
             self.0.capacity()
@@ -521,11 +530,11 @@ mod adapter {
     impl es::NorFlash for Hal {
         const WRITE_SIZE: usize = 4;
         const ERASE_SIZE: usize = 4096;
-        async fn erase(&mut self, f: u32, t: u32) -> Result<(), NorError> {
-            self.0.erase(f, t).await
+        async fn erase(&mut self, f: u32, t: u32) -> Result<(), HalError> {
+            self.0.erase(f, t).await.map_err(|_| HalError)
         }
-        async fn write(&mut self, o: u32, b: &[u8]) -> Result<(), NorError> {
-            self.0.write(o, b).await
+        async fn write(&mut self, o: u32, b: &[u8]) -> Result<(), HalError> {
+            self.0.write(o, b).await.map_err(|_| HalError)
         }
     }
 

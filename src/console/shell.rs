@@ -57,6 +57,22 @@ pub trait ShellIo {
     async fn write_all(&mut self, buf: &[u8]) -> Result<(), IoError>;
 }
 
+/// An `embedded_io_async::Read + Write` stream (a HAL's buffered UART, an embassy-net TCP socket) as the shell's [`ShellIo`]
+/// (feature `embedded-io`).
+#[cfg(feature = "embedded-io")]
+pub struct EmbeddedIo<T>(pub T);
+
+#[cfg(feature = "embedded-io")]
+impl<T: embedded_io_async::Read + embedded_io_async::Write> ShellIo for EmbeddedIo<T> {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, IoError> {
+        embedded_io_async::Read::read(&mut self.0, buf).await.map_err(|_| IoError)
+    }
+    async fn write_all(&mut self, buf: &[u8]) -> Result<(), IoError> {
+        embedded_io_async::Write::write_all(&mut self.0, buf).await.map_err(|_| IoError)?;
+        embedded_io_async::Write::flush(&mut self.0).await.map_err(|_| IoError)
+    }
+}
+
 /// What a command prints into: a fixed buffer of [`SHELL_OUT_MAX`] bytes.  Output that does not fit is cut
 /// (at a character boundary) and ends in `[truncated]`; writing never fails, so `write!` results can be ignored.
 pub struct ShellOut {

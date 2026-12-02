@@ -46,6 +46,20 @@ pub trait LedPin {
     fn set_low(&mut self);
 }
 
+/// An `embedded_hal::digital::OutputPin` (any HAL's GPIO output) as a [`LedPin`] (feature `embedded-hal`).  Pin errors are ignored.
+#[cfg(feature = "embedded-hal")]
+pub struct HalPin<T>(pub T);
+
+#[cfg(feature = "embedded-hal")]
+impl<T: embedded_hal::digital::OutputPin> LedPin for HalPin<T> {
+    fn set_high(&mut self) {
+        let _ = self.0.set_high();
+    }
+    fn set_low(&mut self) {
+        let _ = self.0.set_low();
+    }
+}
+
 impl<T: LedPin + ?Sized> LedPin for &mut T {
     fn set_high(&mut self) {
         (**self).set_high()

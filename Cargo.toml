@@ -40,14 +40,14 @@ target-sim = ["sim"]
 # `target-pciem-linux`: the drive as a PCIe NVMe function of a Linux host through PCIem (`pciem-host/`); wall-clock time, RAM media.
 target-pciem-linux = ["pciem-linux"]
 # `target-rp2040`: Raspberry Pi Pico, 264 KiB SRAM, 2 MiB flash: the drive on the board's flash, shell on USB (`board-rp2040/`, docs/RP2040.md).
-target-rp2040 = ["defmt", "executor", "embedded-storage", "nor-media", "size-tiny", "host", "shell", "usb", "format", "dsm", "write-zeroes", "timestamp"]
+target-rp2040 = ["defmt", "executor", "embedded-storage", "embassy-usb", "nor-media", "size-tiny", "host", "shell", "usb", "format", "dsm", "write-zeroes", "timestamp"]
 # `target-rp2350`: Raspberry Pi Pico 2, 520 KiB SRAM, 4 MiB flash (`board-pico2/`, docs/PICO2.md).  Same feature set as the RP2040.
-target-rp2350 = ["defmt", "executor", "embedded-storage", "nor-media", "size-tiny", "host", "shell", "usb", "format", "dsm", "write-zeroes", "timestamp"]
+target-rp2350 = ["defmt", "executor", "embedded-storage", "embassy-usb", "nor-media", "size-tiny", "host", "shell", "usb", "format", "dsm", "write-zeroes", "timestamp"]
 # ---- feature sets --------------------------------------------------------------------------------------------------------------------
 # `default` = `full`: every optional capability.  Features are additive, so to pick a smaller set turn the defaults off and name a profile:
 #   default-features = false, features = ["minimal"]      (or "enterprise", or your own list from docs/FEATURES.md)
 # `full`: everything below that is on by default.
-full = ["supervisor", "pi", "kv", "cs", "zns", "zns-die-map", "tcg", "mctp", "smbus", "shell", "log-text", "uart", "sgl", "tcp", "pcie", "hmb", "cmb", "pmr", "rdma", "rsv", "otp", "rot", "nswp", "hbs", "pel", "nsmgmt", "format", "firmware", "sanitize", "selftest", "directives", "dbbuf", "virt", "migration", "lockdown", "lbastatus", "telemetry", "timestamp", "keepalive", "hctm", "apst", "ratelimit", "compare", "write-uncorrectable", "dsm", "write-zeroes", "verify", "copy", "fused", "errrec", "idlists", "logpages", "featmisc", "fdp", "arb", "vendor", "cs-csvm", "cs-ebpf"]
+full = ["supervisor", "embedded-storage", "embedded-hal", "embedded-io", "embassy-usb", "pi", "kv", "cs", "zns", "zns-die-map", "tcg", "mctp", "smbus", "shell", "log-text", "uart", "sgl", "tcp", "pcie", "hmb", "cmb", "pmr", "rdma", "rsv", "otp", "rot", "nswp", "hbs", "pel", "nsmgmt", "format", "firmware", "sanitize", "selftest", "directives", "dbbuf", "virt", "migration", "lockdown", "lbastatus", "telemetry", "timestamp", "keepalive", "hctm", "apst", "ratelimit", "compare", "write-uncorrectable", "dsm", "write-zeroes", "verify", "copy", "fused", "errrec", "idlists", "logpages", "featmisc", "fdp", "arb", "vendor", "cs-csvm", "cs-ebpf"]
 default = ["full"]
 # `minimal`: a PCIe NVMe SSD with the basics: Identify, I/O queues, Format, firmware download / commit, Trim, Write Zeroes, timestamp, keep alive,
 # and the UART console.  No fabrics, management, security, virtualization, computational storage, zoned or key-value namespaces.
@@ -202,7 +202,12 @@ executor = ["dep:embassy-executor"]
 # docs/SUPERVISOR.md).  The graph itself is declared by the binary that knows the hardware types.
 supervisor = ["dep:embassy-supervisor", "dep:embassy-executor"]
 # Adapter for Embassy HAL flash drivers (embedded-storage-async NorFlash), see src/hw/nor.rs.
-embedded-storage = ["dep:embedded-storage-async"]
+embedded-storage = ["dep:embedded-storage-async", "dep:embedded-storage"]
+# Adapters from the standard device traits (see docs/EMBASSY_HAL.md): `led::HalPin` (embedded-hal OutputPin), `smbus::HalI2c`
+# (embedded-hal-async I2c), `shell::EmbeddedIo` (embedded-io-async Read + Write), and embassy-usb's CdcAcmClass as `usb::UsbSerial`.
+embedded-hal = ["dep:embedded-hal", "dep:embedded-hal-async"]
+embedded-io = ["shell", "dep:embedded-io-async"]
+embassy-usb = ["usb", "dep:embassy-usb"]
 
 [dependencies]
 embassy-time = { version = "0.5", features = ["tick-hz-1_000_000"] }
@@ -215,7 +220,7 @@ embassy-executor = { version = "0.10", optional = true }
 portable-atomic = { version = "1", default-features = false }
 # CRC-32 / CRC-32C (util::crc) and the T10-DIF guard CRC-16 (cmdset/pi).
 crc = "3"
-# SHA-256 / HMAC-SHA-256 / PBKDF2 behind src/crypto/sha2.rs (secure boot, Opal PIN hashing, fabrics authentication).
+# SHA-256 / HMAC-SHA-256 / PBKDF2 behind src/sha2.rs (secure boot, Opal PIN hashing, fabrics authentication).
 sha2 = { version = "0.11", default-features = false }
 hmac = { version = "0.13", default-features = false }
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
@@ -225,6 +230,11 @@ embassy-supervisor = { version = "0.15", optional = true, features = ["readiness
 critical-section = { version = "1", optional = true, features = ["std"] }
 
 embedded-storage-async = { version = "0.4", optional = true }
+embedded-storage = { version = "0.3", optional = true }
+embedded-hal = { version = "1", optional = true }
+embedded-hal-async = { version = "1", optional = true }
+embedded-io-async = { version = "0.7", optional = true }
+embassy-usb = { version = "0.5", optional = true, default-features = false }
 
 [[bin]]
 name = "shell"
@@ -750,3 +760,8 @@ required-features = ["sim"]
 name = "sim_executor_tests"
 path = "tests/sim_executor_tests.rs"
 required-features = ["sim"]
+
+[[test]]
+name = "embedded_adapters_tests"
+path = "tests/embedded_adapters_tests.rs"
+required-features = ["sim", "smbus", "embedded-hal", "embedded-io", "embedded-storage", "embassy-usb"]

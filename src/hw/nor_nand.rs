@@ -334,6 +334,35 @@ impl<F: BlockingNor> NandDriver for NorNand<F> {
 #[cfg(feature = "embedded-storage")]
 pub struct EmbeddedBlocking<T>(pub T);
 
+/// A HAL's blocking flash (`embedded_storage::nor_flash::NorFlash`, e.g. embassy-rp's `Flash<_, Blocking, N>`) as a [`BlockingNor`]
+/// (feature `embedded-storage`).  The sizes are the HAL's, raised to at least 256 B writes and 4 KiB erases: a HAL that accepts 1-byte
+/// writes still gets whole program pages.
+#[cfg(feature = "embedded-storage")]
+pub struct HalNor<T>(pub T);
+
+#[cfg(feature = "embedded-storage")]
+const fn at_least(v: usize, min: usize) -> usize {
+    if v > min { v } else { min }
+}
+
+#[cfg(feature = "embedded-storage")]
+impl<T: embedded_storage::nor_flash::NorFlash> BlockingNor for HalNor<T> {
+    const WRITE_SIZE: usize = at_least(T::WRITE_SIZE, 256);
+    const ERASE_SIZE: usize = at_least(T::ERASE_SIZE, 4096);
+    fn capacity(&self) -> usize {
+        embedded_storage::nor_flash::ReadNorFlash::capacity(&self.0)
+    }
+    fn read(&mut self, offset: u32, buf: &mut [u8]) -> Result<(), NorFail> {
+        embedded_storage::nor_flash::ReadNorFlash::read(&mut self.0, offset, buf).map_err(|_| NorFail)
+    }
+    fn erase(&mut self, from: u32, to: u32) -> Result<(), NorFail> {
+        self.0.erase(from, to).map_err(|_| NorFail)
+    }
+    fn write(&mut self, offset: u32, data: &[u8]) -> Result<(), NorFail> {
+        self.0.write(offset, data).map_err(|_| NorFail)
+    }
+}
+
 #[cfg(feature = "embedded-storage")]
 impl<T: embedded_storage_async::nor_flash::NorFlash> BlockingNor for EmbeddedBlocking<T> {
     const WRITE_SIZE: usize = T::WRITE_SIZE;

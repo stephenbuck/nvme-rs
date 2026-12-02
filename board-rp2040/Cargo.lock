@@ -1530,6 +1530,8 @@ dependencies = [
  "embassy-futures",
  "embassy-sync 0.8.0",
  "embassy-time",
+ "embassy-usb",
+ "embedded-storage",
  "embedded-storage-async",
  "hmac",
  "pbkdf2",

@@ -13,7 +13,6 @@
 //! * **Disconnect.**  A `read_packet` / `write_packet` error ends the session (the shell returns); the task then waits for the next connection
 //!   and starts a new session with a fresh banner.
 
-use alloc::vec::Vec;
 use core::cell::Cell;
 use core::convert::Infallible;
 
@@ -32,6 +31,23 @@ pub trait UsbSerial {
     async fn read_packet(&mut self, buf: &mut [u8]) -> Result<usize, IoError>;
     /// Send one packet of at most `max_packet` bytes.  `Err` means the host went away.
     async fn write_packet(&mut self, data: &[u8]) -> Result<(), IoError>;
+}
+
+/// embassy-usb's CDC-ACM class is the console's pipe as it is (feature `embassy-usb`): `ssd.usb_shell_task::<_, 64>(&mut class)`.
+#[cfg(feature = "embassy-usb")]
+impl<'d, D: embassy_usb::driver::Driver<'d>> UsbSerial for embassy_usb::class::cdc_acm::CdcAcmClass<'d, D> {
+    fn max_packet(&self) -> usize {
+        self.max_packet_size() as usize
+    }
+    async fn wait_connection(&mut self) {
+        embassy_usb::class::cdc_acm::CdcAcmClass::wait_connection(self).await
+    }
+    async fn read_packet(&mut self, buf: &mut [u8]) -> Result<usize, IoError> {
+        embassy_usb::class::cdc_acm::CdcAcmClass::read_packet(self, buf).await.map_err(|_| IoError)
+    }
+    async fn write_packet(&mut self, data: &[u8]) -> Result<(), IoError> {
+        embassy_usb::class::cdc_acm::CdcAcmClass::write_packet(self, data).await.map_err(|_| IoError)
+    }
 }
 
 /// Counters, shown by the shell's `usb` command.
@@ -180,6 +196,7 @@ impl Ssd {
 mod sim {
     use super::*;
     use alloc::collections::VecDeque;
+    use alloc::vec::Vec;
     use alloc::rc::Rc;
     use core::cell::RefCell;
     use embassy_sync::signal::Signal;

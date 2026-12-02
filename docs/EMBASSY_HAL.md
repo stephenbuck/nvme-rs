@@ -8,11 +8,18 @@ checked, and `board-template/` is not built here at all.  Everything below is wr
 
 The library stays generic over its own small traits so it builds and tests on a host:
 
-| Library trait | Shaped like | Adapter from a HAL |
+| Library trait | Standard trait | Adapter in the library (feature) |
 |---|---|---|
-| `hw::nor::NorFlash` | `embedded_storage_async::nor_flash::NorFlash` | `hw::nor::EmbeddedNor<T>` (feature `embedded-storage`), already in the library |
-| `transport::smbus::SmbusController` | `embedded_hal_async::i2c::I2c::write` | few-line impl in the board crate |
-| `transport::smbus::SmbusTarget` | `embassy_rp::i2c_slave::I2cSlave` | board crate |
+| `hw::nor::NorFlash` | `embedded_storage_async::nor_flash::NorFlash` | `nor::EmbeddedNor<T>` (`embedded-storage`) |
+| `nor_nand::BlockingNor` | `embedded_storage::nor_flash::NorFlash` (blocking) | `nor_nand::HalNor<T>`, sizes raised to 256 B writes / 4 KiB erases (`embedded-storage`); `EmbeddedBlocking<T>` for the async trait |
+| `led::LedPin` | `embedded_hal::digital::OutputPin` | `led::HalPin<T>` (`embedded-hal`) |
+| `smbus::SmbusController` | `embedded_hal_async::i2c::I2c` | `smbus::HalI2c<T>`: a NAK is `SmbusError::Nak`, anything else `Bus` (`embedded-hal`) |
+| `shell::ShellIo` | `embedded_io_async::Read + Write` | `shell::EmbeddedIo<T>`, flushes after every write (`embedded-io`) |
+| `usb::UsbSerial` | embassy-usb `CdcAcmClass` | implemented on the class itself (`embassy-usb`) |
+| `smbus::SmbusTarget` | `embassy_rp::i2c_slave::I2cSlave` | board crate (no standard target-mode trait) |
+
+The adapters are tested against fakes of the standard traits in `tests/embedded_adapters_tests.rs`; the RP2040 and RP2350 boards use
+`HalNor` and the `CdcAcmClass` impl.
 
 `embassy-embedded-hal` supplies the glue a board needs *before* those traits:
 
