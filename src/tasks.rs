@@ -15,7 +15,7 @@
 //!     // host-side code, e.g. a USB/UART front end, calls ssd.submit()/wait()
 //! }
 //! ```
-//! Enable the executor's architecture feature (e.g. `arch-cortex-m`,
+//! Enable the executor's platform feature (e.g. `platform-cortex-m`,
 //! `executor-thread`) in *your* binary crate.  `NoopRawMutex` is used
 //! throughout, so keep every task on ONE executor and do not touch the
 //! `Ssd` from interrupt handlers.

@@ -11,25 +11,23 @@ with `embassy-sync` channels/signals and timed with `embassy-time`. It is
 under a deterministic virtual-time driver for tests and benchmarks.
 
 > **Verification status — please read.**
-> The sandbox had a Rust toolchain (1.97) but no network, so the real Embassy
-> crates could not be downloaded. I therefore compiled and ran the **whole
-> crate (564 tests + the demo, all passing)** against small hand-written
-> stand-ins for `embassy-sync`, `embassy-futures`, `embassy-time` and
-> `embassy-time-driver`. That proves the crate's own logic, types and borrows
-> and gave the same benchmark numbers as the C original. It does **not**
-> prove the real Embassy API shapes match my stand-ins: the places that depend
-> on them are listed in `docs/EMBASSY.md` §6, and the `executor` feature
-> (`tasks.rs`, `embassy-executor`) was not compiled at all. Expect, at worst, a
-> few API-shape errors on your first real build.
+> The crate builds and its whole test suite passes against the **real** crates from
+> crates.io: `embassy-sync` 0.8, `embassy-executor` 0.10, `embassy-time` 0.5,
+> `embassy-futures` 0.1, `embassy-time-driver` 0.2 and `defmt` 1.  (The first versions
+> were written offline against hand-written stand-ins; those are gone.)  The
+> `board-rp2040` and `board-pico2` firmware crates build for their targets
+> (`thumbv6m-none-eabi`, `thumbv8m.main-none-eabihf`), but **nothing has run on a
+> board yet**: timing, stack use and the HAL glue are unverified on hardware.
+> `board-template` compiles but needs a HAL (time driver, flash, pins) to link.
 
 ```
 cargo test --release --features sim          # 708 tests in 53 files (default features), virtual time
 cargo run  --release --features sim --bin demo   # benchmark
 ```
-Rust 1.75+. Dependencies: `embassy-time 0.5`, `embassy-sync 0.7`,
-`embassy-futures 0.1` (+ optional `embassy-time-driver 0.2` for `sim`,
-`embassy-executor 0.9` for `executor`). Versions match the `ector 0.9` /
-`embassy-rp 0.9` stack from the earlier Pico project.
+Rust 1.75+. Dependencies: `embassy-time 0.5`, `embassy-sync 0.8`,
+`embassy-futures 0.1`, `portable-atomic 1` (+ optional `embassy-time-driver 0.2`
+for `sim`, `embassy-executor 0.10` for `executor`, `defmt 1` for `defmt`).  The
+boards use `embassy-rp 0.9`.
 
 ## NVMe admin command set (spec 1.4 to 2.4)
 

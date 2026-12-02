@@ -1,7 +1,6 @@
 # Raspberry Pi Pico 2 (plain: RP2350A, 520 KiB SRAM, 4 MiB flash, no PSRAM)
 
-**Status: nothing here was built for the target or run on a board.**  No ARM target, no network (so no embassy-rp, embassy-usb or embedded-alloc) and no
-board were available.  What was tested: the library with `size-tiny` and the `NorNand` driver, on the host, against a RAM fake of a NOR flash.
+**Status: builds for the target (`cd board-pico2 && cargo build --release`, thumbv8m.main-none-eabihf); not run on a board.**  What was tested: the library with `size-tiny` and the `NorNand` driver, on the host, against a RAM fake of a NOR flash.
 Chip facts (memory map, flash size, USB speed, erase time) are from memory and from the vendor's public figures, not re-read from the datasheet.
 
 ## What you get

@@ -1181,12 +1181,21 @@ impl Ssd {
 
     /// Arbitration class and weights of submission queue `qid` of this controller: (0, _) in round robin mode and for urgent queues.
     fn cs_class(&self, qid: u16) -> (u8, [u32; 3]) {
-        if !cfg!(feature = "arb") || (self.regs.cc_value() >> 11) & 7 != 1 {
-            return (0, [1; 3]);
+        // `#[cfg]`, not `cfg!`: `cc_value` exists only with `arb`, and `cfg!` would still compile the call
+        #[cfg(not(feature = "arb"))]
+        {
+            let _ = qid;
+            (0, [1; 3])
         }
-        let arb = self.nvme.features.borrow().arbitration;
-        let w = |sh: u32| ((arb >> sh) & 0xFF) + 1;
-        (self.nvme.sqs.borrow()[qid as usize].prio.min(3), [w(24), w(16), w(8)])
+        #[cfg(feature = "arb")]
+        {
+            if (self.regs.cc_value() >> 11) & 7 != 1 {
+                return (0, [1; 3]);
+            }
+            let arb = self.nvme.features.borrow().arbitration;
+            let w = |sh: u32| ((arb >> sh) & 0xFF) + 1;
+            (self.nvme.sqs.borrow()[qid as usize].prio.min(3), [w(24), w(16), w(8)])
+        }
     }
 
     /// Put the programs that have not started on the compute engine in the order the arbitration of the queues they came through gives, and

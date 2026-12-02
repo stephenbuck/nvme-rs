@@ -97,7 +97,7 @@ async fn usb_device_task(mut dev: embassy_usb::UsbDevice<'static, Driver<'static
 
 #[embassy_executor::task]
 async fn console_task(ssd: &'static Ssd, mut cdc: Cdc) -> ! {
-    match ssd.usb_shell_task(&mut cdc).await {}
+    match ssd.usb_shell_task::<_, 64>(&mut cdc).await {} // 64: full-speed max packet size
 }
 
 static SSD: StaticCell<Ssd> = StaticCell::new();

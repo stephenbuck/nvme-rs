@@ -77,13 +77,14 @@ Thread-local state means `cargo test`'s parallel tests don't share a clock.
 * **Host front end.** Expose `submit`/`wait` through USB-CDC, UART or the Pico W's
   TCP stack (the earlier telnet server's `ADMIN` channel pattern fits well).
 * **Spawn.** `tasks::spawn_all` (needs the `executor` feature plus your
-  `arch-cortex-m`/`executor-thread` features).
+  `platform-cortex-m`/`executor-thread` features of embassy-executor 0.10).
 
-## 6. API details I could not verify (check first if the build fails)
+## 6. API details the crate depends on
 
-The crate was built and fully tested against hand-written stand-ins for the
-Embassy crates (no network for the real ones), so anything below is where a
-real build could still differ:
+The crate was first written against hand-written stand-ins for the Embassy crates (no network then).  It now builds and its
+test suite passes against the real crates (embassy-sync 0.8, embassy-executor 0.10, embassy-time 0.5, embassy-futures 0.1,
+embassy-time-driver 0.2), and the RP2040 / RP2350 boards build, so the API shapes below are checked by the compiler.  They are
+the places to look first when a future version of these crates changes:
 
 1. `embassy_time_driver::Driver` (v0.2): methods `now()` and `schedule_wake(at, &Waker)`,
    and the `time_driver_impl!` macro form (`sim.rs`).
@@ -92,7 +93,7 @@ real build could still differ:
    `Signal::{signal, wait, reset}` with the `NoopRawMutex` type parameter.
 3. `embassy_futures::join::{join, join5, join_array}` and `select::{select, Either}`
    signatures (`fw.rs`, `admin.rs`, `workload.rs`).
-4. `#[embassy_executor::task(pool_size = N)]` and the 0.9 convention that task
+4. `#[embassy_executor::task(pool_size = N)]` and the 0.10 convention that task
    functions return `Result<SpawnToken, SpawnError>` (`tasks.rs`).
 5. Whether `embassy-time` 0.5 needs an extra queue feature when no executor is
    used (it should not: the driver owns the alarm list).

@@ -202,11 +202,13 @@ embedded-storage = ["dep:embedded-storage-async"]
 
 [dependencies]
 embassy-time = { version = "0.5", features = ["tick-hz-1_000_000"] }
-embassy-sync = "0.7"
+embassy-sync = "0.8"
 embassy-futures = "0.1"
-defmt = { version = "0.3", optional = true }
+defmt = { version = "1", optional = true }
 embassy-time-driver = { version = "0.2", optional = true }
-embassy-executor = { version = "0.9", optional = true }
+embassy-executor = { version = "0.10", optional = true }
+# Atomics with read-modify-write on every target (heapstat.rs): native where the CPU has them, a critical section on Cortex-M0+.
+portable-atomic = { version = "1", default-features = false }
 
 embedded-storage-async = { version = "0.4", optional = true }
 
