@@ -25,7 +25,7 @@ use core::cell::{Cell, RefCell};
 
 use crate::config::*;
 use crate::ftl::FtlError;
-use crate::media::Media;
+use crate::media::AnyMedia;
 use crate::nvme::*;
 use crate::system::Ssd;
 use crate::time::{now_ns, sleep_until_ns};
@@ -151,7 +151,7 @@ impl Ssd {
     }
 
     /// Write the zone table if a sticky state differs from what is on the flash.  Returns when it is durable.
-    pub(super) async fn zns_sync_table(&self, m: &mut dyn Media, t: u64) -> Result<u64, FtlError> {
+    pub(super) async fn zns_sync_table(&self, m: &mut AnyMedia, t: u64) -> Result<u64, FtlError> {
         let zns = &self.nvme.zns;
         let now: [u32; ZNS_ZONES] = {
             let zs = zns.zones.borrow();
@@ -180,7 +180,7 @@ impl Ssd {
     }
 
     /// Trim every block of zone `z` (Reset, Format).
-    pub(super) fn zns_trim_zone(&self, m: &mut dyn Media, z: usize) {
+    pub(super) fn zns_trim_zone(&self, m: &mut AnyMedia, z: usize) {
         for p in 0..ZNS_ZONE_CAP {
             if m.is_mapped(data_lba(z, p)) {
                 m.trim(data_lba(z, p));
@@ -198,14 +198,14 @@ impl Ssd {
         for z in 0..ZNS_ZONES {
             let st = zns.zones.borrow()[z].state;
             if st != ZoneState::Offline {
-                self.zns_trim_zone(&mut **m, z);
+                self.zns_trim_zone(&mut m, z);
                 zns.zones.borrow_mut()[z] = Zone { state: ZoneState::Empty, wp: 0, written: 0 };
                 zns.zrwa.borrow_mut()[z] = None;
             }
         }
         let r = async {
             m.flush_meta().await?;
-            self.zns_sync_table(&mut **m, t).await
+            self.zns_sync_table(&mut m, t).await
         }
         .await;
         drop(m);

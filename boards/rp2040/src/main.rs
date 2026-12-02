@@ -112,7 +112,7 @@ async fn main(spawner: Spawner) {
             Ftl::new(NorNand::format(flash, MEDIA_OFFSET).expect("format"))
         }
     };
-    let ssd: &'static Ssd = SSD.init(Ssd::with_media(Box::new(ftl), NvmeVersion::default()));
+    let ssd: &'static Ssd = SSD.init(Ssd::with_media(ssd_dma_fw_embassy::media::AnyMedia::other(ftl), NvmeVersion::default()));
     ssd.dma.set_copier(Box::new(RpDma(p.DMA_CH0))); // before the engine tasks run
     tasks::spawn_all(spawner, ssd);
     // the activity LED (GPIO 25): embassy-rp's `Output` is an embedded-hal `OutputPin`, which the LED task drives as it is

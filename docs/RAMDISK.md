@@ -15,7 +15,7 @@ let ssd = Ssd::new_ram();
 // options
 let media = RamMedia::with_blocks(1 << 16)   // capacity in 4 KiB blocks (default: the drive's LOGICAL_BLOCKS)
     .persistent(true);                       // keep the data over power_cycle (default: lose it, like DRAM)
-let ssd = Ssd::with_media(media.boxed(), NvmeVersion::default());
+let ssd = Ssd::with_media(media, NvmeVersion::default());
 ```
 
 From the shell binary: `cargo run --release --features sim --bin shell -- --ram`.

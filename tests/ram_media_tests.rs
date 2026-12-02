@@ -3,7 +3,7 @@
 //! Run:  cargo test --release --features sim --test ram_media_tests
 
 use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::media::Media;
+use ssd_dma_fw_embassy::media::{AnyMedia, Media};
 use ssd_dma_fw_embassy::nvme::NSID;
 use ssd_dma_fw_embassy::ram_media::RamMedia;
 use ssd_dma_fw_embassy::{NvmeVersion, Ssd, Status};
@@ -77,12 +77,12 @@ fn format_and_power_cycle_policy() {
     assert_eq!(m.valid_pages(), 0);
     // volatile by default: the data is gone after a power cycle
     block_on(m.write(1, &page)).unwrap();
-    let m: Box<dyn Media> = Box::new(m).power_cycle();
+    let m = AnyMedia::from(m).power_cycle();
     assert!(!m.is_mapped(1));
     // persistent: it survives
     let mut p = RamMedia::with_blocks(16).persistent(true);
     block_on(p.write(2, &page)).unwrap();
-    let p: Box<dyn Media> = Box::new(p).power_cycle();
+    let p = AnyMedia::from(p).power_cycle();
     assert!(p.is_mapped(2) && p.valid_pages() == 1);
 }
 
@@ -127,7 +127,7 @@ fn the_drive_reads_what_it_wrote() {
 #[test]
 fn a_power_cycle_over_a_volatile_ram_disk_loses_the_data_and_a_persistent_one_keeps_it() {
     for persistent in [false, true] {
-        let ssd = Ssd::with_media(RamMedia::new().persistent(persistent).boxed(), NvmeVersion::default());
+        let ssd = Ssd::with_media(RamMedia::new().persistent(persistent), NvmeVersion::default());
         run(&ssd, async {
             let hb = ssd.host_alloc(PAGE_SIZE);
             ssd.host_fill(hb, PAGE_SIZE, 0x6B);

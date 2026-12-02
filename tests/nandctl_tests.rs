@@ -399,7 +399,7 @@ fn the_whole_firmware_runs_on_the_nand_controller() {
     use ssd_dma_fw_embassy::{Ssd, Status};
     use ssd_dma_fw_embassy::NvmeVersion;
     let c = NandCtl::attach(chips(VENDOR_A, 31, &[7])).unwrap();
-    let ssd = Ssd::with_media(Box::new(Ftl::new(c)), NvmeVersion::default());
+    let ssd = Ssd::with_media(ssd_dma_fw_embassy::media::AnyMedia::other(Ftl::new(c)), NvmeVersion::default());
     common::run(&ssd, async {
         let hb = ssd.host_alloc(8 * PAGE_SIZE);
         for round in 0..30u8 {

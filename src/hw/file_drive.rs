@@ -56,7 +56,7 @@ pub async fn open_drive(files: &DriveFiles, ver: NvmeVersion) -> Result<Ssd, Str
     let nand = Cached::attach(nand).await;
     let mut ftl = Ftl::new(nand);
     ftl.mount().await;
-    let ssd = Ssd::with_media(Box::new(ftl), ver);
+    let ssd = Ssd::with_media(ftl, ver);
     #[cfg(feature = "otp")]
     ssd.otp_attach_backing(Box::new(crate::file_otp::OtpFile::new(&files.otp))).map_err(|e| format!("{}: {e:?}", files.otp.display()))?;
     #[cfg(feature = "pmr")]

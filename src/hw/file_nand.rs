@@ -5,7 +5,7 @@
 //!
 //! ```ignore
 //! let nand = Cached::attach(FileNand::open_or_create("drive.img")?).await;
-//! let ssd = Ssd::with_media(Box::new(Ftl::new(nand)), NvmeVersion::default());
+//! let ssd = Ssd::with_media(AnyMedia::other(Ftl::new(nand)), NvmeVersion::default());
 //! ```
 //!
 //! The FTL on top does the translation, garbage collection and wear leveling, and its checkpoint and journal (`docs/POWER_SAFETY.md`) are stored in the

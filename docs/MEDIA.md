@@ -8,16 +8,31 @@ This is the behaviour-neutral first step of docs/MULTICORE.md (option B) and the
 * **Data path:** `read`, `write`, `write_ruh` (FDP), `trim`, `peek`, `is_mapped`, `lookup`.
 * **Maintenance:** `bg_needed`, `background` (one GC / wear-leveling / refresh step), `format_namespace`, `set_wl_params`.
 * **State reported:** `free_blocks`, `erase_spread`, `valid_pages`, the FDP handle queries, and the counters (`stats`, `nand_stats`, and their resets).
-* **Power:** `power_cycle(self: Box<Self>) -> Box<dyn Media>`: the flash survives, volatile state is rebuilt and the mapping recovered from the flash.
+* **Power:** `power_cycle(self: Box<Self>) -> AnyMedia`: the flash survives, volatile state is rebuilt and the mapping recovered from the flash.
 * **Simulation hooks** (default bodies do nothing, so a hardware driver ignores them): `inject_read_errors`, `inject_program_fail`, `set_endurance`, and `arm_cut` / `cut_gone` (a power cut armed at the
   n-th program or erase: that operation is torn, the later ones are undone at the next power cycle).  The shell's `inject` commands and the tests use them.
-* `Ssd` holds `Rc<MediaCell>` (a `RefCell<Box<dyn Media>>` plus an async lock; see below).  `Ssd::new()` uses `media::model()` (the `Ftl` over the NAND model, the only place the default is chosen); **`Ssd::with_media(Box<dyn Media>, ver)`** takes any other.
-  `Ssd::power_cycle` calls `Media::power_cycle`, so a wrapper or driver survives it.
+* `Ssd` holds `Rc<MediaCell>` (a `RefCell<AnyMedia>` plus an async lock; see below).  `Ssd::new()` uses `media::model()` (the `Ftl` over the NAND model, the only place the default is chosen); **`Ssd::with_media(impl Into<AnyMedia>, ver)`** takes any other.
+  `Ssd::power_cycle` calls `AnyMedia::power_cycle`, so a wrapper or driver survives it.
+
+## `AnyMedia`: static dispatch for the built-in media
+
+The controller does not hold a `Box<dyn Media>`.  It holds an enum of the media this crate provides, each variant behind the feature that builds it:
+
+| variant | media | feature |
+|---|---|---|
+| `Model` | `Ftl<Nand>`, the simulated NAND array | always |
+| `Ram` | `RamMedia` | always |
+| `File` | `Ftl<Cached<FileNand>>` (`media::FileFtl`) | `file-media` |
+| `Other` | `Box<dyn Media>`: a media the crate cannot name (a board's flash driver, `Ftl<NandCtl<..>>`, a test wrapper) | always |
+
+`AnyMedia` has the trait's operations as its own methods, so callers need no import and, for the built-in variants, the async ones await the media's own futures with no box.
+`Other` goes through the trait (one boxed future per call).  `From` converts each built-in media (`Ssd::with_media(RamMedia::new(), ..)`); `AnyMedia::other(m)` wraps anything else.
+`AnyMedia` also implements `Media`, so a wrapper can hold one (`tests/media_tests.rs`).
 
 ## Asynchronous interface
 
-* **`read`, `write`, `write_ruh`, `peek`, `background` and `format_namespace` are async** (`type MFut<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>`, one box per call: the one deliberate
-  heap allocation on the data path, `HEAP.md`).  They return the result only: no completion time (the timing model is gone, `TIMING_REMOVAL.md`).
+* **`read`, `write`, `write_ruh`, `peek`, `background` and `format_namespace` are async.**  The trait's methods return `MFut<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>` (one box per call);
+  `AnyMedia`'s methods do not box for the built-in media.  They return the result only: no completion time (the timing model is gone, `TIMING_REMOVAL.md`).
 * **`MediaCell`** (`src/hw/media.rs`) holds the media.  `lock().await` returns a guard (released on drop, waking waiters), so one operation runs at a time; `try_get()` is for readers that must not wait
   (shell display commands print "media busy"), `get()` panics if an operation is in flight (tests, shell inject commands, `ns_identify_nvm`, `admin_set_fdp`, vendor stats: **these would panic with a driver that suspends mid-call**),
   `summary()` / `wear()` give the counters live or from the last time the media was free.
@@ -30,7 +45,7 @@ This is the behaviour-neutral first step of docs/MULTICORE.md (option B) and the
 1. **Asynchronous, but serialised.**  A real driver can now suspend inside a media call (see above), but the lock admits one operation at a time, so there is no die / channel parallelism and no operation queue; a request / completion form with several operations in flight is not built.
 2. **Debug and bench code reaches through the trait too**, so any implementation must provide `stats()` / `nand_stats()` as `&FtlStats` / `&NandStats` (the model's counters).  A driver has to fill the same structs or those become a separate reporting trait.
 3. **The wear model leaks into the trait** (`erase_spread`, `set_wl_params`, FDP die / handle arguments): they describe the model's `Ftl`, not NAND in general.  A real implementation may have to split the FTL (translation) from the NAND driver (physical operations) into two traits.  The seam is here, that split is not.
-4. **Cost.**  Calls are virtual (`dyn`) and the media sits behind two indirections (`Rc` and `Box`).  Not measured; against about 31,000 instructions per 4 KiB read (docs/MULTICORE.md) it is expected to be small.
+4. **Cost.**  The built-in media are dispatched by a `match` on `AnyMedia`; `Other` (the boards' NOR driver among them) still pays a virtual call and a boxed future per operation.  Not measured.
 5. A stack-limit note: `Sqe` / `Cqe` / `Ssd` growth can still trip `migrate_tests` on a 2 MiB thread (docs/NVMCMD.md); this change did not alter `Ssd`'s size in a way that matters there (the suite passes), but it was not measured either.
 
 ## Tests

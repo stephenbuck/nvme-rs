@@ -4,7 +4,7 @@
 
 ```rust
 let nand = Cached::attach(FileNand::open_or_create("drive.img")?).await;
-let ssd  = Ssd::with_media(Box::new(Ftl::new(nand)), NvmeVersion::default());
+let ssd  = Ssd::with_media(Ftl::new(nand), NvmeVersion::default());  // AnyMedia::File
 ```
 
 It is an `AsyncNandDriver` (stateless I/O, `nand_async.rs`) put under the FTL by `Cached`.  The FTL does the translation, garbage collection and wear leveling; its checkpoint and journal (`POWER_SAFETY.md`) are pages in the file, so `Ftl::mount` rebuilds its state from the file after a reopen.

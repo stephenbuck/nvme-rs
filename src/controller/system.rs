@@ -12,8 +12,7 @@ use crate::dma_drv::DmaSystem;
 use crate::dma_hw::BusMemory;
 use crate::fw::FwState;
 use crate::host::HostState;
-use crate::media::Media;
-use alloc::boxed::Box;
+use crate::media::AnyMedia;
 use crate::nvme::NvmeVersion;
 use crate::subsystem::Subsystem;
 
@@ -132,8 +131,8 @@ impl Ssd {
 
     /// First boot of a new drive over the given media (`hw/media.rs`): a real NAND driver, or a wrapper around the model.
     /// The media is assumed to be blank: nothing on it is read back.
-    pub fn with_media(media: Box<dyn Media>, ver: NvmeVersion) -> Self {
-        let ssd = Self::build(Rc::new(Subsystem::new(media)), Smart::first_boot(), ver);
+    pub fn with_media(media: impl Into<AnyMedia>, ver: NvmeVersion) -> Self {
+        let ssd = Self::build(Rc::new(Subsystem::new(media.into())), Smart::first_boot(), ver);
         #[cfg(feature = "pel")]
         ssd.pel_power_on(false);
         ssd

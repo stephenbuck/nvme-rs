@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use ssd_dma_fw_embassy::config::*;
 use ssd_dma_fw_embassy::ftl::{FtlError, FtlStats};
-use ssd_dma_fw_embassy::media::{self, MFut, Media};
+use ssd_dma_fw_embassy::media::{self, AnyMedia, MFut, Media};
 use ssd_dma_fw_embassy::nand::NandStats;
 use ssd_dma_fw_embassy::nvme::NSID;
 use ssd_dma_fw_embassy::{NvmeVersion, Ssd, Status};
@@ -28,29 +28,29 @@ struct Counts {
 
 /// Forwards every call to the model and counts the data-path ones.
 struct Spy {
-    inner: Box<dyn Media>,
+    inner: AnyMedia,
     n: Rc<RefCell<Counts>>,
 }
 
 impl Media for Spy {
     fn read<'a>(&'a mut self, lba: u32, buf: &'a mut [u8]) -> MFut<'a, Result<(), FtlError>> {
         self.n.borrow_mut().reads += 1;
-        self.inner.read(lba, buf)
+        Media::read(&mut self.inner, lba, buf)
     }
     fn write<'a>(&'a mut self, lba: u32, data: &'a [u8]) -> MFut<'a, Result<(), FtlError>> {
         self.n.borrow_mut().writes += 1;
-        self.inner.write(lba, data)
+        Media::write(&mut self.inner, lba, data)
     }
     fn write_ruh<'a>(&'a mut self, lba: u32, data: &'a [u8], ruh: usize, first_die: usize, ndies: usize) -> MFut<'a, Result<(), FtlError>> {
         self.n.borrow_mut().writes += 1;
-        self.inner.write_ruh(lba, data, ruh, first_die, ndies)
+        Media::write_ruh(&mut self.inner, lba, data, ruh, first_die, ndies)
     }
     fn trim(&mut self, lba: u32) {
         self.n.borrow_mut().trims += 1;
         self.inner.trim(lba)
     }
     fn peek<'a>(&'a mut self, lba: u32, buf: &'a mut [u8]) -> MFut<'a, ()> {
-        self.inner.peek(lba, buf)
+        Media::peek(&mut self.inner, lba, buf)
     }
     fn is_mapped(&self, lba: u32) -> bool {
         self.inner.is_mapped(lba)
@@ -63,11 +63,11 @@ impl Media for Spy {
     }
     fn background(&mut self) -> MFut<'_, bool> {
         self.n.borrow_mut().background += 1;
-        self.inner.background()
+        Media::background(&mut self.inner)
     }
     fn format_namespace(&mut self, erase: bool) -> MFut<'_, ()> {
         self.n.borrow_mut().format += 1;
-        self.inner.format_namespace(erase)
+        Media::format_namespace(&mut self.inner, erase)
     }
     fn set_wl_params(&mut self, enabled: bool, delta: u32, interval: u32) {
         self.inner.set_wl_params(enabled, delta, interval)
@@ -111,16 +111,16 @@ impl Media for Spy {
     fn nand_stats_reset(&mut self) {
         self.inner.nand_stats_reset()
     }
-    fn power_cycle(self: Box<Self>) -> Box<dyn Media> {
+    fn power_cycle(self: Box<Self>) -> AnyMedia {
         let Spy { inner, n } = *self;
         n.borrow_mut().power_cycles += 1;
-        Box::new(Spy { inner: inner.power_cycle(), n })
+        AnyMedia::other(Spy { inner: inner.power_cycle(), n })
     }
 }
 
 fn spy() -> (Ssd, Rc<RefCell<Counts>>) {
     let n = Rc::new(RefCell::new(Counts::default()));
-    let ssd = Ssd::with_media(Box::new(Spy { inner: media::model(), n: n.clone() }), NvmeVersion::default());
+    let ssd = Ssd::with_media(AnyMedia::other(Spy { inner: media::model(), n: n.clone() }), NvmeVersion::default());
     (ssd, n)
 }
 

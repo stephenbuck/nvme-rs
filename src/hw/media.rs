@@ -4,9 +4,14 @@
 //! `Ftl` over a NAND driver and `RamMedia`; a real NAND driver, or a proxy that forwards these calls to another core, implements the same
 //! trait (docs/MEDIA.md).
 //!
+//! The controller holds the media as an [`AnyMedia`]: an enum of the media this crate provides (the NAND model, the RAM disk, and with
+//! `file-media` the file-backed NAND), dispatched statically, plus [`AnyMedia::Other`] for a media the crate cannot name (a board's flash
+//! driver, a test wrapper), dispatched through `dyn Media`.
+//!
 //! The operations that reach the flash (`read`, `write`, `write_ruh`, `peek`, `background`, `format_namespace`) are **asynchronous**: they
-//! resolve when the NAND driver's operations have completed.  They return a boxed future (the trait is used as `dyn Media`).  The model's
-//! driver completes at once; a driver for real flash suspends until its completion interrupt, and the executor runs other tasks meanwhile.  Everything else (mapping lookups, trim,
+//! resolve when the NAND driver's operations have completed.  The trait's methods return a boxed future (it is object safe, for `Other`);
+//! `AnyMedia`'s own methods await the built-in media's futures directly, with no box.  The model's driver completes at once; a driver for
+//! real flash suspends until its completion interrupt, and the executor runs other tasks meanwhile.  Everything else (mapping lookups, trim,
 //! counters) is synchronous.
 //!
 //! The controller holds the media in a [`MediaCell`]: an operation that reaches the flash takes it with `lock().await` and keeps it until it is done, so
@@ -90,7 +95,7 @@ pub trait Media {
     // ---- power ---------------------------------------------------------------------
     /// Power cycle: what is on the flash survives, everything volatile (caches) is rebuilt, the mapping is recovered from the flash.  An armed
     /// power cut ([`Media::arm_cut`]) has torn the operation it fell in; the later ones are undone.
-    fn power_cycle(self: Box<Self>) -> Box<dyn Media>;
+    fn power_cycle(self: Box<Self>) -> AnyMedia;
 
     // ---- metadata on flash (checkpoint, journal; `hw/ftl/meta.rs`) --------------------
     /// Make the metadata durable (pending TRIM journal records).  A medium without metadata has nothing to do.
@@ -217,8 +222,8 @@ impl<N: NandDriver + 'static> Media for Ftl<N> {
     fn nand_stats_reset(&mut self) {
         self.nand.stats_reset()
     }
-    fn power_cycle(self: Box<Self>) -> Box<dyn Media> {
-        Box::new((*self).power_cycled())
+    fn power_cycle(self: Box<Self>) -> AnyMedia {
+        AnyMedia::other((*self).power_cycled())
     }
     fn flush_meta(&mut self) -> MFut<'_, Result<(), FtlError>> {
         Box::pin(Ftl::<N>::flush_meta(self))
@@ -268,23 +273,343 @@ impl<N: NandDriver> Ftl<N> {
 }
 
 /// A RAM disk of the full logical capacity (`RamMedia`): no FTL, no flash model.
-pub fn ram() -> Box<dyn Media> {
-    Box::new(crate::ram_media::RamMedia::new())
+pub fn ram() -> AnyMedia {
+    AnyMedia::Ram(crate::ram_media::RamMedia::new())
 }
 
 /// A new drive on the simulated media (fixed seed, `INITIAL_BAD_BLOCKS` factory bad blocks).  The only place the default
-/// implementation is chosen: to put a driver under the firmware, pass your own `Box<dyn Media>` to `Ssd::with_media`.
-pub fn model() -> Box<dyn Media> {
-    Box::new(Ftl::new(crate::nand::Nand::new(0xC0FFEE, crate::config::INITIAL_BAD_BLOCKS)))
+/// implementation is chosen: to put another driver under the firmware, pass it to `Ssd::with_media`.
+pub fn model() -> AnyMedia {
+    AnyMedia::Model(Ftl::new(crate::nand::Nand::new(0xC0FFEE, crate::config::INITIAL_BAD_BLOCKS)))
 }
 
-/// The media shared by the controllers of a subsystem: an asynchronous exclusive lock around `Box<dyn Media>`.
+/// The file-backed NAND under the FTL (`file_drive.rs`).
+#[cfg(feature = "file-media")]
+pub type FileFtl = Ftl<crate::nand_async::Cached<crate::file_nand::FileNand>>;
+
+/// The drive's media: the ones this crate provides, dispatched statically, or any other behind `dyn Media`.
+#[allow(clippy::large_enum_variant)] // one per subsystem, in a `RefCell` behind an `Rc`: boxing the FTL would add an indirection to every call for nothing
+pub enum AnyMedia {
+    /// The simulated NAND array under the FTL.
+    Model(Ftl<crate::nand::Nand>),
+    /// The RAM disk.
+    Ram(crate::ram_media::RamMedia),
+    /// The file-backed NAND under the FTL.
+    #[cfg(feature = "file-media")]
+    File(FileFtl),
+    /// A media the crate cannot name: a board's flash driver, a test wrapper.
+    Other(Box<dyn Media>),
+}
+
+impl From<Ftl<crate::nand::Nand>> for AnyMedia {
+    fn from(f: Ftl<crate::nand::Nand>) -> Self {
+        AnyMedia::Model(f)
+    }
+}
+
+impl From<crate::ram_media::RamMedia> for AnyMedia {
+    fn from(r: crate::ram_media::RamMedia) -> Self {
+        AnyMedia::Ram(r)
+    }
+}
+
+#[cfg(feature = "file-media")]
+impl From<FileFtl> for AnyMedia {
+    fn from(f: FileFtl) -> Self {
+        AnyMedia::File(f)
+    }
+}
+
+impl From<Box<dyn Media>> for AnyMedia {
+    fn from(b: Box<dyn Media>) -> Self {
+        AnyMedia::Other(b)
+    }
+}
+
+/// Run `$e` with `$m` bound to the media inside, whichever it is.
+macro_rules! each {
+    ($s:expr, $m:ident => $e:expr) => {
+        match $s {
+            AnyMedia::Model($m) => $e,
+            AnyMedia::Ram($m) => $e,
+            #[cfg(feature = "file-media")]
+            AnyMedia::File($m) => $e,
+            AnyMedia::Other($m) => $e,
+        }
+    };
+}
+
+/// The `Media` operations, without a box around the built-in media's futures (inherent methods: they are found before the trait's).
+impl AnyMedia {
+    /// Any other media (dynamic dispatch).
+    pub fn other(m: impl Media + 'static) -> Self {
+        AnyMedia::Other(Box::new(m))
+    }
+
+    pub async fn read(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), FtlError> {
+        each!(self, m => m.read(lba, buf).await)
+    }
+    pub async fn write(&mut self, lba: u32, data: &[u8]) -> Result<(), FtlError> {
+        each!(self, m => m.write(lba, data).await)
+    }
+    pub async fn write_ruh(&mut self, lba: u32, data: &[u8], ruh: usize, first_die: usize, ndies: usize) -> Result<(), FtlError> {
+        each!(self, m => m.write_ruh(lba, data, ruh, first_die, ndies).await)
+    }
+    pub async fn write_die(&mut self, lba: u32, data: &[u8], die: usize) -> Result<(), FtlError> {
+        each!(self, m => m.write_die(lba, data, die).await)
+    }
+    pub async fn peek(&mut self, lba: u32, buf: &mut [u8]) {
+        each!(self, m => m.peek(lba, buf).await)
+    }
+    pub async fn background(&mut self) -> bool {
+        each!(self, m => m.background().await)
+    }
+    pub async fn format_namespace(&mut self, erase: bool) {
+        each!(self, m => m.format_namespace(erase).await)
+    }
+    pub async fn flush_meta(&mut self) -> Result<(), FtlError> {
+        each!(self, m => m.flush_meta().await)
+    }
+    pub async fn checkpoint(&mut self) -> Result<(), FtlError> {
+        each!(self, m => m.checkpoint().await)
+    }
+
+    // ---- the synchronous rest of the trait ----
+    pub fn trim(&mut self, lba: u32) {
+        each!(self, m => m.trim(lba))
+    }
+    pub fn is_mapped(&self, lba: u32) -> bool {
+        each!(self, m => m.is_mapped(lba))
+    }
+    pub fn lookup(&self, lba: u32) -> Option<u32> {
+        each!(self, m => m.lookup(lba))
+    }
+    pub fn bg_needed(&self) -> bool {
+        each!(self, m => m.bg_needed())
+    }
+    pub fn set_wl_params(&mut self, enabled: bool, delta: u32, interval: u32) {
+        each!(self, m => m.set_wl_params(enabled, delta, interval))
+    }
+    pub fn free_blocks(&self) -> usize {
+        each!(self, m => m.free_blocks())
+    }
+    pub fn erase_spread(&self) -> (u32, u32, u32) {
+        each!(self, m => m.erase_spread())
+    }
+    pub fn valid_pages(&self) -> u32 {
+        each!(self, m => m.valid_pages())
+    }
+    pub fn block_info(&self, gb: usize) -> Option<(u32, bool)> {
+        each!(self, m => m.block_info(gb))
+    }
+    pub fn block_state(&self, gb: usize) -> Option<(char, u16, bool)> {
+        each!(self, m => m.block_state(gb))
+    }
+    pub fn fdp_configure(&mut self, mode: Option<bool>) {
+        each!(self, m => m.fdp_configure(mode))
+    }
+    pub fn fdp_mode(&self) -> Option<bool> {
+        each!(self, m => m.fdp_mode())
+    }
+    pub fn ruh_update(&mut self, ruh: usize, first_die: usize, ndies: usize) -> bool {
+        each!(self, m => m.ruh_update(ruh, first_die, ndies))
+    }
+    pub fn ruh_available(&self, ruh: usize, first_die: usize, ndies: usize) -> u64 {
+        each!(self, m => m.ruh_available(ruh, first_die, ndies))
+    }
+    pub fn ruh_pages(&self, ruh: usize) -> u64 {
+        each!(self, m => m.ruh_pages(ruh))
+    }
+    pub fn ruh_blocks(&self, ruh: usize) -> usize {
+        each!(self, m => m.ruh_blocks(ruh))
+    }
+    pub fn stats(&self) -> &FtlStats {
+        each!(self, m => m.stats())
+    }
+    pub fn stats_reset(&mut self) {
+        each!(self, m => m.stats_reset())
+    }
+    pub fn nand_stats(&self) -> &NandStats {
+        each!(self, m => m.nand_stats())
+    }
+    pub fn backend(&self) -> (&'static str, Option<&'static str>) {
+        each!(self, m => m.backend())
+    }
+    pub fn nand_stats_reset(&mut self) {
+        each!(self, m => m.nand_stats_reset())
+    }
+    pub fn meta_stats(&self) -> MetaStats {
+        each!(self, m => m.meta_stats())
+    }
+    pub fn begin_group(&mut self, n: usize) {
+        each!(self, m => m.begin_group(n))
+    }
+    pub fn end_group(&mut self) {
+        each!(self, m => m.end_group())
+    }
+    pub fn mount_stats(&self) -> MountStats {
+        each!(self, m => m.mount_stats())
+    }
+    pub fn inject_read_errors(&mut self, ppn: u32, bits: u16) {
+        each!(self, m => m.inject_read_errors(ppn, bits))
+    }
+    pub fn inject_program_fail(&mut self, block: usize) {
+        each!(self, m => m.inject_program_fail(block))
+    }
+    pub fn set_endurance(&mut self, pe_cycles: u32) {
+        each!(self, m => m.set_endurance(pe_cycles))
+    }
+    pub fn arm_cut(&mut self, n: u32) {
+        each!(self, m => m.arm_cut(n))
+    }
+    pub fn cut_gone(&self) -> bool {
+        each!(self, m => m.cut_gone())
+    }
+
+    /// Power cycle (see [`Media::power_cycle`]); the built-in media stay what they are.
+    pub fn power_cycle(self) -> AnyMedia {
+        match self {
+            AnyMedia::Model(f) => AnyMedia::Model(f.power_cycled()),
+            AnyMedia::Ram(r) => Box::new(r).power_cycle(),
+            #[cfg(feature = "file-media")]
+            AnyMedia::File(f) => AnyMedia::File(f.power_cycled()),
+            AnyMedia::Other(b) => b.power_cycle(),
+        }
+    }
+}
+
+/// `AnyMedia` is a media itself, so a wrapper (a test spy) can hold one.
+impl Media for AnyMedia {
+    fn read<'a>(&'a mut self, lba: u32, buf: &'a mut [u8]) -> MFut<'a, Result<(), FtlError>> {
+        Box::pin(AnyMedia::read(self, lba, buf))
+    }
+    fn write<'a>(&'a mut self, lba: u32, data: &'a [u8]) -> MFut<'a, Result<(), FtlError>> {
+        Box::pin(AnyMedia::write(self, lba, data))
+    }
+    fn write_ruh<'a>(&'a mut self, lba: u32, data: &'a [u8], ruh: usize, first_die: usize, ndies: usize) -> MFut<'a, Result<(), FtlError>> {
+        Box::pin(AnyMedia::write_ruh(self, lba, data, ruh, first_die, ndies))
+    }
+    fn write_die<'a>(&'a mut self, lba: u32, data: &'a [u8], die: usize) -> MFut<'a, Result<(), FtlError>> {
+        Box::pin(AnyMedia::write_die(self, lba, data, die))
+    }
+    fn trim(&mut self, lba: u32) {
+        AnyMedia::trim(self, lba)
+    }
+    fn peek<'a>(&'a mut self, lba: u32, buf: &'a mut [u8]) -> MFut<'a, ()> {
+        Box::pin(AnyMedia::peek(self, lba, buf))
+    }
+    fn is_mapped(&self, lba: u32) -> bool {
+        AnyMedia::is_mapped(self, lba)
+    }
+    fn lookup(&self, lba: u32) -> Option<u32> {
+        AnyMedia::lookup(self, lba)
+    }
+    fn bg_needed(&self) -> bool {
+        AnyMedia::bg_needed(self)
+    }
+    fn background(&mut self) -> MFut<'_, bool> {
+        Box::pin(AnyMedia::background(self))
+    }
+    fn format_namespace(&mut self, erase: bool) -> MFut<'_, ()> {
+        Box::pin(AnyMedia::format_namespace(self, erase))
+    }
+    fn set_wl_params(&mut self, enabled: bool, delta: u32, interval: u32) {
+        AnyMedia::set_wl_params(self, enabled, delta, interval)
+    }
+    fn free_blocks(&self) -> usize {
+        AnyMedia::free_blocks(self)
+    }
+    fn erase_spread(&self) -> (u32, u32, u32) {
+        AnyMedia::erase_spread(self)
+    }
+    fn valid_pages(&self) -> u32 {
+        AnyMedia::valid_pages(self)
+    }
+    fn block_info(&self, gb: usize) -> Option<(u32, bool)> {
+        AnyMedia::block_info(self, gb)
+    }
+    fn block_state(&self, gb: usize) -> Option<(char, u16, bool)> {
+        AnyMedia::block_state(self, gb)
+    }
+    fn fdp_configure(&mut self, mode: Option<bool>) {
+        AnyMedia::fdp_configure(self, mode)
+    }
+    fn fdp_mode(&self) -> Option<bool> {
+        AnyMedia::fdp_mode(self)
+    }
+    fn ruh_update(&mut self, ruh: usize, first_die: usize, ndies: usize) -> bool {
+        AnyMedia::ruh_update(self, ruh, first_die, ndies)
+    }
+    fn ruh_available(&self, ruh: usize, first_die: usize, ndies: usize) -> u64 {
+        AnyMedia::ruh_available(self, ruh, first_die, ndies)
+    }
+    fn ruh_pages(&self, ruh: usize) -> u64 {
+        AnyMedia::ruh_pages(self, ruh)
+    }
+    fn ruh_blocks(&self, ruh: usize) -> usize {
+        AnyMedia::ruh_blocks(self, ruh)
+    }
+    fn stats(&self) -> &FtlStats {
+        AnyMedia::stats(self)
+    }
+    fn stats_reset(&mut self) {
+        AnyMedia::stats_reset(self)
+    }
+    fn nand_stats(&self) -> &NandStats {
+        AnyMedia::nand_stats(self)
+    }
+    fn backend(&self) -> (&'static str, Option<&'static str>) {
+        AnyMedia::backend(self)
+    }
+    fn nand_stats_reset(&mut self) {
+        AnyMedia::nand_stats_reset(self)
+    }
+    fn power_cycle(self: Box<Self>) -> AnyMedia {
+        AnyMedia::power_cycle(*self)
+    }
+    fn flush_meta(&mut self) -> MFut<'_, Result<(), FtlError>> {
+        Box::pin(AnyMedia::flush_meta(self))
+    }
+    fn checkpoint(&mut self) -> MFut<'_, Result<(), FtlError>> {
+        Box::pin(AnyMedia::checkpoint(self))
+    }
+    fn meta_stats(&self) -> MetaStats {
+        AnyMedia::meta_stats(self)
+    }
+    fn begin_group(&mut self, n: usize) {
+        AnyMedia::begin_group(self, n)
+    }
+    fn end_group(&mut self) {
+        AnyMedia::end_group(self)
+    }
+    fn mount_stats(&self) -> MountStats {
+        AnyMedia::mount_stats(self)
+    }
+    fn inject_read_errors(&mut self, ppn: u32, bits: u16) {
+        AnyMedia::inject_read_errors(self, ppn, bits)
+    }
+    fn inject_program_fail(&mut self, block: usize) {
+        AnyMedia::inject_program_fail(self, block)
+    }
+    fn set_endurance(&mut self, pe_cycles: u32) {
+        AnyMedia::set_endurance(self, pe_cycles)
+    }
+    fn arm_cut(&mut self, n: u32) {
+        AnyMedia::arm_cut(self, n)
+    }
+    fn cut_gone(&self) -> bool {
+        AnyMedia::cut_gone(self)
+    }
+}
+
+
+/// The media shared by the controllers of a subsystem: an asynchronous exclusive lock around an [`AnyMedia`].
 ///
 /// * `lock().await` for anything that reaches the flash (and for mutations that must not interleave with it): the guard is held across the
 ///   awaits of the operation, other lockers wait (FIFO is not promised, wake-ups go to all waiters).
 /// * `try_get()` for synchronous readers (counters, the shell): `None` while an operation is in flight.  Nothing blocks.
 pub struct MediaCell {
-    inner: RefCell<Box<dyn Media>>,
+    inner: RefCell<AnyMedia>,
     waiters: RefCell<Vec<Waker>>,
     /// The figures SMART, the log pages and telemetry report, as they were the last time the media was free: they stay available while an operation is in flight.
     summary: Cell<Summary>,
@@ -302,12 +627,12 @@ pub struct Summary {
 }
 
 pub struct MediaGuard<'a> {
-    g: Option<RefMut<'a, Box<dyn Media>>>,
+    g: Option<RefMut<'a, AnyMedia>>,
     cell: &'a MediaCell,
 }
 
 impl MediaCell {
-    pub fn new(media: Box<dyn Media>) -> Self {
+    pub fn new(media: AnyMedia) -> Self {
         MediaCell { inner: RefCell::new(media), waiters: RefCell::new(Vec::new()), summary: Cell::new(Summary::default()) }
     }
 
@@ -316,7 +641,7 @@ impl MediaCell {
         LockFuture { cell: self }
     }
 
-    pub fn into_inner(self) -> Box<dyn Media> {
+    pub fn into_inner(self) -> AnyMedia {
         self.inner.into_inner()
     }
 
@@ -379,7 +704,7 @@ impl<'a> Future for LockFuture<'a> {
 }
 
 impl Deref for MediaGuard<'_> {
-    type Target = Box<dyn Media>;
+    type Target = AnyMedia;
     fn deref(&self) -> &Self::Target {
         self.g.as_ref().unwrap()
     }

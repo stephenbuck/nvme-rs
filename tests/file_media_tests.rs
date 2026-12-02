@@ -214,7 +214,7 @@ fn a_page_torn_in_the_file_is_skipped_at_mount() {
 fn the_whole_firmware_runs_on_a_file_and_survives_a_power_cycle() {
     let t = Tmp::new("ssd");
     let nand = bo(Cached::attach(FileNand::create(&t.0).unwrap()));
-    let mut ssd = Ssd::with_media(Box::new(Ftl::new(nand)), NvmeVersion::default());
+    let mut ssd = Ssd::with_media(Ftl::new(nand), NvmeVersion::default());
     common::run(&ssd, async {
         let hb = ssd.host_alloc(8 * PAGE_SIZE);
         for round in 0..20u8 {

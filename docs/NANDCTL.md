@@ -18,7 +18,7 @@
 | Bad blocks | Factory markers are read at attach (a timed read per block).  Blocks that go bad later are marked in RAM only; put `BbtNand` (`bbt.rs`) over the controller to persist them. |
 | Power cuts | The die tears a program in progress, tears an erase in progress (the block is garbage until erased) and reverts a cache-program page that had not started.  The controller rebuilds its map of spare records from the die's stored pages, so `oob()` reports torn pages. |
 
-The FTL runs on it (`Ftl::new(ctl)`, or `Ssd::with_media(Box::new(Ftl::new(ctl)), ...)`): `tests/nandctl_tests.rs` writes, garbage collects, reads with injected bit errors, cuts power, remounts, and runs the whole firmware on it.
+The FTL runs on it (`Ftl::new(ctl)`, or `Ssd::with_media(AnyMedia::other(Ftl::new(ctl)), ...)`): `tests/nandctl_tests.rs` writes, garbage collects, reads with injected bit errors, cuts power, remounts, and runs the whole firmware on it.
 
 ## Not done
 

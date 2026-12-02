@@ -13,8 +13,7 @@ use core::cell::{Cell, RefCell};
 use embassy_sync::signal::Signal;
 
 use crate::config::LOGICAL_BLOCKS;
-use crate::media::Media;
-use alloc::boxed::Box;
+use crate::media::AnyMedia;
 use crate::fw::Rm;
 
 /// Most controllers one subsystem presents: [`DYNAMIC_SLOTS`] ordinary ones plus the SR-IOV secondaries.
@@ -95,7 +94,7 @@ pub struct Subsystem {
 }
 
 impl Subsystem {
-    pub fn new(media: Box<dyn Media>) -> Self {
+    pub fn new(media: AnyMedia) -> Self {
         Subsystem {
             ftl: Rc::new(crate::media::MediaCell::new(media)),
             ns: Rc::new(crate::ns::NsState::new()),

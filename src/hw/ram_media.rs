@@ -7,14 +7,14 @@
 //!   nothing after warm-up.
 //! * `power_cycle` loses the data by default (it is DRAM); `RamMedia::persistent` keeps it, to stand in for battery-backed memory or a persistent-memory module.
 //! * Fault injection and FDP are not modelled: the trait's default bodies apply (`inject_*` do nothing, `fdp_mode` is `None`).
-//! * Use: `Ssd::with_media(RamMedia::new().boxed(), NvmeVersion::default())`, or `Ssd::new_ram()`; the shell binary takes `--ram`.
+//! * Use: `Ssd::with_media(RamMedia::new(), NvmeVersion::default())`, or `Ssd::new_ram()`; the shell binary takes `--ram`.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::config::{LOGICAL_BLOCKS, PAGES_PER_BLOCK, PAGE_SIZE};
 use crate::ftl::{FtlError, FtlStats};
-use crate::media::{MFut, Media};
+use crate::media::{AnyMedia, MFut, Media};
 use crate::nand::NandStats;
 
 /// The RAM disk.  See the module documentation.
@@ -52,12 +52,6 @@ impl RamMedia {
     pub fn persistent(mut self, yes: bool) -> Self {
         self.persistent = yes;
         self
-    }
-
-    /// For `Ssd::with_media`.
-    #[must_use]
-    pub fn boxed(self) -> Box<dyn Media> {
-        Box::new(self)
     }
 
 
@@ -209,10 +203,10 @@ impl Media for RamMedia {
         self.nand = NandStats::default();
     }
 
-    fn power_cycle(mut self: Box<Self>) -> Box<dyn Media> {
+    fn power_cycle(mut self: Box<Self>) -> AnyMedia {
         if !self.persistent {
             self.clear();
         }
-        self
+        AnyMedia::Ram(*self)
     }
 }
