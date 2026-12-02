@@ -39,8 +39,20 @@ struct State {
     alarms: Vec<Alarm>,
 }
 
+/// What the simulator did on this thread since the last [`reset_stats`]: a measure of what timers cost (`sim::stats()`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SimStats {
+    /// Timer registrations in the future (`schedule_wake` calls that did not fire at once).
+    pub alarms: u64,
+    /// Clock jumps to the next alarm.
+    pub jumps: u64,
+    /// Polls of the root future.
+    pub polls: u64,
+}
+
 std::thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
+    static STATS: std::cell::Cell<SimStats> = const { std::cell::Cell::new(SimStats { alarms: 0, jumps: 0, polls: 0 }) };
     /// `run_realtime`: sleep for the virtual time a jump skips, so the clock follows the wall clock.
     static PACED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -58,6 +70,7 @@ impl Driver for SimDriver {
             if at <= s.now {
                 return true;
             }
+            STATS.with(|t| t.set(SimStats { alarms: t.get().alarms + 1, ..t.get() }));
             // Many timers share the top-level waker: one alarm per (time, waker).
             if !s.alarms.iter().any(|a| a.at == at && a.waker.will_wake(waker)) {
                 s.alarms.push(Alarm { at, waker: waker.clone() });
@@ -78,6 +91,7 @@ pub fn advance_to_next() -> bool {
     let woken: Option<Vec<Waker>> = STATE.with(|s| {
         let mut s = s.borrow_mut();
         let next = s.alarms.iter().map(|a| a.at).min()?;
+        STATS.with(|t| t.set(SimStats { jumps: t.get().jumps + 1, ..t.get() }));
         if PACED.with(|p| p.get()) && next > s.now {
             // ticks are microseconds (embassy-time `tick-hz-1_000_000`); cap one sleep so a far alarm cannot stall a socket
             let us = (next - s.now).min(2_000);
@@ -109,6 +123,16 @@ pub fn advance_to_next() -> bool {
             true
         }
     }
+}
+
+/// This thread's counters since the last [`reset_stats`].
+pub fn stats() -> SimStats {
+    STATS.with(|t| t.get())
+}
+
+/// Zero this thread's counters.
+pub fn reset_stats() {
+    STATS.with(|t| t.set(SimStats::default()));
 }
 
 /// Reset this thread's simulated clock to 0 and drop pending alarms.
@@ -162,6 +186,7 @@ pub fn run<F: Future>(fut: F) -> F::Output {
     let outer = EXECUTOR.with(|e| e.replace(Some(exec)));
     let out = loop {
         flag.0.store(false, Ordering::SeqCst);
+        STATS.with(|t| t.set(SimStats { polls: t.get().polls + 1, ..t.get() }));
         if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
             break v;
         }

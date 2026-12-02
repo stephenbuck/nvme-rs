@@ -88,6 +88,7 @@ fn create_only_at_offset_zero_and_only_on_the_host_page() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn data_area_three_is_the_event_trace_and_keeps_the_newest_lines() {
     let ssd = Ssd::new();

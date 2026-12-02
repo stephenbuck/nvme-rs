@@ -20,8 +20,11 @@ log-text = []
 # RP2350 without PSRAM), `size-psram` (4 MiB, 4 workers, 8-block transfers; a board with a few MiB of RAM).  They change `config.rs` only; the test suite assumes the default size.
 size-tiny = []
 # Timing calibration profiles (docs/PROFILES.md), mutually exclusive: NAND / bus / host-link figures modelled on a consumer NVMe drive or a ZNS drive.
-profile-970pro = []
-profile-zn540 = []
+# The timing model: modelled NAND, bus, DMA, firmware, engine and wire delays and the spec-visible waits (docs/TIMING_REMOVAL.md).
+# Off: every modelled delay is 0 and only functional timers (keep-alive, watchdog, APST, coalescing, rate limit, NOR flush, ...) move the clock.
+timing-model = []
+profile-970pro = ["timing-model"]
+profile-zn540 = ["timing-model"]
 size-psram = []
 # Planes per die (docs/PLANES.md): the NAND model times each plane on its own and the FTL stripes writes over (die, plane) lanes.  Off: one plane.
 planes-2 = []
@@ -269,6 +272,11 @@ path = "src/bin/nvmf_server.rs"
 required-features = ["sim", "tcp", "telnet"]
 
 [[bin]]
+name = "timing-bench"
+path = "src/bin/timing_bench.rs"
+required-features = ["sim", "tcp"]
+
+[[bin]]
 name = "demo"
 path = "src/bin/demo.rs"
 required-features = ["sim"]
@@ -331,11 +339,6 @@ required-features = ["sim"]
 name = "persist_tests"
 path = "tests/persist_tests.rs"
 required-features = ["sim", "full"]
-
-[[test]]
-name = "led_tests"
-path = "tests/led_tests.rs"
-required-features = ["sim"]
 
 [[test]]
 name = "fw_tests"

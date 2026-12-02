@@ -330,6 +330,7 @@ fn pool_is_shared_and_contention_is_counted() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn walks_cost_time_only_when_a_list_is_fetched() {
     let ssd = Ssd::new();

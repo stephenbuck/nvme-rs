@@ -4,7 +4,7 @@ default:
 
 # simulator shell
 sim:
-    cargo run --release --features sim,telnet,usb --bin shell
+    cargo run --release --features sim,telnet --bin shell
 
 # the whole test suite on the simulator
 test:
@@ -38,6 +38,10 @@ check-kv:
     cargo check --release --lib --features sim,kv-redb-mem
     cargo check --release --lib --features sim,kv-stub
     cargo check --release --lib --target thumbv8m.main-none-eabihf --no-default-features --features target-rp2350,kv-redb-mem
+
+# what the emulator costs: simulated workloads (virtual vs real speed, timer work) and NVMe/TCP QD1 over loopback (docs/TIMING_REMOVAL.md)
+bench-timing part="":
+    cargo run --release --features sim,tcp --bin timing-bench -- {{part}}
 
 # the key-value tests on one backend: redb-file | redb-mem | stub (docs/KV.md)
 test-kv backend="redb-file":

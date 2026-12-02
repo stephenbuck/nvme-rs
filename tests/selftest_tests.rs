@@ -46,6 +46,7 @@ fn advertised_in_identify_log_list_and_effects() {
     }
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn short_test_completes_and_is_logged() {
     let ssd = Ssd::new();
@@ -67,6 +68,7 @@ fn short_test_completes_and_is_logged() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn extended_test_scans_the_namespace_and_reports_progress() {
     let ssd = Ssd::new();
@@ -92,6 +94,7 @@ fn extended_test_scans_the_namespace_and_reports_progress() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn one_test_at_a_time_and_abort() {
     let ssd = Ssd::new();
@@ -168,6 +171,7 @@ fn an_overheated_sensor_fails_the_first_segment() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn reset_format_and_namespace_removal_abort_the_test() {
     // controller reset
@@ -297,6 +301,7 @@ fn short_test_only_samples_and_failing_lba_is_namespace_relative() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn an_aborted_test_does_not_complete_its_successor() {
     let ssd = Ssd::new();

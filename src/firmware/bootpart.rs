@@ -44,8 +44,8 @@ pub const CA_ACTIVATE_BOOT: u8 = 7;
 pub const BP_UNITS: u32 = 1;
 pub const BP_BYTES: usize = BP_UNITS as usize * 128 * 1024;
 /// Modelled flash time of a boot partition read.
-pub const BP_READ_BASE_NS: u64 = 50_000;
-pub const BP_READ_NS_PER_4K: u64 = 20_000;
+pub const BP_READ_BASE_NS: u64 = crate::config::model(50_000);
+pub const BP_READ_NS_PER_4K: u64 = crate::config::model(20_000);
 
 pub const BRS_NONE: u32 = 0;
 pub const BRS_BUSY: u32 = 1;

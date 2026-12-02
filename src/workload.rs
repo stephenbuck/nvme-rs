@@ -34,11 +34,17 @@ pub struct WlCfg {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WlResult {
     pub cmds: u64,
+    /// Commands that did not complete successfully.
+    pub errors: u64,
     pub bytes: u64,
     pub elapsed_ns: u64,
     /// MB/s (1 MB = 1e6 bytes).
     pub mbps: f64,
     pub iops: f64,
+    /// Real (wall-clock) time the run took on the host: what the emulator itself costs (0 without `std`).
+    pub wall_ns: u64,
+    /// Commands per real second (0 without `std`).
+    pub wall_iops: f64,
 }
 
 fn rnd64(s: &Cell<u64>) -> u64 {
@@ -55,6 +61,7 @@ struct Shared {
     next_seq: Cell<u64>,
     issued: Cell<u64>,
     completed: Cell<u64>,
+    errors: Cell<u64>,
 }
 
 async fn slot_loop(ssd: &Ssd, cfg: &WlCfg, bufs: &[u64], sh: &Shared, slot: usize) {
@@ -75,7 +82,9 @@ async fn slot_loop(ssd: &Ssd, cfg: &WlCfg, bufs: &[u64], sh: &Shared, slot: usiz
             sh.next_seq.set(n);
             l
         };
-        ssd.execute(cfg.op, lba, cfg.nblocks, bufs[slot]).await;
+        if ssd.execute(cfg.op, lba, cfg.nblocks, bufs[slot]).await.status != crate::types::Status::Success {
+            sh.errors.set(sh.errors.get() + 1);
+        }
         sh.completed.set(sh.completed.get() + 1);
     }
 }
@@ -90,8 +99,11 @@ pub async fn run(ssd: &Ssd, cfg: &WlCfg) -> WlResult {
         next_seq: Cell::new(0),
         issued: Cell::new(0),
         completed: Cell::new(0),
+        errors: Cell::new(0),
     };
     let t0 = now_ns();
+    #[cfg(feature = "std")]
+    let w0 = std::time::Instant::now();
 
     let loops: [_; MAX_QD] =
         core::array::from_fn(|slot| slot_loop(ssd, cfg, &bufs, &sh, slot));
@@ -100,11 +112,21 @@ pub async fn run(ssd: &Ssd, cfg: &WlCfg) -> WlResult {
     let completed = sh.completed.get();
     let mut r = WlResult {
         cmds: completed,
+        errors: sh.errors.get(),
         bytes: completed * cfg.nblocks as u64 * PAGE_SIZE as u64,
         elapsed_ns: now_ns() - t0,
         mbps: 0.0,
         iops: 0.0,
+        wall_ns: 0,
+        wall_iops: 0.0,
     };
+    #[cfg(feature = "std")]
+    {
+        r.wall_ns = w0.elapsed().as_nanos() as u64;
+        if r.wall_ns > 0 {
+            r.wall_iops = r.cmds as f64 * 1e9 / r.wall_ns as f64;
+        }
+    }
     if r.elapsed_ns > 0 {
         r.mbps = r.bytes as f64 * 1000.0 / r.elapsed_ns as f64;
         r.iops = r.cmds as f64 * 1e9 / r.elapsed_ns as f64;

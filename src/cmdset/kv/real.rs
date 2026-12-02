@@ -299,7 +299,7 @@ impl Ssd {
     }
 
     fn kv_xfer_ns(bytes: usize) -> u64 {
-        bytes as u64 * 1000 / KV_BYTES_PER_US
+        crate::config::model(bytes as u64 * 1000 / KV_BYTES_PER_US)
     }
 
     /// Entry point for the KV opcodes (namespace already known to be NSID 4).

@@ -229,6 +229,7 @@ fn program_and_erase_failures_are_reported() {
     assert!(c.is_bad(21) && c.stats().erase_fails >= 1);
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn multi_plane_program_takes_one_array_time_for_two_pages() {
     let mut c = ctl();
@@ -248,6 +249,7 @@ fn multi_plane_program_takes_one_array_time_for_two_pages() {
     assert_eq!(c.ctl_stats().multi_programs, 1);
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn multi_plane_erase_and_read() {
     let mut c = ctl();
@@ -268,6 +270,7 @@ fn multi_plane_erase_and_read() {
     assert_eq!((c.next_page(2), c.next_page(3)), (0, 0));
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn cache_program_overlaps_transfer_and_array_time() {
     let n = 8;
@@ -290,6 +293,7 @@ fn cache_program_overlaps_transfer_and_array_time() {
     }
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn cache_read_streams_pages_faster_than_single_reads() {
     let mut c = ctl();
@@ -312,6 +316,7 @@ fn cache_read_streams_pages_faster_than_single_reads() {
     assert!(d - t < tt - start, "stream {} vs singles {}", d - t, tt - start);
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn a_read_suspends_a_running_erase() {
     for suspend in [true, false] {
@@ -336,6 +341,7 @@ fn a_read_suspends_a_running_erase() {
     }
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn a_power_cut_tears_the_page_being_programmed_and_reverts_one_not_started() {
     let mut c = ctl();
@@ -366,6 +372,7 @@ fn a_power_cut_tears_the_page_being_programmed_and_reverts_one_not_started() {
     }
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn a_power_cut_during_an_erase_leaves_the_block_torn_until_it_is_erased() {
     let mut c = ctl();

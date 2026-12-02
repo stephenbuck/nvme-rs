@@ -294,6 +294,7 @@ fn live_activation_without_reset() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn live_activation_holds_io_and_lets_in_flight_commands_finish() {
     let ssd = Ssd::new();

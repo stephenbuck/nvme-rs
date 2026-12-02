@@ -15,8 +15,8 @@ pub fn write_performance(o: &mut [u8]) {
     let read_us = (T_READ_NS + ECC_DECODE_NS) / 1000;
     let chan_mbps = (NUM_CHANNELS as u64 * CHANNEL_MBPS as u64).min(HOST_LINK_MBPS as u64);
     // programs run on every die in parallel; the channel moves one page per PAGE_SIZE / CHANNEL_MBPS
-    let prog_mbps = (NUM_DIES as u64 * PAGE_SIZE as u64 * 1000 / T_PROG_NS).min(chan_mbps); // bytes per ns * 1000 = MB/s
-    let read_mbps = (NUM_DIES as u64 * PAGE_SIZE as u64 * 1000 / (T_READ_NS + ECC_DECODE_NS)).min(chan_mbps);
+    let prog_mbps = (NUM_DIES as u64 * PAGE_SIZE as u64 * 1000).checked_div(T_PROG_NS).unwrap_or(u64::MAX).min(chan_mbps); // bytes per ns * 1000 = MB/s
+    let read_mbps = (NUM_DIES as u64 * PAGE_SIZE as u64 * 1000).checked_div(T_READ_NS + ECC_DECODE_NS).unwrap_or(u64::MAX).min(chan_mbps);
     put_u32(o, 0, 1); // structure version
     put_u32(o, 4, read_us as u32);
     put_u32(o, 8, (T_PROG_NS / 1000) as u32);

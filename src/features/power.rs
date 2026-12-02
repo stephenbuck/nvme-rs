@@ -286,7 +286,7 @@ impl Ssd {
         if d.nops {
             p.wakeups.set(p.wakeups.get() + 1);
             p.wake_us.set(p.wake_us.get() + d.exlat_us as u64);
-            p.awake_at.set(now + d.exlat_us as u64 * 1000);
+            p.awake_at.set(now + crate::config::model(d.exlat_us as u64 * 1000));
         }
         if cur != p.op_ps.get() {
             p.enter(now, p.op_ps.get());

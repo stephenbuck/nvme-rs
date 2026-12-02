@@ -60,6 +60,7 @@ fn a_block_marked_bad_is_never_erased() {
     assert_eq!(bb.inner.block_marker(g), 0x00, "the factory marker is still there");
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn a_grown_bad_block_is_recorded_and_stays_bad() {
     let (mut bb, t) = attach(Nand::new(7, 2), 0);
@@ -74,6 +75,7 @@ fn a_grown_bad_block_is_recorded_and_stays_bad() {
     assert!(bb2.bbt.loaded && bb2.kind(g) == GROWN && bb2.is_bad(g));
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn a_cut_during_a_table_update_leaves_a_valid_table() {
     let mut saw_old = false;

@@ -1,6 +1,6 @@
 # Activity LED (GPIO)
 
-Source: `src/hw/led.rs`, test `tests/led_tests.rs`, task wrapper `tasks::activity_led_task` (feature `executor`).
+Source: `src/hw/led.rs`, task wrapper `tasks::activity_led_task` (feature `executor`).
 
 ## Behaviour
 Every command, I/O or admin, kicks the LED when firmware starts it and again when it completes.

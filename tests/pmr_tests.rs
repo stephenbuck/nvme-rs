@@ -41,6 +41,7 @@ fn registers_describe_the_region() {
     }
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn enabling_takes_time_and_a_usable_base_address() {
     let ssd = Ssd::new();

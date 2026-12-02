@@ -329,6 +329,7 @@ fn img(rev: &str, n: usize) -> Vec<u8> {
     build_fw_image(rev, 0, &payload(n, rev.as_bytes()[0]))
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn big_images_are_stored_and_survive() {
     // larger than the old 128 KiB limit, close to the current one

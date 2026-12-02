@@ -648,6 +648,7 @@ fn format_and_sanitize_reset_zones() {
 
 // ---- timing & interplay with the NVM namespace ---------------------------------------------------------------------------
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn timing() {
     let ssd = Ssd::new();

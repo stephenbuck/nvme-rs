@@ -707,6 +707,7 @@ fn execute_validation() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn in_use_resources_cannot_change_while_a_program_runs() {
     let ssd = Ssd::new();
@@ -840,6 +841,7 @@ fn slm_copy() {
 
 // ---- timing ----------------------------------------------------------------------------------------------------------------
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn execution_time_follows_steps_and_the_engine_is_serialised() {
     let ssd = Ssd::new();
@@ -886,6 +888,7 @@ fn execution_time_follows_steps_and_the_engine_is_serialised() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn slm_access_time_scales_with_size() {
     let ssd = Ssd::new();
@@ -907,6 +910,7 @@ fn slm_access_time_scales_with_size() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn slm_accesses_are_serialised() {
     let ssd = Ssd::new();
@@ -1088,6 +1092,7 @@ fn compute_runs_alongside_normal_io() {
 
 // ---- asynchronous completion and Abort ---------------------------------------------------------
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn long_programs_do_not_hold_the_workers() {
     let ssd = Ssd::new();
@@ -1117,6 +1122,7 @@ fn long_programs_do_not_hold_the_workers() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn abort_cancels_an_execute_on_the_engine() {
     let ssd = Ssd::new();
@@ -1214,6 +1220,7 @@ async fn run_plan(ssd: &Ssd, plan: &[u16], n: u32) -> Vec<u64> {
     out
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn execute_commands_of_different_queues_take_turns_on_the_engine() {
     let ssd = Ssd::new();
@@ -1228,6 +1235,7 @@ fn execute_commands_of_different_queues_take_turns_on_the_engine() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn weighted_round_robin_puts_a_high_priority_queue_ahead_of_a_low_one_and_urgent_first() {
     let ssd = Ssd::new();
@@ -1248,6 +1256,7 @@ fn weighted_round_robin_puts_a_high_priority_queue_ahead_of_a_low_one_and_urgent
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn an_aborted_execute_that_has_not_started_gives_its_time_to_the_others() {
     let ssd = Ssd::new();
@@ -1288,6 +1297,7 @@ mod shared {
         })
     }
 
+    #[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
     #[test]
     fn the_compute_and_slm_namespaces_are_one_for_all_controllers() {
         let a = Ssd::new();

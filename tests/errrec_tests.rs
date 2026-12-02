@@ -152,6 +152,7 @@ async fn failing_read_ms(ssd: &Ssd, nsid: u32, lba: u64) -> u64 {
     (now_ns() - t0) / 1_000_000
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn an_unrecoverable_read_spends_the_recovery_level_and_tler_limits_it() {
     let ssd = Ssd::new();

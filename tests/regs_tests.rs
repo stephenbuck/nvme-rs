@@ -58,6 +58,7 @@ fn a_new_controller_is_already_enabled_and_ready() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn enable_takes_time_and_unlocks_commands() {
     let ssd = Ssd::new();

@@ -190,6 +190,7 @@ fn queue_full_and_completion_notification() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn idle_latencies() {
     let ssd = Ssd::new();
@@ -211,6 +212,7 @@ fn idle_latencies() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn write_buffer_hit_and_backpressure() {
     let ssd = Ssd::new();
@@ -238,6 +240,7 @@ fn write_buffer_hit_and_backpressure() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn flush_waits_for_nand() {
     let ssd = Ssd::new();
@@ -382,6 +385,7 @@ fn wear_leveling() {
 }
 
 /// ECC, read retry, refresh, uncorrectable errors.
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn ecc_error_handling() {
     let ssd = Ssd::new();
@@ -547,6 +551,7 @@ fn power_cycle_recovery() {
 }
 
 /// Performance model sanity.
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn parallelism_and_throughput() {
     let ssd = Ssd::new();

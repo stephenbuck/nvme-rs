@@ -420,6 +420,7 @@ fn format_nvm_on_one_namespace() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn delete_while_io_is_running() {
     let ssd = Ssd::new();

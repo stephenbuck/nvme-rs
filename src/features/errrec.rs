@@ -36,7 +36,7 @@ pub const FID_ERROR_RECOVERY: u8 = 0x05;
 pub const FID_READ_RECOVERY_LEVEL: u8 = 0x12;
 pub const RRL_MAX: u8 = 15;
 /// Recovery time one Read Recovery Level step adds to a read that cannot be recovered.
-pub const RECOVERY_STEP_NS: u64 = 100_000_000;
+pub const RECOVERY_STEP_NS: u64 = crate::config::model(100_000_000);
 pub const MAX_RANGE_ENTRIES: usize = 64;
 const TLER_UNIT_NS: u64 = 100_000_000;
 const ENTRY_LEN: usize = 64;

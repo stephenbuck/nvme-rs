@@ -991,7 +991,7 @@ impl Ssd {
     /// Completion time of an SLM access of `bytes` (the memory serves one access at a time).
     pub(crate) fn slm_time(&self, bytes: u64) -> u64 {
         let start = now_ns().max(self.nvme.cs.slm_busy.get());
-        let end = start + SLM_SETUP_NS + bytes * 1000 / SLM_BYTES_PER_US;
+        let end = start + SLM_SETUP_NS + crate::config::model(bytes * 1000 / SLM_BYTES_PER_US);
         self.nvme.cs.slm_busy.set(end);
         end
     }

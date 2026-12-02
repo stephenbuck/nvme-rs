@@ -26,7 +26,7 @@ use crate::time::now_ns;
 pub const FID_HCTM: u8 = 0x10;
 pub const MNTMT: u16 = 273;
 pub const MXTMT: u16 = 393;
-pub const PENALTY_NS: [u64; 3] = [0, 25_000, 100_000];
+pub const PENALTY_NS: [u64; 3] = [0, crate::config::model(25_000), crate::config::model(100_000)];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ThermalStats {

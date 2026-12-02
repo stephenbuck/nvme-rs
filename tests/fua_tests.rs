@@ -26,6 +26,7 @@ async fn timed(ssd: &Ssd, op: Op, lba: u64, n: u32, buf: u64, cdw: [u32; 16]) ->
     now_ns() - t
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn a_write_with_fua_waits_for_the_program() {
     let ssd = Ssd::new();
@@ -45,6 +46,7 @@ fn a_write_with_fua_waits_for_the_program() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn write_zeroes_and_copy_honour_fua_too() {
     let ssd = Ssd::new();
@@ -73,6 +75,7 @@ fn write_zeroes_and_copy_honour_fua_too() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn a_read_with_fua_skips_the_write_cache() {
     let ssd = Ssd::new();
@@ -90,6 +93,7 @@ fn a_read_with_fua_skips_the_write_cache() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn with_power_fail_protection_fua_costs_nothing() {
     let ssd = Ssd::new();

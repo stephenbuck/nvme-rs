@@ -293,6 +293,7 @@ fn log_dump_and_tasks_without_heap_helpers() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn stats_power_mem_commands() {
     let ssd = Ssd::new();

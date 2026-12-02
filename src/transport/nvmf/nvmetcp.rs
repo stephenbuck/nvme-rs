@@ -62,8 +62,8 @@ pub const FES_UNSUPPORTED: u16 = 6;
 pub const MAX_H2C_DATA: usize = 16384;
 pub const C2H_CHUNK: usize = 8192;
 /// Firmware cost of handling one PDU and wire time per byte (10 Gb/s).
-pub const TCP_PDU_NS: u64 = 3_000;
-pub const TCP_WIRE_PS_PER_BYTE: u64 = 800;
+pub const TCP_PDU_NS: u64 = crate::config::model(3_000);
+pub const TCP_WIRE_PS_PER_BYTE: u64 = crate::config::model(800);
 
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

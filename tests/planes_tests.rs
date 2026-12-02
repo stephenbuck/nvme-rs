@@ -97,6 +97,7 @@ fn consecutive_writes_visit_every_lane() {
     }
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn a_burst_of_writes_is_faster_with_more_planes() {
     let mut f = Ftl::new(Nand::new(3, 0));

@@ -92,6 +92,7 @@ fn crossing_the_thresholds_is_counted_and_timed() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn throttling_slows_commands_by_level() {
     let ssd = Ssd::new();

@@ -494,6 +494,7 @@ fn format_and_sanitize_erase_keys() {
 
 // ---- timing -------------------------------------------------------------------------------------------------------------------
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn timing() {
     let ssd = Ssd::new();

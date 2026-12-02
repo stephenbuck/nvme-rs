@@ -200,6 +200,7 @@ fn trims_are_durable_after_a_flush_and_never_corrupt_anything() {
     }
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn a_cut_inside_a_checkpoint_leaves_a_complete_one() {
     let cfg = Cfg { seed: 5, hot: 300, ops: 4000, step_ns: 120_000, trims: false };
@@ -263,6 +264,7 @@ fn a_format_without_erase_stays_formatted() {
 
 // ---- the flash model ----------------------------------------------------------------------------------
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn a_program_cut_short_is_torn_and_one_that_never_started_is_erased() {
     let mut n = Nand::new(1, 0);
@@ -287,6 +289,7 @@ fn a_program_cut_short_is_torn_and_one_that_never_started_is_erased() {
     assert_eq!(b, data);
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn an_erase_cut_short_tears_the_block_and_one_that_never_started_is_undone() {
     let data = vec![0x11u8; PAGE_SIZE];
@@ -349,6 +352,7 @@ fn power_fail_with_hold_up_flushes_the_buffered_writes_and_is_clean() {
     }));
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn without_hold_up_the_buffered_writes_are_lost_and_the_shutdown_is_unsafe() {
     let ssd = Ssd::new();
@@ -365,6 +369,7 @@ fn without_hold_up_the_buffered_writes_are_lost_and_the_shutdown_is_unsafe() {
     }));
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn a_hold_up_budget_that_is_too_short_is_reported_and_costs_the_tail() {
     let ssd = Ssd::new();

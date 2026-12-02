@@ -41,8 +41,8 @@ use crate::time::sleep_ns;
 /// Controller receive queue size (CRQSIZE): commands the controller accepts at once on one queue pair.
 pub const RDMA_CRQSIZE: u16 = QUEUE_DEPTH as u16;
 /// Firmware cost of one verb (SEND / READ / WRITE) and wire time per byte (100 Gb/s).
-pub const RDMA_OP_NS: u64 = 2_000;
-pub const RDMA_PS_PER_BYTE: u64 = 80;
+pub const RDMA_OP_NS: u64 = crate::config::model(2_000);
+pub const RDMA_PS_PER_BYTE: u64 = crate::config::model(80);
 
 /// CM private data of a connection request: RECFMT u16, QID u16, HRQSIZE u16, HSQSIZE u16, CNTLID u16.
 pub const CM_REQ_LEN: usize = 32;

@@ -180,6 +180,7 @@ fn unacknowledged_transmissions_are_counted() {
     assert_eq!(ssd.smbus_stats().tx_frames, 0);
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn bus_time_is_modelled() {
     let ssd = Ssd::new();

@@ -68,6 +68,7 @@ fn concurrent_reads_never_see_a_torn_write_when_atomic() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn concurrent_reads_can_see_a_torn_write_when_disabled() {
     torn_reads(true, |torn, _| assert!(torn > 0, "with DN = 1 a reader should see a partly stored write"));
@@ -128,6 +129,7 @@ fn power_loss_leaves_all_or_nothing_when_atomic() {
     assert_eq!(seen.len(), 2, "the sweep covers before and after the commit: {seen:?}");
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn power_loss_can_tear_a_write_when_disabled() {
     let mut seen = std::collections::BTreeSet::new();

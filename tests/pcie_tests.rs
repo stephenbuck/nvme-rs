@@ -189,6 +189,7 @@ fn link_defaults_and_bandwidth_formula() {
     assert!(link_bandwidth_mbps(3, 4, 512) > link_bandwidth_mbps(3, 4, 128));
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn retraining_changes_dma_speed_and_stalls_for_a_moment() {
     let ssd = Ssd::new();

@@ -1,6 +1,7 @@
 # Timing calibration profiles
 
 Cargo features `profile-970pro` and `profile-zn540` (mutually exclusive) replace four constants in `src/config.rs`.
+Each turns on `timing-model`: without that feature every modelled delay is 0 (docs/TIMING_REMOVAL.md).
 The numbers come from the published presets of the NVMeVirt project (GPL-2.0; only the figures are used, no code), recalled from memory.
 
 | constant | default | profile-970pro | profile-zn540 |

@@ -109,10 +109,10 @@ pub const VENDOR_A: Profile = Profile {
     t_r_ns: T_READ_NS,
     t_prog_ns: T_PROG_NS,
     t_bers_ns: T_ERASE_NS,
-    t_cbsy_ns: 3_000,
-    t_dbsy_ns: 500,
-    t_suspend_ns: 20_000,
-    t_resume_ns: 10_000,
+    t_cbsy_ns: crate::config::model(3_000),
+    t_dbsy_ns: crate::config::model(500),
+    t_suspend_ns: crate::config::model(20_000),
+    t_resume_ns: crate::config::model(10_000),
     cmd_suspend: 0xB0,
     cmd_resume: 0xD0,
     retry_feature: 0x89,
@@ -126,20 +126,20 @@ pub const VENDOR_A: Profile = Profile {
     multi_plane: true,
     suspend: true,
     toggle: false,
-    cycle_ns: 10,
+    cycle_ns: crate::config::model(10),
 };
 
 /// Fictional vendor B: Toggle interface, a different feature address and table, four levels, other suspend codes, no multi-plane read.
 pub const VENDOR_B: Profile = Profile {
     name: "SimFlash-B (Toggle)",
     id: [0xB7, 0x4D, 0x10, 0x16, 0x42],
-    t_r_ns: 70_000,
-    t_prog_ns: 600_000,
-    t_bers_ns: 4_500_000,
-    t_cbsy_ns: 4_000,
-    t_dbsy_ns: 700,
-    t_suspend_ns: 30_000,
-    t_resume_ns: 15_000,
+    t_r_ns: crate::config::model(70_000),
+    t_prog_ns: crate::config::model(600_000),
+    t_bers_ns: crate::config::model(4_500_000),
+    t_cbsy_ns: crate::config::model(4_000),
+    t_dbsy_ns: crate::config::model(700),
+    t_suspend_ns: crate::config::model(30_000),
+    t_resume_ns: crate::config::model(15_000),
     cmd_suspend: 0xB1,
     cmd_resume: 0xB2,
     retry_feature: 0xA0,
@@ -153,7 +153,7 @@ pub const VENDOR_B: Profile = Profile {
     multi_plane: true,
     suspend: true,
     toggle: true,
-    cycle_ns: 5,
+    cycle_ns: crate::config::model(5),
 };
 
 /// The profiles this firmware knows, picked by the manufacturer and device bytes of the read ID.

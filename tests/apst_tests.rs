@@ -189,6 +189,7 @@ fn entries_with_no_target_or_no_time_do_nothing() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn a_command_wakes_the_controller_and_pays_the_exit_latency() {
     let ssd = Ssd::new();
@@ -227,6 +228,7 @@ fn a_command_wakes_the_controller_and_pays_the_exit_latency() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn only_the_first_command_pays_for_a_wake_up() {
     let ssd = Ssd::new();
@@ -381,6 +383,7 @@ fn a_transition_is_never_early() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn a_controller_busy_with_one_long_command_does_not_idle_down() {
     let ssd = Ssd::new();

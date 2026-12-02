@@ -158,6 +158,7 @@ fn smart_and_error_log_wire_format() {
 
 // ---- Identify -----------------------------------------------------------------------
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn identify_controller() {
     let ssd = Ssd::new();
@@ -378,6 +379,7 @@ fn features_get_set() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn volatile_write_cache_feature() {
     let ssd = Ssd::new();
@@ -647,6 +649,7 @@ fn spare_exhaustion_raises_event() {
 
 // ---- interrupt coalescing -------------------------------------------------------------------------------
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn interrupt_coalescing() {
     let ssd = Ssd::new();
@@ -931,6 +934,7 @@ fn sanitize_wire_format() {
     assert_eq!(Status::SanitizeInProgress.to_nvme(), NvmeStatus::SANITIZE_IN_PROGRESS);
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn sanitize_block_erase() {
     let ssd = Ssd::new();

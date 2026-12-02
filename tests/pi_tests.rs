@@ -342,7 +342,9 @@ fn format_and_sanitize_clear_all_metadata() {
         // format back to 0 : metadata reads are rejected (no metadata)
         assert_eq!(ssd.write_md(NS, 5, 1, d, m, PiParams::default()).await, Status::Success);
         assert_eq!(ssd.sanitize_block_erase().await, NvmeStatus::SUCCESS);
-        while ssd.sanitize_log().await.unwrap().status() == SSTAT_IN_PROGRESS {}
+        while ssd.sanitize_log().await.unwrap().status() == SSTAT_IN_PROGRESS {
+            embassy_time::Timer::after_micros(100).await; // let the sanitize run
+        }
         ssd.host_fill(rm, 64, 0x99);
         assert_eq!(ssd.read_md(NS, 5, 1, rd, rm, PiParams::default()).await, Status::Success);
         assert_eq!(ssd.host_copy_out(rm, 64), vec![0u8; 64]);

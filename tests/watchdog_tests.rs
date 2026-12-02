@@ -95,6 +95,7 @@ fn a_dropped_guard_leaves_nothing_behind() {
     assert_eq!(ssd.watchdog_stats().busy, 0);
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn the_worker_path_is_covered() {
     // with a limit shorter than any command, a command in progress at a check is "stuck": proves the guard is placed
@@ -119,6 +120,7 @@ fn the_worker_path_is_covered() {
     assert!(seen.is_some_and(|s| s < SSD_NUM_CTX), "{seen:?}");
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn the_admin_path_is_covered() {
     let ssd = Ssd::new();

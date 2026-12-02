@@ -17,6 +17,7 @@ fn blocks(seed: u8, n: usize) -> Vec<u8> {
 
 /// A power cut at any moment of a multi-block Write: the zone holds a prefix of what was written (never garbage), a completed Write is all there, and
 /// the zone can be written on from where it ended, also across one more power cycle.
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn a_power_cut_during_a_write_leaves_a_prefix_and_a_usable_zone() {
     let all = blocks(9, 12);

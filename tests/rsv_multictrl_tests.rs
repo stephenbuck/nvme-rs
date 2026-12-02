@@ -141,6 +141,7 @@ fn host_identifier_and_mask_are_per_controller() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn preempt_and_abort_fails_the_commands_of_the_preempted_host() {
     // A's write is racing B's Preempt and Abort: sweep B's delay.  Whatever the timing, A sees success (it finished first), a conflict (it

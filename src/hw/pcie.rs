@@ -60,7 +60,7 @@ pub const LINK_MAX_SPEED: u8 = 4;
 pub const LINK_MAX_WIDTH: u8 = 4;
 pub const LINK_DEFAULT_SPEED: u8 = 3;
 pub const MPS_SUPPORTED: u16 = 2; // 512 bytes
-pub const RETRAIN_NS: u64 = 100_000;
+pub const RETRAIN_NS: u64 = crate::config::model(100_000);
 pub const CMD_MSE: u16 = 1 << 1;
 pub const CMD_BME: u16 = 1 << 2;
 

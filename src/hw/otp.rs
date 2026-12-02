@@ -33,7 +33,7 @@ use crate::time::sleep_ns;
 
 pub const OTP_WORDS: usize = 64;
 /// Time to blow the fuses of one word.
-pub const OTP_BLOW_NS: u64 = 50_000;
+pub const OTP_BLOW_NS: u64 = crate::config::model(50_000);
 
 pub const W_LIFECYCLE: usize = 0;
 pub const W_CONFIG: usize = 1;

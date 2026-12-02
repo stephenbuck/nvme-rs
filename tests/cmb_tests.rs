@@ -172,6 +172,7 @@ fn an_unmapped_cmb_address_is_a_bus_error() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn cmb_transfers_skip_the_host_link() {
     let ssd = Ssd::new();
@@ -267,6 +268,7 @@ mod pcie {
         });
     }
 
+    #[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
     #[test]
     fn cmb_data_does_not_need_bus_mastering_or_a_fast_link() {
         let ssd = Ssd::new();

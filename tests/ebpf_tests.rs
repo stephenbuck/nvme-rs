@@ -510,6 +510,7 @@ fn program_types_log_lists_ebpf() {
     });
 }
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn execution_time_scales_with_steps() {
     let ssd = Ssd::new();

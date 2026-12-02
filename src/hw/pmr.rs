@@ -57,7 +57,7 @@ pub const PMR_SIZE: usize = 128 * 1024;
 /// Sustained write throughput advertised in PMRSWTP, MB/s.
 pub const PMR_MBPS: u32 = 2_000;
 /// Time from PMRCTL.EN = 1 to PMRSTS.NRDY = 0.
-pub const PMR_READY_NS: u64 = 1_000_000;
+pub const PMR_READY_NS: u64 = crate::config::model(1_000_000);
 /// BAR4 before the host assigns it.
 pub const BAR4_DEFAULT: u64 = 0xF008_0000;
 /// Un-persisted writes remembered when the region is lossy.

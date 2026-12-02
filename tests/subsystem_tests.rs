@@ -167,6 +167,7 @@ fn ana_shell_command() {
 
 // ---- Flush, Format -------------------------------------------------------------------------------------
 
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn flush_on_one_controller_waits_for_the_writes_of_another() {
     let (a, b) = pair();
