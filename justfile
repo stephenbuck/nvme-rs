@@ -29,6 +29,37 @@ check-all:
     cargo check --release --lib --features target-rp2040
     cargo check --release --lib --features target-rp2350
     cargo check --release --lib --features target-sim
+    cargo check --release --lib --features kv-redb-mem
+    cargo check --release --lib --features kv-stub
+
+# the key-value backends: host builds of each, and redb-mem as no_std for the RP2350 (needs the thumbv8m.main-none-eabihf target)
+check-kv:
+    cargo check --release --lib --features sim
+    cargo check --release --lib --features sim,kv-redb-mem
+    cargo check --release --lib --features sim,kv-stub
+    cargo check --release --lib --target thumbv8m.main-none-eabihf --no-default-features --features target-rp2350,kv-redb-mem
+
+# the key-value tests on one backend: redb-file | redb-mem | stub (docs/KV.md)
+test-kv backend="redb-file":
+    cargo test --release --features sim,kv-{{backend}} --test kv_tests --test kv_persist_tests --test kv_stub_tests --test shell_kv_tests --test ns_tests
+
+# the key-value tests on every backend
+test-kv-all:
+    just test-kv redb-file
+    just test-kv redb-mem
+    just test-kv stub
+
+# Standalone key-value server: NVMe/TCP target (NSID 4 = key-value namespace) + telnet console; backend = redb-file | redb-mem | stub
+kv-server backend="redb-file" listen="127.0.0.1:4420" console="127.0.0.1:2323":
+    cargo run --release --features sim,tcp,telnet,kv-{{backend}} --bin nvmf-server -- --listen {{listen}} --telnet {{console}}
+
+# the key-value server with the keys (redb, in DIR/kv) and the drive (namespace table, settings) kept in DIR between runs
+kv-server-dir dir="my-kv" listen="127.0.0.1:4420" console="127.0.0.1:2323":
+    SSD_KV_REDB_DIR={{dir}}/kv cargo run --release --features sim,tcp,telnet,file-media,kv-redb-file --bin nvmf-server -- --dir {{dir}} --listen {{listen}} --telnet {{console}}
+
+# the console of a running `just kv-server` (same as `just fabrics-console`)
+kv-console port="2323":
+    telnet 127.0.0.1 {{port}}
 
 # NVMe/TCP target with a telnet console on this machine (docs/NVMETCP.md).  `just fabrics` listens on 127.0.0.1:4420, console on 2323.
 fabrics listen="127.0.0.1:4420" console="127.0.0.1:2323":

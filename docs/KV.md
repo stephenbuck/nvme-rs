@@ -32,6 +32,19 @@ store is connected by implementing `KvClient` for it.  Each Store / Delete is on
 completes.  redb is built `no_std` (its `std` feature off) unless our `std` is on: it then needs `panic = "abort"`, which host tests
 cannot have.
 
+## Standalone key-value server
+`nvmf-server` serves the whole drive over NVMe/TCP, NSID 4 included, with the shell on a telnet console:
+
+| Recipe | What |
+|---|---|
+| `just kv-server [redb-file\|redb-mem\|stub] [listen] [console]` | the server on one backend (default redb-file in a temp directory; 127.0.0.1:4420, console 2323) |
+| `just kv-server-dir [dir]` | redb-file with the keys in `DIR/kv` and the drive (namespace table, settings) in `DIR`: both kept between runs |
+| `just kv-console` | telnet to the console: `kv put` / `kv get` / `kv list` / `kv` (backend and limits) |
+| `just test-kv [backend]`, `just test-kv-all` | the KV tests on one / every backend |
+| `just check-kv` | each backend's build, and redb-mem as `no_std` for the RP2350 |
+
+The server prints its backend at start.  The console has no authentication: keep it on loopback.
+
 ## Namespace Management
 There is one key-value namespace, NSID 4, and Namespace Management can delete it (on its own, or with NSID FFFFFFFFh) and create it
 again: Create with CSI 01h in CDW11, NSZE of the create data = the capacity in bytes of keys + values (NCAP 0 or equal, FLBAS / DPS /

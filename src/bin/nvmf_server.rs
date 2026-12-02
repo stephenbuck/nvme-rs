@@ -115,6 +115,7 @@ fn main() {
         std::process::exit(1);
     });
     eprintln!("NVMe/TCP on {}  console (telnet) on {}  - Ctrl-C stops", bridge.local_addr().map(|a| a.to_string()).unwrap_or(listen), telnet);
+    eprintln!("key-value namespace (NSID 4): {}", ssd_dma_fw_embassy::kv::KV_BACKEND);
     let mut stream = StdTelnet { listener: tl, sock: None };
     sim::run_realtime(ssd.drive(async {
         select(bridge.run(), ssd.telnet_shell_task(&mut stream)).await;
