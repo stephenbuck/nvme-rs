@@ -110,7 +110,7 @@ counters. See **`docs/ADC.md`** (SMART offsets and Get Features layout from memo
 - **embassy-embedded-hal** (`docs/EMBASSY_HAL.md`): board-level wiring of `BlockingAsync` to the NOR trait; never compiled.
 - **Trial boot / revert** (`docs/BOOT.md`): `embassy-boot`-style state machine on NOR slots. Not the real crate.
 - **Shell** (`docs/SHELL.md`): `status`, `smart`, `temp`, `fw`, `nor`, ... over any byte stream. Not the real `embassy-shell`.
-- **Supervisor** (`docs/SUPERVISOR.md`, feature `supervisor`): NOR, ADC, LED, status LED, watchdog and shell services as workers for the `embassy-supervisor` crate (0.15): dependency-ordered start with readiness, reverse-order teardown, liveness heartbeats as a watchdog feed gate.
+- **Supervisor** (`docs/SUPERVISOR.md`, always built): NOR, ADC, LED, status LED, watchdog and shell services as workers for the `embassy-supervisor` crate (0.15): dependency-ordered start with readiness, reverse-order teardown, liveness heartbeats as a watchdog feed gate.
 - **PCIem transport** (`docs/PCIEM.md`, `pciem-host/`, `scripts/pciem_*.sh`): lets a Linux host's `nvme` driver use the model through the PCIem kernel module; tested only against an in-process stand-in (`SimPciem`).
 - **Watchdog** (`docs/WATCHDOG.md`): hardware watchdog feeder that stops feeding on a stuck command or a stale supervised service; `SimWatchdog` for tests.
 - **Logging and probe-rs** (`docs/PROBE_RS.md`): optional `defmt` feature, runner / Embed configuration and a board template, none of it run on hardware.
@@ -229,8 +229,8 @@ src/hw/{pcie,hmb,cmb,otp,rot}.rs  src/features/rsv.rs  src/transport/nvmf/{fabri
 src/hw/watchdog.rs    hardware watchdog feeder, stuck-command detection, SimWatchdog
 src/log.rs            log macros (defmt with feature `defmt`, otherwise nothing)
 
-Directories: `controller/` (Ssd, registers, admin and I/O paths, namespaces), `transport/` (`dataptr/` PRP and SGL, `nvmf/` fabrics, TCP and RDMA, `mgmt/` MCTP and SMBus, `pciem`), `cmdset/` (one directory per set: `nvm/`, `pi/`, `kv/`, `zns/`, `cs/` compute + CSVM + eBPF, `tcg/` Opal, `vendor/`),
-`features/` (feature / log-page modules), `hw/` (media, DMA, sensors, LEDs, PCIe, fuses, watchdog), `firmware/` (image update, boot), `virtualization/`, `console/` (shell, supervisor, UART, USB, telnet), `crypto/` (SHA-256, HMAC, PBKDF2 over RustCrypto);
+Directories: `controller/` (Ssd, registers, admin and I/O paths, namespaces, service supervisor), `transport/` (`dataptr/` PRP and SGL, `nvmf/` fabrics, TCP and RDMA, `mgmt/` MCTP and SMBus, `pciem`), `cmdset/` (one directory per set: `nvm/`, `pi/`, `kv/`, `zns/`, `cs/` compute + CSVM + eBPF, `tcg/` Opal, `vendor/`),
+`features/` (feature / log-page modules), `hw/` (media, DMA, sensors, LEDs, PCIe, fuses, watchdog), `firmware/` (image update, boot), `virtualization/`, `console/` (shell, UART, USB, telnet), `crypto/` (SHA-256, HMAC, PBKDF2 over RustCrypto);
 `config`, `types`, `sync`, `time`, `workload`, `sim`, `tasks` stay at the root. Every module is re-exported at the crate root, so `ssd_dma_fw_embassy::ftl` and `crate::ftl` work.
 src/hw/adc.rs         ADC temperature sensing
 src/hw/nor.rs         NOR flash record log, image slots, persistence
@@ -238,7 +238,7 @@ src/controller/ns.rs          namespace management and attachment
 src/cmdset/nvm/nvmcmd.rs      Compare, Write Uncorrectable / Zeroes, Verify, Copy
 src/firmware/boot.rs        trial boot / revert state machine
 src/console/shell.rs       command shell
-src/console/supervisor.rs  service supervision
+src/controller/supervisor.rs  service supervision (embassy-supervisor workers)
 src/crypto/sha2.rs         SHA-256, HMAC-SHA-256, PBKDF2 (sha2 / hmac / pbkdf2 crates)
 src/cmdset/vendor/real.rs      vendor specific commands, log pages, features
 src/transport/dataptr/prp.rs         PRP walker, list page pool, PageList, host PRP builders

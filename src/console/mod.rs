@@ -1,4 +1,4 @@
-//! Operator interfaces: the shell (over a UART or USB CDC transport, each its own feature), service supervisor.
+//! Operator interfaces: the shell (over a UART, USB CDC or telnet transport, each its own feature).
 
 #[cfg(feature = "uart")]
 pub mod uart;
@@ -8,5 +8,3 @@ pub mod usb;
 pub mod telnet;
 #[cfg(feature = "shell")]
 pub mod shell;
-#[cfg(feature = "supervisor")]
-pub mod supervisor;

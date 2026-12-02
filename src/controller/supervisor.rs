@@ -1,4 +1,4 @@
-//! Firmware services under [`embassy-supervisor`](https://docs.rs/embassy-supervisor) (feature `supervisor`): the NOR persistence,
+//! Firmware services under [`embassy-supervisor`](https://docs.rs/embassy-supervisor): the NOR persistence,
 //! ADC sensing, LEDs, hardware watchdog feeding and the shell as supervised task workers, and the node status `tasks` shows.
 //!
 //! The graph is declared by the binary that knows the hardware types (a board, the shell binary, a test): `supervisor_graph!` needs

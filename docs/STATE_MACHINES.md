@@ -8,7 +8,7 @@ Status: **investigation only, nothing adopted, nothing built.**  The workspace h
 |---|---|---|---|
 | Zone state (7 states, ZSA actions) | `cmdset/zns.rs` `ZoneState`, `zone_action`, `state_error` | enum + nested `match` | the most table-like: state x action -> state / error status; ~44 uses |
 | Boot / swap / revert | `firmware/boot.rs` `BootState` | enum persisted as a byte | mirrors `embassy_boot::State`; transitions in methods |
-| Supervisor node lifecycle | `console/supervisor.rs` `NodeState` | enum (Stopped, Starting, Running, Paused, Exited, TimedOut) | transitions scattered in `start/stop/pause/...` |
+| Supervisor node lifecycle | `controller/supervisor.rs` `NodeState` | enum (Stopped, Starting, Running, Paused, Exited, TimedOut) | transitions scattered in `start/stop/pause/...` |
 | Flash block lifecycle | `hw/ftl.rs` `BlkState` | enum Free/Open/Full/Bad | plus `reloc`/`retire` flags that are really extra states |
 | NVMe/TCP connection | `transport/nvmetcp.rs` `TcpConn` | **flags** (`ready`, `closed`, ...) | an implicit machine: init, connected, closed |
 | Controller enable | `regs.rs` CC.EN / CSTS.RDY | register bits | implicit; PCIem bridge adds its own `enabled` flag |

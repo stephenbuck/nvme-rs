@@ -32,7 +32,7 @@ creates one.  On real hardware, give `shell_run` a UART implementing `ShellIo`.
 | `nor` | persistence counters; `nor flush`, `nor shutdown` |
 | `queues`, `features`, `ftl` | |
 | `log <lid hex> [bytes]` | hex dump of a log page (up to 512 bytes) |
-| `tasks` | supervised services: name, state, mode, readiness (feature `supervisor`) |
+| `tasks` | supervised services: name, state, mode, readiness |
 | `stats` | host reads / writes / flushes / trims, bytes, average and maximum latency per direction |
 | `power` | current power state, APST transitions, wake-ups and the wake latency paid, time in each state |
 | `pcie` | (feature `pcie`) link generation and width, bandwidth, first error, device status, MMIO / FLR / retrain counters |
@@ -186,4 +186,4 @@ transport (UART, USB CDC, telnet).  With `defmt` a message goes to both; without
   transport and the log together and redraw the prompt; that was left out because the cancel safety of the USB and telnet reads is not verified.
 * Over telnet (no authentication) `dmesg` shows controller events to anyone who connects, as the rest of the shell does.
 
-`cargo run --release --features sim --bin shell -- --supervised` runs the shell as an `embassy-supervisor` node (see `SUPERVISOR.md`), so `tasks` has services to list.
+`tasks` lists the nodes of a supervisor graph a board attached (`Ssd::attach_supervisor`, see `SUPERVISOR.md`); the host shell runs none, so there it says "no supervisor running".

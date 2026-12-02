@@ -103,8 +103,7 @@ pub struct Ssd {
     /// Shell state: command registry, command log, trace, history, aliases (see `shell.rs`; with `shell`).
     #[cfg(feature = "shell")]
     pub shell: crate::shell::ShellState,
-    /// The supervisor nodes `tasks` lists (see `supervisor.rs`; with `supervisor`).
-    #[cfg(feature = "supervisor")]
+    /// The supervisor nodes `tasks` lists (see `supervisor.rs`).
     pub sup: crate::supervisor::SupState,
 }
 
@@ -201,7 +200,6 @@ impl Ssd {
             telnet: crate::telnet::TelnetState::new(),
             #[cfg(feature = "shell")]
             shell: crate::shell::ShellState::new(),
-            #[cfg(feature = "supervisor")]
             sup: crate::supervisor::SupState::new(),
         };
         ssd.dma.init().expect("DMA controller failed to come up");

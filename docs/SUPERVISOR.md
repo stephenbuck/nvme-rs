@@ -1,6 +1,6 @@
 # Service supervision
 
-`src/console/supervisor.rs`, feature `supervisor` (in `full`). The optional firmware services run as nodes of the
+`src/controller/supervisor.rs`, always built. The optional firmware services run as nodes of the
 [`embassy-supervisor`](https://docs.rs/embassy-supervisor) crate (0.15, features `readiness`, `liveness`,
 `liveness-monitor`, `control`, `local-resources`). The crate brings them up in dependency order, waits on readiness, stops
 them in reverse order with a shutdown acknowledgement, and polices heartbeats. The shell's `tasks` lists them.
@@ -74,13 +74,7 @@ sup.teardown().await?;
 - **Workers run as their own tasks:** they get their first poll only after `start` returns. Wait once
   (`Timer::after_millis(1)`) before you check their readiness.
 
-## Running it from the shell binary
+## The shell binary
 
-`cargo run --release --features sim,nor-media --bin shell -- --supervised` runs the shell as a node next to the status LED (a recording pin). With `nor-media` it
-also runs NOR on a simulated flash, with the shell depending on `NOR ready`. It works on a RAM drive only, not with `--dir`.
-
-- **Input:** stdin is read on a separate thread, so the other services keep running between keystrokes.
-- **`tasks`:** lists each node's name, state, mode and readiness. Without the flag it says "no supervisor running".
-- **Ending the session:** Ctrl-D makes the shell node exit. The program then calls `teardown`, and NOR writes its
-  clean-shutdown marker.
-- **Not available:** `cut` (power cut).
+The host shell (`--bin shell`) does not run a supervisor graph: there `tasks` says "no supervisor running".  Graphs run on
+boards (see the commented example in `boards/template/src/main.rs`) and in the tests above.

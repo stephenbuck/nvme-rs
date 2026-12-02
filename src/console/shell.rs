@@ -34,9 +34,7 @@
 
 use core::cell::RefCell;
 use core::convert::Infallible;
-use core::fmt::{self, Debug, Display};
-#[allow(unused_imports)] // only `Pad` needs it in some feature sets
-use core::fmt::Write as _;
+use core::fmt::{self, Debug, Display, Write as _};
 
 use crate::config::*;
 use crate::nvme::*;
@@ -3568,10 +3566,8 @@ impl Display for Dur {
 }
 
 /// `Debug` text padded to a width (derived `Debug` ignores width).  Used by `zones` and `tasks`.
-#[cfg(any(feature = "zns", feature = "supervisor"))]
 struct Pad<T>(T, usize);
 
-#[cfg(any(feature = "zns", feature = "supervisor"))]
 impl<T: Debug> Display for Pad<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         struct Cnt<'a, 'b>(&'a mut fmt::Formatter<'b>, usize);
@@ -4670,19 +4666,15 @@ impl Ssd {
         }
     }
 
-    /// `tasks`: the supervised services (name, state, mode, ready, beats).  Without an attached supervisor, says so.
+    /// `tasks`: the supervised services (name, state, mode, ready).  Without an attached supervisor, says so.
     fn sh_tasks(&self, o: &mut ShellOut) {
-        #[cfg(feature = "supervisor")]
-        {
-            let nodes = self.supervisor_nodes();
-            for n in nodes {
-                w!(o, "{:<10} {} {:<9}  ready {}\n", n.name(), Pad(crate::supervisor::node_state(n), 9), n.mode().as_str(), if n.is_ready() { "yes" } else { "no" });
-            }
-            if !nodes.is_empty() {
-                return;
-            }
+        let nodes = self.supervisor_nodes();
+        for n in nodes {
+            w!(o, "{:<10} {} {:<9}  ready {}\n", n.name(), Pad(crate::supervisor::node_state(n), 9), n.mode().as_str(), if n.is_ready() { "yes" } else { "no" });
         }
-        o.push_str("no supervisor running\n");
+        if nodes.is_empty() {
+            o.push_str("no supervisor running\n");
+        }
     }
 
     /// Interactive shell on `io` until the stream ends (Ctrl-D on an empty line, or EOF).

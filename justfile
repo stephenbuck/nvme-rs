@@ -4,7 +4,7 @@ default:
 
 # simulator shell
 sim:
-    cargo run --release --features sim,telnet,usb --bin shell -- --supervised
+    cargo run --release --features sim,telnet,usb --bin shell
 
 # the whole test suite on the simulator
 test:

@@ -34,7 +34,7 @@ a check that no firmware code calls them (the compiler finds out in the default 
 | `transport/prp.rs:469, 484, 532`; `transport/sgl.rs:235, 247` | PRP / SGL list handling: `PageList` copies (`pages.to_vec()`), list bytes `Vec::with_capacity` | up to a page per list | **yes**: the list is already fetched into a pool page; decoding in place avoids the copy (the PRP / SGL work already moved most of this; these are leftovers on the `host` / error paths: check) |
 | `controller/admin.rs:703` `admin_data_in` | only for the compatibility API (removed from vendor this session) | `len` | now has no firmware caller except compute (`compute.rs:597, 753`): make those use `admin_data_in_with` (pool page) and delete it |
 | `controller/host/memory.rs` (`host_copy_out`) | `host_with(.., s.to_vec())`: host-memory helper | any | host side |
-| `console/supervisor.rs`, `features/lbastatus.rs`, `features/selftest.rs`, `features/pel.rs`, `features/rsv.rs` | reports and logs built in `Vec`s | mostly small | each already holds a pool page (`prp.acquire()` appears at lbastatus.rs:183, pel.rs:387, selftest.rs:288): finish moving their outputs there |
+| `controller/supervisor.rs`, `features/lbastatus.rs`, `features/selftest.rs`, `features/pel.rs`, `features/rsv.rs` | reports and logs built in `Vec`s | mostly small | each already holds a pool page (`prp.acquire()` appears at lbastatus.rs:183, pel.rs:387, selftest.rs:288): finish moving their outputs there |
 
 ### C. State allocated once at construction (not temporaries): leave alone
 

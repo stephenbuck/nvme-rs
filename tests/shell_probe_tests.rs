@@ -116,17 +116,14 @@ fn compute_queue_is_empty_when_nothing_is_parked() {
 }
 
 #[test]
-fn the_shell_binary_can_run_supervised() {
+fn the_shell_binary_runs_no_supervisor_and_has_no_supervised_flag() {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let Some(exe) = option_env!("CARGO_BIN_EXE_shell") else { return };
-    let run = |args: &[&str]| {
-        let mut c = Command::new(exe).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-        c.stdin.take().unwrap().write_all(b"tasks\n").unwrap();
-        String::from_utf8_lossy(&c.wait_with_output().unwrap().stdout).into_owned()
-    };
-    let plain = run(&[]);
+    let mut c = Command::new(exe).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    c.stdin.take().unwrap().write_all(b"tasks\n").unwrap();
+    let plain = String::from_utf8_lossy(&c.wait_with_output().unwrap().stdout).into_owned();
     assert!(plain.contains("no supervisor running"), "{plain}");
-    let sup = run(&["--supervised"]);
-    assert!(sup.contains("shell") && sup.contains("status-led") && sup.contains("Running"), "{sup}");
+    let flag = Command::new(exe).arg("--supervised").stdin(Stdio::null()).output().unwrap();
+    assert_eq!(flag.status.code(), Some(2), "`--supervised` is no longer an option");
 }
