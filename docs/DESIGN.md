@@ -45,7 +45,10 @@ Everything marked *real* only touches the lower layers through the interfaces in
 | 1 | `0x0_8000_0000` | 512 KiB | controller DRAM: per-command staging buffers |
 
 A descriptor whose source or destination range is not inside a window causes a
-**bus error** (section 6.3).
+**bus error** (section 6.3).  Once both ranges resolve, the bytes are moved by the
+`dma_hw::DmaCopy` backend: a memcpy (`CpuCopy`) in the simulator, a DMA channel on a
+board (`embassy_rp::dma::copy` on the Pico boards), installed with `DmaSystem::set_copier`.
+An overlapping move within one window is a CPU memmove.
 
 ### 2.3 DMA controller register map (`dma_regs_t`)
 

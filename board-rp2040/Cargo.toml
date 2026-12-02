@@ -13,6 +13,7 @@ ssd-dma-fw-embassy = { path = "..", default-features = false, features = ["targe
 embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread"] }
 embassy-time = { version = "0.5", features = ["tick-hz-1_000_000"] }
 embassy-rp = { version = "0.9", features = ["rp2040", "time-driver", "critical-section-impl", "defmt"] }   # the feature names are from memory
+embassy-futures = "0.1"                                # block_on for the DMA copy backend
 embassy-usb = "0.5"
 static_cell = "2"
 embedded-storage = "0.3"

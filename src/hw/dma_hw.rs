@@ -11,6 +11,12 @@
 //!  3. The engine walks the chain, moving data between bus addresses.
 //!  4. At the end it sets `STATUS.DONE` (or `ERR`) and raises an interrupt if
 //!     enabled; software acknowledges with write-1-to-clear on `IRQ_STATUS`.
+//!
+//! The bytes of each descriptor are moved by a [`DmaCopy`] backend once the
+//! engine has resolved the bus addresses to memory: [`CpuCopy`] (a memcpy) in
+//! the simulator, an Embassy DMA channel on a board (the RP2040 / RP2350 boards
+//! use `embassy_rp::dma::copy`).  The model keeps the address checks, the CMB
+//! permissions, the error injection and the timing.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -156,6 +162,24 @@ enum Region {
     Cmb,
 }
 
+/// Moves the bytes of one descriptor after the engine resolved its bus addresses: `src` and `dst` have the same length and do
+/// not overlap (an overlapping move within one window is done by the CPU).  Synchronous: the bus memory is borrowed for the
+/// copy, which must be complete when this returns (a board runs its DMA channel's transfer to completion).
+pub trait DmaCopy {
+    fn copy(&mut self, src: &[u8], dst: &mut [u8]);
+}
+
+/// The CPU moves the bytes: the simulator, and the default until a board installs its DMA channel ([`DmaSystem::set_copier`]).
+///
+/// [`DmaSystem::set_copier`]: crate::dma_drv::DmaSystem::set_copier
+pub struct CpuCopy;
+
+impl DmaCopy for CpuCopy {
+    fn copy(&mut self, src: &[u8], dst: &mut [u8]) {
+        dst.copy_from_slice(src);
+    }
+}
+
 /// The two bus windows the DMA engine can reach: host system memory and
 /// controller DRAM (per-command staging buffers).
 pub struct BusMemory {
@@ -225,8 +249,9 @@ impl BusMemory {
         self.ext_host || self.locate(addr, len).is_some()
     }
 
-    /// Bus-to-bus copy.  Returns `false` (bus error) if either range is unmapped.
-    pub fn copy(&mut self, src: u64, dst: u64, len: usize) -> bool {
+    /// Bus-to-bus copy through `dma`.  Returns `false` (bus error) if either range is unmapped, or the CMB may not be used
+    /// that way (RDS / WDS).
+    pub fn copy(&mut self, src: u64, dst: u64, len: usize, dma: &mut dyn DmaCopy) -> bool {
         let (sr, so) = match self.locate(src, len) {
             Some(x) => x,
             None => return false,
@@ -235,52 +260,54 @@ impl BusMemory {
             Some(x) => x,
             None => return false,
         };
-        if matches!(sr, Region::Cmb) || matches!(dr, Region::Cmb) {
-            // Command data in the CMB: writing it needs RDS (a Read command's data), reading it WDS.
-            if matches!(dr, Region::Cmb) && !matches!(sr, Region::Cmb) && !self.cmb_rds
-                || matches!(sr, Region::Cmb) && !matches!(dr, Region::Cmb) && !self.cmb_wds
-            {
-                self.cmb_denied += 1;
-                return false;
-            }
-            if core::mem::discriminant(&sr) == core::mem::discriminant(&dr) {
-                self.region_mut(dr).copy_within(so..so + len, d_o); // same region: memmove
-            } else {
-                // chunked through a small stack buffer (the two regions are different borrows of `self`)
-                let mut tmp = [0u8; 256];
-                for off in (0..len).step_by(tmp.len()) {
-                    let n = tmp.len().min(len - off);
-                    tmp[..n].copy_from_slice(&self.region(sr)[so + off..so + off + n]);
-                    self.region_mut(dr)[d_o + off..d_o + off + n].copy_from_slice(&tmp[..n]);
-                }
-            }
-            if matches!(dr, Region::Cmb) {
-                self.cmb_in_bytes += len as u64;
-            }
-            if matches!(sr, Region::Cmb) {
-                self.cmb_out_bytes += len as u64;
-            }
-            return true;
+        let (s_cmb, d_cmb) = (matches!(sr, Region::Cmb), matches!(dr, Region::Cmb));
+        // Command data in the CMB: writing it needs RDS (a Read command's data), reading it WDS.
+        if d_cmb && !s_cmb && !self.cmb_rds || s_cmb && !d_cmb && !self.cmb_wds {
+            self.cmb_denied += 1;
+            return false;
         }
-        match (sr, dr) {
-            (Region::Host, Region::Host) => self.host.copy_within(so..so + len, d_o),
-            (Region::Dev, Region::Dev) => self.dev.copy_within(so..so + len, d_o),
-            (Region::Host, Region::Dev) => {
-                self.dev[d_o..d_o + len].copy_from_slice(&self.host[so..so + len])
-            }
-            (Region::Dev, Region::Host) => {
-                self.host[d_o..d_o + len].copy_from_slice(&self.dev[so..so + len])
-            }
-            _ => unreachable!("CMB copies are handled above"),
+        match self.split(sr, so, dr, d_o, len) {
+            Some((s, d)) => dma.copy(s, d),
+            None => self.region_mut(dr).copy_within(so..so + len, d_o), // overlapping, same window: memmove
+        }
+        if d_cmb {
+            self.cmb_in_bytes += len as u64;
+        }
+        if s_cmb {
+            self.cmb_out_bytes += len as u64;
         }
         true
     }
 
-    fn region(&self, r: Region) -> &[u8] {
-        match r {
-            Region::Host => &self.host,
-            Region::Dev => &self.dev,
-            Region::Cmb => &self.cmb,
+    /// `[so, so + len)` of `sr` and `[d_o, d_o + len)` of `dr` as two slices; `None` if they overlap.
+    fn split(&mut self, sr: Region, so: usize, dr: Region, d_o: usize, len: usize) -> Option<(&[u8], &mut [u8])> {
+        let BusMemory { host, dev, cmb, .. } = self;
+        if core::mem::discriminant(&sr) != core::mem::discriminant(&dr) {
+            let (s, d): (&[u8], &mut [u8]) = match (sr, dr) {
+                (Region::Host, Region::Dev) => (host, dev),
+                (Region::Host, Region::Cmb) => (host, cmb),
+                (Region::Dev, Region::Host) => (dev, host),
+                (Region::Dev, Region::Cmb) => (dev, cmb),
+                (Region::Cmb, Region::Host) => (cmb, host),
+                (Region::Cmb, Region::Dev) => (cmb, dev),
+                _ => unreachable!("different windows"),
+            };
+            return Some((&s[so..so + len], &mut d[d_o..d_o + len]));
+        }
+        // same window: split it
+        let buf: &mut [u8] = match sr {
+            Region::Host => host,
+            Region::Dev => dev,
+            Region::Cmb => cmb,
+        };
+        if so + len <= d_o {
+            let (a, b) = buf.split_at_mut(d_o);
+            Some((&a[so..so + len], &mut b[..len]))
+        } else if d_o + len <= so {
+            let (a, b) = buf.split_at_mut(so);
+            Some((&b[..len], &mut a[d_o..d_o + len]))
+        } else {
+            None
         }
     }
 
@@ -387,6 +414,7 @@ impl DmaHw {
         chain: &mut [DmaDesc],
         now_ns: u64,
         mem: &mut BusMemory,
+        dma: &mut dyn DmaCopy,
     ) -> u64 {
         let mut t = now_ns + DMA_SETUP_NS;
         self.chain_result[ch] = ST_DONE;
@@ -402,7 +430,7 @@ impl DmaHw {
             }
         }
         for d in chain.iter_mut() {
-            if forced_fail || !mem.copy(d.src, d.dst, d.len as usize) {
+            if forced_fail || !mem.copy(d.src, d.dst, d.len as usize, dma) {
                 d.status = DescStatus::Error; // bus error: abort the chain
                 self.chain_result[ch] = ST_ERR;
                 break;

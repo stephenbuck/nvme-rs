@@ -15,7 +15,8 @@ use embassy_executor::Spawner;
 use embassy_rp::bind_interrupts;
 use embassy_rp::flash::{Blocking, Flash};
 use embassy_rp::gpio::{Level, Output};
-use embassy_rp::peripherals::{FLASH, USB};
+use embassy_rp::peripherals::{DMA_CH0, FLASH, USB};
+use embassy_rp::Peri;
 use embassy_rp::usb::{Driver, InterruptHandler};
 use embassy_usb::class::cdc_acm::{CdcAcmClass, State};
 use embassy_usb::{Builder, Config};
@@ -25,6 +26,7 @@ use static_cell::StaticCell;
 
 use ssd_dma_fw_embassy::ftl::Ftl;
 use ssd_dma_fw_embassy::nor_nand::{HalNor, NorNand, NOR_NAND_BYTES};
+use ssd_dma_fw_embassy::dma_hw::DmaCopy;
 use ssd_dma_fw_embassy::{tasks, NvmeVersion, Ssd};
 
 #[global_allocator]
@@ -53,6 +55,19 @@ defmt::timestamp!("{=u64:us}", embassy_time::Instant::now().as_micros());
 // a block of this geometry is 18 sectors), which a CDC console tolerates.
 type PicoFlash = HalNor<Flash<'static, FLASH, Blocking, FLASH_SIZE>>;
 type Cdc = CdcAcmClass<'static, Driver<'static, USB>>;
+
+// ---- the DMA copy backend -----------------------------------------------------------------------------------------------------------------
+/// The DMA engine's data movement on a real DMA channel: each descriptor is one `embassy_rp::dma::copy`, run to completion (the bus memory
+/// is borrowed for the copy, so it cannot be left running across an await; the CPU waits while the DMA moves the bytes).
+struct RpDma(Peri<'static, DMA_CH0>);
+
+impl DmaCopy for RpDma {
+    fn copy(&mut self, src: &[u8], dst: &mut [u8]) {
+        // SAFETY: both slices are in SRAM (the bus memory is on the heap), which the DMA reaches, and the transfer is complete when
+        // `block_on` returns, before the borrows end.
+        embassy_futures::block_on(unsafe { embassy_rp::dma::copy(self.0.reborrow(), src, dst) })
+    }
+}
 
 #[embassy_executor::task]
 async fn usb_device_task(mut dev: embassy_usb::UsbDevice<'static, Driver<'static, USB>>) -> ! {
@@ -98,6 +113,7 @@ async fn main(spawner: Spawner) {
         }
     };
     let ssd: &'static Ssd = SSD.init(Ssd::with_media(Box::new(ftl), NvmeVersion::default()));
+    ssd.dma.set_copier(Box::new(RpDma(p.DMA_CH0))); // before the engine tasks run
     tasks::spawn_all(spawner, ssd);
     // the activity LED (GPIO 25): embassy-rp's `Output` is an embedded-hal `OutputPin`, which the LED task drives as it is
     spawner.spawn(tasks::activity_led_task(ssd, LED.init(Output::new(p.PIN_25, Level::Low)), false).unwrap());

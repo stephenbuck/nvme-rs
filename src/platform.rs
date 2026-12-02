@@ -3,7 +3,7 @@
 //! A board crate enables exactly one `target-*` feature of this crate; the core never names a chip or a register.  This module is the one place that
 //! knows the list: it checks that at most one target is chosen, and describes the choice as plain constants the shell, the logs and the tests can print.
 //! Everything else (media driver, console transport, host link, clock) is wired by the board crate through the traits the library already has
-//! (`Media` / `NandDriver` / `BlockingNor`, `UsbSerial` / `ShellIo`, `PciemDevice`, embedded-hal `OutputPin` for LEDs), so a new board adds a crate and a feature here, not a branch in the core.
+//! (`Media` / `NandDriver` / `BlockingNor`, `UsbSerial` / `ShellIo`, `PciemDevice`, embedded-hal `OutputPin` for LEDs, `dma_hw::DmaCopy`), so a new board adds a crate and a feature here, not a branch in the core.
 
 #[cfg(any(
     all(feature = "target-sim", feature = "target-pciem-linux"),

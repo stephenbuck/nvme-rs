@@ -10,13 +10,17 @@
 //!                ISR: ack IRQ_STATUS, read result
 //! ```
 //!
-//! On real hardware the engine task disappears: the DMA peripheral does the
-//! copy and its interrupt handler signals the `irq` signal (e.g. with
-//! `embassy-rp`'s DMA interrupt).  The driver half is unchanged.
+//! The engine moves each descriptor's bytes through a [`DmaCopy`] backend: a
+//! memcpy ([`CpuCopy`]) by default and in the simulator; a board installs an
+//! Embassy DMA channel with [`DmaSystem::set_copier`] (the RP2040 / RP2350
+//! boards run `embassy_rp::dma::copy` to completion per descriptor).  The
+//! model around it (address checks, CMB permissions, link timing, the
+//! completion interrupt) is the same either way.
 //!
 //! Channel plan: `DMA_CH_H2D` = host->device (write data),
 //!               `DMA_CH_D2H` = device->host (read data).
 
+use alloc::boxed::Box;
 use core::cell::RefCell;
 use core::convert::Infallible;
 
@@ -52,6 +56,8 @@ pub struct DmaSystem {
     start: [Signal<NoopRawMutex, ()>; DMA_NUM_CHANNELS], // START -> engine
     irq: [Signal<NoopRawMutex, ()>; DMA_NUM_CHANNELS],   // interrupt line -> driver
     lock: [FifoLock; DMA_NUM_CHANNELS],                  // per-channel FIFO queue
+    /// What moves the bytes ([`CpuCopy`] until a board installs its DMA channel).
+    copier: RefCell<Box<dyn DmaCopy>>,
     pub stats: RefCell<DmaStats>,
 }
 
@@ -69,8 +75,14 @@ impl DmaSystem {
             start: core::array::from_fn(|_| Signal::new()),
             irq: core::array::from_fn(|_| Signal::new()),
             lock: core::array::from_fn(|_| FifoLock::new()),
+            copier: RefCell::new(Box::new(CpuCopy)),
             stats: RefCell::new(DmaStats::default()),
         }
+    }
+
+    /// Move the data with `copier` from now on, e.g. a board's Embassy DMA channel (see [`DmaCopy`]).
+    pub fn set_copier(&self, copier: Box<dyn DmaCopy>) {
+        *self.copier.borrow_mut() = copier;
     }
 
     /// Initialization sequence:
@@ -161,7 +173,8 @@ impl DmaSystem {
                 let mut hw = self.hw.borrow_mut();
                 let mut chain = self.chain[ch].borrow_mut();
                 let mut m = mem.borrow_mut();
-                hw.engine_run(ch, &mut chain[..], now_ns(), &mut m)
+                let mut copier = self.copier.borrow_mut();
+                hw.engine_run(ch, &mut chain[..], now_ns(), &mut m, &mut **copier)
             };
             sleep_until_ns(done_at).await;
             let raised = self.hw.borrow_mut().chain_complete(ch);

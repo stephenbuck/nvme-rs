@@ -780,3 +780,8 @@ required-features = ["sim", "smbus", "embedded-hal-async", "embedded-io", "embed
 name = "lms_interop_tests"
 path = "tests/lms_interop_tests.rs"
 required-features = ["sim", "rot"]
+
+[[test]]
+name = "dma_copy_tests"
+path = "tests/dma_copy_tests.rs"
+required-features = ["sim"]

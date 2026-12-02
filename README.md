@@ -171,7 +171,7 @@ counters. See **`docs/ADC.md`** (SMART offsets and Get Features layout from memo
 | SQ ring + doorbell | `Channel<Sqe>` into a `dispatcher` task |
 | CQ ring + phase bit + IRQ callback | one `Signal<Cqe>` per command id |
 | 8 command contexts | 8 `worker` tasks fed by the dispatcher |
-| DMA driver queues + ISR | `DmaSystem::transfer()` (FIFO lock, awaits IRQ `Signal`) + engine task per channel |
+| DMA driver queues + ISR | `DmaSystem::transfer()` (FIFO lock, awaits IRQ `Signal`) + engine task per channel; the bytes move through a `DmaCopy` backend (memcpy in the simulator, `embassy_rp::dma::copy` on the Pico boards) |
 | `run_until_idle()` | `Ssd::quiesce().await` |
 | power cycle (`power_cycle(&mut)`) | drop the firmware future, `Ssd::power_cycle(self) -> Ssd` |
 | callbacks / `Completion{user}` | concurrent `execute()` futures; `workload` uses one loop per queue slot |
