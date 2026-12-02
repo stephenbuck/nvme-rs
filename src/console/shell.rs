@@ -3593,7 +3593,7 @@ fn pcie_error_by_name(n: &str) -> Option<crate::pcie::PcieError> {
 /// Command categories shown by `help`: (name, heading, members).  Both the categories and the members of each are in name order (`categories_and_members_are_sorted` checks it).  A member that is not compiled in (or not registered) is left out.
 const CATEGORIES: &[(&str, &str, &[&str])] = &[
     ("controller", "controller state and features:\n", &["ana", "ctl", "events", "fabrics", "features", "getfeat", "identify", "log", "logpage", "ns", "nswp", "opal", "qd", "queues", "ratelimit", "regs", "save", "set", "setfeat", "tcp", "topology", "virt"]),
-    ("data", "data path and namespaces:\n", &["bench", "cmp", "fill", "hexdump", "kv", "lba", "pi", "read", "sanitize", "scrub", "streams", "trim", "verify", "write", "zones", "zrwa"]),
+    ("data", "data path and namespaces:\n", &["bench", "cmp", "compute", "fill", "hexdump", "kv", "lba", "pi", "read", "sanitize", "scrub", "streams", "trim", "verify", "write", "zones", "zrwa"]),
     ("firmware", "firmware and persistence:\n", &["boot", "fw", "fwactivate", "fwslot", "nor", "otp", "rot"]),
     ("hardware", "transports and hardware:\n", &["fdp", "hmb", "pcie", "pmr", "rsv", "smbus", "telnet", "uart", "usb"]),
     ("health", "health and performance:\n", &["aer", "bad", "blocks", "die", "diff", "dma", "errors", "ftl", "gc", "gcstat", "lat", "led", "nandctl", "power", "smart", "snap", "stats", "temp", "wear", "wl"]),
@@ -3756,7 +3756,7 @@ impl Ssd {
         match args.first().copied() {
             None => {
                 o.push_str("commands by category (`help <category>`, `help all`, `help <name>`, `<name> -h`):\n");
-                // categories in name order, "other" (registered commands outside every category) among them; members in name order
+                // categories in name order, "other" (commands outside every category) among them; members in name order
                 let mut last: Option<&str> = None;
                 loop {
                     let next = CATEGORIES.iter().map(|c| c.0).chain(core::iter::once("other")).filter(|n| last.map_or(true, |l| *n > l)).min();
@@ -3764,9 +3764,12 @@ impl Ssd {
                     last = Some(cat);
                     let mut any = false;
                     if cat == "other" {
+                        // every command outside the categories (registered ones, and any built-in missing from `CATEGORIES`),
+                        // so the overview never hides a command that `help other` and `help all` list
                         let reg = self.shell.cmds.borrow();
+                        let names = || BUILTINS.iter().chain(ext_cmds()).map(|e| e.0).chain(reg.iter().flatten().map(|e| e.0));
                         let mut prev: Option<&str> = None;
-                        while let Some(n) = reg.iter().flatten().map(|e| e.0).filter(|n| category_of(n).is_none() && prev.map_or(true, |p| *n > p)).min() {
+                        while let Some(n) = names().filter(|n| category_of(n).is_none() && prev.map_or(true, |p| *n > p)).min() {
                             prev = Some(n);
                             if !any {
                                 o.push_str("  other     ");
@@ -3793,7 +3796,7 @@ impl Ssd {
                 self.help_list(o, "commands:\n", |_| true, (page - 1) * HELP_PAGE, HELP_PAGE);
             }
             Some("ext") => self.help_list(o, "extended commands:\n", |n| ext_cmds().iter().any(|e| e.0 == n), 0, usize::MAX),
-            Some("other") => self.help_list(o, "other (registered) commands:\n", |n| category_of(n).is_none(), 0, usize::MAX),
+            Some("other") => self.help_list(o, "other commands:\n", |n| category_of(n).is_none(), 0, usize::MAX),
             Some(x) => match CATEGORIES.iter().find(|c| c.0 == x) {
                 Some((_, title, _)) => self.help_list(o, title, |n| category_of(n) == Some(x), 0, usize::MAX),
                 None => {

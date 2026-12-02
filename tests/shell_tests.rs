@@ -455,3 +455,25 @@ fn categories_and_members_are_sorted() {
         }
     });
 }
+
+#[test]
+fn every_command_has_a_category() {
+    // no registered commands: every built-in and extended command must sit in a named category and show in the overview
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        let h = ssd.shell_exec("help").await;
+        assert!(!h.lines().any(|l| l.trim_start().starts_with("other")), "commands outside every category:\n{h}");
+        let overview: Vec<&str> = h.lines().skip(1).flat_map(|l| l.split_whitespace().skip(1)).collect();
+        let mut page = 1;
+        loop {
+            let t = ssd.shell_exec(&format!("help all {page}")).await;
+            for n in t.lines().skip(1).filter(|l| l.starts_with("  ")).filter_map(|l| l.split_whitespace().next()) {
+                assert!(overview.contains(&n), "`{n}` is missing from the `help` overview (add it to CATEGORIES):\n{h}");
+            }
+            if !t.contains("`help all <n>`") {
+                break;
+            }
+            page += 1;
+        }
+    });
+}
