@@ -1,0 +1,21 @@
+# cargo-embed: `cargo embed --release --target thumbv7em-none-eabihf --features defmt` (from board-template/, copy this file there).
+# Change `chip` to your part (`probe-rs chip list`).
+[default.general]
+chip = "STM32H743ZITx"
+
+[default.reset]
+halt_afterwards = false
+
+[default.flashing]
+enabled = true
+restore_unwritten_bytes = false
+
+[default.rtt]
+enabled = true
+up_mode = "NoBlockSkip"
+channels = [
+    { up = 0, down = 0, name = "defmt", format = "Defmt" },
+]
+
+[default.gdb]
+enabled = false

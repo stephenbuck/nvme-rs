@@ -1,0 +1,192 @@
+//! Small helpers shared across the crate: little-endian field access, fixed-width ASCII fields and CRC-32.
+//!
+//! No allocation, no features.  Accessors panic on a short buffer (slice bounds), as the per-file copies they
+//! replace did; callers validate lengths first.
+
+/// Little-endian field access and ASCII fields.
+pub mod bytes {
+    pub fn put_u16(b: &mut [u8], off: usize, v: u16) {
+        b[off..off + 2].copy_from_slice(&v.to_le_bytes());
+    }
+    pub fn put_u32(b: &mut [u8], off: usize, v: u32) {
+        b[off..off + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    pub fn put_u64(b: &mut [u8], off: usize, v: u64) {
+        b[off..off + 8].copy_from_slice(&v.to_le_bytes());
+    }
+    pub fn get_u16(b: &[u8], off: usize) -> u16 {
+        u16::from_le_bytes([b[off], b[off + 1]])
+    }
+    pub fn get_u32(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+    pub fn get_u64(b: &[u8], off: usize) -> u64 {
+        let mut a = [0u8; 8];
+        a.copy_from_slice(&b[off..off + 8]);
+        u64::from_le_bytes(a)
+    }
+    pub fn get_u128(b: &[u8], off: usize) -> u128 {
+        u128::from_le_bytes(get_array(b, off))
+    }
+    /// `N` bytes at `off` as an array (slice bounds panic on a short buffer, like the other accessors).
+    pub fn get_array<const N: usize>(b: &[u8], off: usize) -> [u8; N] {
+        let mut a = [0u8; N];
+        a.copy_from_slice(&b[off..off + N]);
+        a
+    }
+    /// ASCII field of `len` bytes at `off`, space padded (truncated if `s` is longer).
+    pub fn put_str(b: &mut [u8], off: usize, len: usize, s: &[u8]) {
+        for i in 0..len {
+            b[off + i] = if i < s.len() { s[i] } else { b' ' };
+        }
+    }
+    /// ASCII field read back, trimmed.
+    #[cfg(feature = "host")]
+    pub fn get_str(b: &[u8], off: usize, len: usize) -> alloc::string::String {
+        alloc::string::String::from_utf8_lossy(&b[off..off + len]).trim().into()
+    }
+}
+
+/// CRC-32 variants (bitwise: tiny, no table in flash).
+pub mod crc {
+    const IEEE: u32 = 0xEDB8_8320;
+    const CASTAGNOLI: u32 = 0x82F6_3B78;
+
+    fn raw(mut c: u32, data: &[u8], poly: u32) -> u32 {
+        for &b in data {
+            c ^= b as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 { (c >> 1) ^ poly } else { c >> 1 };
+            }
+        }
+        c
+    }
+
+    /// CRC-32 (IEEE 802.3, reflected, as zlib).
+    pub fn crc32(data: &[u8]) -> u32 {
+        !raw(!0, data, IEEE)
+    }
+    /// CRC-32 of the concatenation of `parts`.
+    pub fn crc32_parts(parts: &[&[u8]]) -> u32 {
+        !parts.iter().fold(!0, |c, p| raw(c, p, IEEE))
+    }
+    /// CRC-32C (Castagnoli), e.g. the NVMe-MI message integrity check.
+    pub fn crc32c(data: &[u8]) -> u32 {
+        crc32c_update(0, data)
+    }
+    /// Continue a CRC-32C: `crc32c_update(crc32c(a), b) == crc32c(a ++ b)`; seed 0 starts a new one.
+    pub fn crc32c_update(seed: u32, data: &[u8]) -> u32 {
+        !raw(!seed, data, CASTAGNOLI)
+    }
+}
+
+/// Fixed-size bit set, allocated once (one bit per element: 1/8 byte instead of a `BTreeSet` node of tens of bytes, and no allocation on
+/// insert / remove).  Elements outside `0..len` are ignored on insert and absent on lookup.
+pub mod bits {
+    use alloc::boxed::Box;
+    use alloc::vec;
+
+    #[derive(Default)]
+    pub struct BitSet {
+        w: Box<[u64]>,
+        len: usize,
+        set: usize,
+    }
+
+    impl BitSet {
+        pub fn new(len: usize) -> Self {
+            BitSet { w: vec![0u64; len.div_ceil(64)].into_boxed_slice(), len, set: 0 }
+        }
+        pub fn contains(&self, i: u32) -> bool {
+            let i = i as usize;
+            i < self.len && self.w[i / 64] >> (i % 64) & 1 != 0
+        }
+        pub fn insert(&mut self, i: u32) -> bool {
+            let i = i as usize;
+            if i >= self.len || self.contains(i as u32) {
+                return false;
+            }
+            self.w[i / 64] |= 1 << (i % 64);
+            self.set += 1;
+            true
+        }
+        pub fn remove(&mut self, i: u32) -> bool {
+            if !self.contains(i) {
+                return false;
+            }
+            let i = i as usize;
+            self.w[i / 64] &= !(1 << (i % 64));
+            self.set -= 1;
+            true
+        }
+        pub fn is_empty(&self) -> bool {
+            self.set == 0
+        }
+        pub fn count(&self) -> usize {
+            self.set
+        }
+        pub fn clear(&mut self) {
+            self.w.fill(0);
+            self.set = 0;
+        }
+        /// Remove every element in `lo..hi`; returns whether any was present.
+        pub fn clear_range(&mut self, lo: u32, hi: u32) -> bool {
+            if self.set == 0 {
+                return false;
+            }
+            let mut any = false;
+            let hi = (hi as usize).min(self.len) as u32;
+            let mut i = lo;
+            while i < hi {
+                if i % 64 == 0 && i + 64 <= hi && self.w[i as usize / 64] == 0 {
+                    i += 64;
+                    continue;
+                }
+                any |= self.remove(i);
+                i += 1;
+            }
+            any
+        }
+        /// Elements in `lo..hi`, ascending.
+        pub fn iter_range(&self, lo: u32, hi: u32) -> impl Iterator<Item = u32> + '_ {
+            let hi = (hi as usize).min(self.len) as u32;
+            (lo..hi).filter(move |&i| self.contains(i))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{bits::BitSet, bytes::*, crc::*};
+
+    #[test]
+    fn crc_known_answers() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        assert_eq!(crc32c(b"123456789"), 0xE306_9283);
+        assert_eq!(crc32_parts(&[b"1234", b"", b"56789"]), 0xCBF4_3926);
+        assert_eq!(crc32c_update(crc32c(b"1234"), b"56789"), 0xE306_9283);
+    }
+
+    #[test]
+    fn le_roundtrip_and_str() {
+        let mut b = [0u8; 16];
+        put_u16(&mut b, 1, 0x1234);
+        put_u32(&mut b, 3, 0xDEAD_BEEF);
+        put_u64(&mut b, 7, 0x0102_0304_0506_0708);
+        assert_eq!((get_u16(&b, 1), get_u32(&b, 3), get_u64(&b, 7)), (0x1234, 0xDEAD_BEEF, 0x0102_0304_0506_0708));
+        assert_eq!(b[1], 0x34);
+        put_str(&mut b, 0, 4, b"ab");
+        assert_eq!(&b[..4], b"ab  ");
+    }
+
+    #[test]
+    fn bitset_basics() {
+        let mut b = BitSet::new(200);
+        assert!(b.is_empty() && !b.contains(5));
+        assert!(b.insert(5) && !b.insert(5) && b.insert(130) && !b.insert(500));
+        assert_eq!(b.iter_range(0, 200).collect::<alloc::vec::Vec<_>>(), [5, 130]);
+        assert!(b.clear_range(0, 64) && !b.clear_range(0, 64));
+        assert_eq!(b.count(), 1);
+        assert!(b.remove(130) && b.is_empty());
+    }
+}

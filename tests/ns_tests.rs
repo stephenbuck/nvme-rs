@@ -1,0 +1,763 @@
+//! Namespace Management and Attachment: create / delete / attach / detach, identify structures and lists,
+//! isolation between namespaces, deallocation on delete, events and the Changed Namespace List log,
+//! persistence (power cycle, NOR) and power cuts during management commands.
+//!
+//! Run:  cargo test --release --features sim --test ns_tests
+
+use std::future::Future;
+
+use embassy_futures::join::join;
+use ssd_dma_fw_embassy::config::*;
+use ssd_dma_fw_embassy::nor::*;
+use ssd_dma_fw_embassy::ns::*;
+use ssd_dma_fw_embassy::nvme::*;
+use ssd_dma_fw_embassy::{sim, AdminCmd, Ssd, Status};
+
+mod common;
+use common::run;
+
+const BAD_NS: Status = Status::Other(NvmeStatus::INVALID_NAMESPACE);
+
+fn nbytes() -> usize {
+    PAGE_SIZE
+}
+
+async fn put(ssd: &Ssd, nsid: u32, lba: u64, byte: u8, hb: u64) -> Status {
+    ssd.host_fill(hb, nbytes(), byte);
+    ssd.write_ns(nsid, lba, 1, hb).await
+}
+
+/// First byte of a block, or the status of a failed read.
+async fn get(ssd: &Ssd, nsid: u32, lba: u64, hb: u64) -> Result<u8, Status> {
+    ssd.host_fill(hb, nbytes(), 0xEE);
+    match ssd.read_ns(nsid, lba, 1, hb).await {
+        Status::Success => {
+            let d = ssd.host_copy_out(hb, nbytes());
+            assert!(d.iter().all(|&b| b == d[0]), "block is not uniform");
+            Ok(d[0])
+        }
+        s => Err(s),
+    }
+}
+
+/// Delete the default namespace and create `sizes`, attached.  Returns the NSIDs.
+async fn carve(ssd: &Ssd, sizes: &[u64]) -> Vec<u32> {
+    ssd.ns_delete(1).await.unwrap();
+    let mut v = Vec::new();
+    for &s in sizes {
+        let n = ssd.ns_create(s).await.unwrap();
+        ssd.ns_attach(n).await.unwrap();
+        v.push(n);
+    }
+    v
+}
+
+fn fresh(v: NvmeVersion) -> Ssd {
+    Ssd::with_version(v)
+}
+
+// ---- defaults, discovery ----------------------------------------------------------------------------
+
+#[test]
+fn defaults_and_capacity() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        let id = ssd.identify_controller().await.unwrap();
+        assert_eq!(id.oacs & 0x8, 0x8, "OACS bit 3: namespace management");
+        assert_eq!(id.nn, 5 + NS_DYN_COUNT);
+        let (tot, unalloc) = ssd.nvm_capacity().await.unwrap();
+        assert_eq!(tot, LOGICAL_BLOCKS as u64 * PAGE_SIZE as u64);
+        assert_eq!(unalloc, 0, "NSID 1 spans the media");
+        assert_eq!(ssd.identify_allocated_ns_list(0).await.unwrap(), vec![1, 2, 3, 4, 5]);
+        assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![1, 2, 3, 4, 5]);
+        let ns1 = ssd.identify_allocated_ns(1).await.unwrap();
+        assert_eq!((ns1.nsze, ns1.ncap), (LOGICAL_BLOCKS as u64, LOGICAL_BLOCKS as u64));
+        assert_eq!(ssd.identify_ns_controllers(1).await.unwrap(), vec![0]);
+        assert_eq!(ssd.identify_controller_list(0).await.unwrap(), vec![0]);
+        assert!(ssd.identify_controller_list(1).await.unwrap().is_empty());
+        // the effects log tells the host these commands change the namespace inventory
+        let (admin, _) = ssd.commands_effects().await.unwrap();
+        for op in [OP_NS_MGMT, OP_NS_ATTACH] {
+            let e = admin.iter().find(|a| a.0 == op).unwrap().1;
+            assert_ne!(e & CE_CSUPP, 0);
+            assert_ne!(e & CE_NIC, 0);
+        }
+    });
+}
+
+#[test]
+fn not_available_before_2_0() {
+    {
+        let v = NvmeVersion::V1_4;
+        let ssd = fresh(v);
+        let buf = ssd.host_alloc(4096);
+        run(&ssd, async {
+            let id = ssd.identify_controller().await.unwrap();
+            assert_eq!(id.oacs & 0x8, 0);
+            assert_eq!(id.nn, 1);
+            assert_eq!(ssd.admin(AdminCmd::ns_delete(1)).await.status, NvmeStatus::INVALID_OPCODE);
+            assert_eq!(ssd.admin(AdminCmd::ns_create(buf)).await.status, NvmeStatus::INVALID_OPCODE);
+            assert_eq!(ssd.admin(AdminCmd::identify(CNS_ALLOC_NS_LIST, 0, buf)).await.status, NvmeStatus::INVALID_FIELD);
+            assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![1]);
+            let hb = ssd.host_alloc(PAGE_SIZE);
+            assert_eq!(put(&ssd, 1, 3, 0x5A, hb).await, Status::Success);
+            assert_eq!(get(&ssd, 1, 3, hb).await, Ok(0x5A));
+        });
+    }
+}
+
+// ---- create / delete -------------------------------------------------------------------------------
+
+#[test]
+fn create_assigns_ids_and_accounts_capacity() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        ssd.ns_delete(1).await.unwrap();
+        assert_eq!(ssd.identify_allocated_ns_list(0).await.unwrap(), vec![2, 3, 4, 5]);
+        assert_eq!(ssd.nvm_capacity().await.unwrap().1, LOGICAL_BLOCKS as u64 * PAGE_SIZE as u64);
+        let a = ssd.ns_create(1000).await.unwrap();
+        let b = ssd.ns_create(500).await.unwrap();
+        let c = ssd.ns_create(2000).await.unwrap();
+        assert_eq!((a, b, c), (1, 6, 7), "lowest free NSID first");
+        let d = ssd.ns_create(100).await.unwrap();
+        assert_eq!(d, 8);
+        assert_eq!(ssd.ns_create(1).await.unwrap_err(), NvmeStatus::NS_ID_UNAVAILABLE);
+        assert_eq!(ssd.identify_allocated_ns_list(0).await.unwrap(), vec![1, 2, 3, 4, 5, 6, 7, 8]);
+        // created namespaces start detached: not in the active list
+        assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![2, 3, 4, 5]);
+        let un = ssd.nvm_capacity().await.unwrap().1;
+        assert_eq!(un, (LOGICAL_BLOCKS as u64 - 3600) * PAGE_SIZE as u64);
+        let n = ssd.identify_allocated_ns(6).await.unwrap();
+        assert_eq!((n.nsze, n.ncap, n.nuse), (500, 500, 0));
+        assert_eq!(n.lbads, 12);
+        assert_eq!(n.nsfeat & 1, 0, "created namespaces are not thin provisioned");
+    });
+}
+
+#[test]
+fn space_is_first_fit_contiguous() {
+    let ssd = Ssd::new();
+    let total = LOGICAL_BLOCKS as u64;
+    run(&ssd, async {
+        let ids = carve(&ssd, &[total / 4, total / 4, total / 4]).await;
+        assert_eq!(ids, vec![1, 6, 7]);
+        // a quarter is left: a quarter fits, one block more does not
+        let left = total - 3 * (total / 4); // a quarter and the remainder of the division
+        assert_eq!(ssd.ns_create(left + 1).await.unwrap_err(), NvmeStatus::NS_INSUFFICIENT_CAPACITY);
+        // free the middle one: the hole holds one quarter, the end another
+        ssd.ns_delete(6).await.unwrap();
+        let (_, unalloc) = ssd.nvm_capacity().await.unwrap();
+        assert!(unalloc >= (total / 2) * PAGE_SIZE as u64);
+        // but they are not adjacent, so half does not fit
+        assert_eq!(ssd.ns_create(total / 2 - 10).await.unwrap_err(), NvmeStatus::NS_INSUFFICIENT_CAPACITY);
+        // the hole is reused first
+        let n = ssd.ns_create(total / 4).await.unwrap();
+        assert_eq!(n, 6);
+        ssd.ns_attach(6).await.unwrap();
+        let hb = ssd.host_alloc(PAGE_SIZE);
+        // first blocks of 1 and 6 are different physical LBAs: no aliasing
+        assert_eq!(put(&ssd, 1, 0, 1, hb).await, Status::Success);
+        assert_eq!(put(&ssd, 6, 0, 2, hb).await, Status::Success);
+        assert_eq!(put(&ssd, 7, 0, 3, hb).await, Status::Success);
+        assert_eq!(get(&ssd, 1, 0, hb).await, Ok(1));
+        assert_eq!(get(&ssd, 6, 0, hb).await, Ok(2));
+        assert_eq!(get(&ssd, 7, 0, hb).await, Ok(3));
+    });
+}
+
+#[test]
+fn create_validation() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        ssd.ns_delete(1).await.unwrap();
+        let mk = |f: &dyn Fn(&mut Vec<u8>)| {
+            let mut d = build_ns_create_data(100, 100);
+            f(&mut d);
+            d
+        };
+        let e = |r: Result<u32, NvmeStatus>| r.unwrap_err();
+        assert_eq!(e(ssd.ns_create_raw(&build_ns_create_data(0, 0), 0).await), NvmeStatus::INVALID_FIELD);
+        assert_eq!(e(ssd.ns_create_raw(&build_ns_create_data(10, 20), 0).await), NvmeStatus::INVALID_FIELD);
+        assert_eq!(e(ssd.ns_create_raw(&build_ns_create_data(20, 10), 0).await), NvmeStatus::THIN_PROVISIONING_NOT_SUPPORTED);
+        assert_eq!(e(ssd.ns_create_raw(&mk(&|d| d[26] = 1), 0).await), NvmeStatus::INVALID_FORMAT); // FLBAS format 1
+        assert_eq!(e(ssd.ns_create_raw(&mk(&|d| d[26] = 0x10), 0).await), NvmeStatus::INVALID_FORMAT);
+        assert_eq!(e(ssd.ns_create_raw(&mk(&|d| d[29] = 1), 0).await), NvmeStatus::INVALID_FIELD); // DPS
+        assert_eq!(e(ssd.ns_create_raw(&mk(&|d| d[30] = 2), 0).await), NvmeStatus::INVALID_FIELD); // NMIC
+        assert_eq!(e(ssd.ns_create_raw(&mk(&|d| d[92] = 9), 0).await), NvmeStatus::ANA_GROUP_ID_INVALID); // ANAGRPID beyond the groups (1 to 4 are valid, see subsystem_tests)
+        assert_eq!(e(ssd.ns_create_raw(&mk(&|d| d[100] = 1), 0).await), NvmeStatus::INVALID_FIELD); // NVMSETID
+        assert_eq!(e(ssd.ns_create_raw(&mk(&|_| {}), CSI_KV).await), NvmeStatus::INVALID_IO_COMMAND_SET);
+        assert_eq!(e(ssd.ns_create_raw(&mk(&|_| {}), CSI_ZNS).await), NvmeStatus::INVALID_IO_COMMAND_SET);
+        assert_eq!(e(ssd.ns_create_raw(&build_ns_create_data(LOGICAL_BLOCKS as u64 + 1, LOGICAL_BLOCKS as u64 + 1), 0).await), NvmeStatus::NS_INSUFFICIENT_CAPACITY);
+        // a specific NSID in a Create is not accepted
+        let buf = ssd.admin_host_buf();
+        ssd.host_copy_in(buf, &build_ns_create_data(10, 10));
+        let mut c = AdminCmd::ns_create(buf);
+        c.nsid = 6;
+        assert_eq!(ssd.admin(c).await.status, NvmeStatus::INVALID_FIELD);
+        let mut c = AdminCmd::ns_create(buf);
+        c.cdw10 = 2; // reserved SEL
+        assert_eq!(ssd.admin(c).await.status, NvmeStatus::INVALID_FIELD);
+        // NMIC = 1 (shared) is fine with one controller
+        assert!(ssd.ns_create_raw(&mk(&|d| d[30] = 1), 0).await.is_ok());
+        // nothing but the last one was created
+        assert_eq!(ssd.identify_allocated_ns_list(0).await.unwrap(), vec![1, 2, 3, 4, 5]);
+    });
+}
+
+#[test]
+fn delete_validation() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        for n in [2, 3, 4, 5] {
+            assert_eq!(ssd.ns_delete(n).await.unwrap_err(), NvmeStatus::INVALID_FIELD, "fixed NSID {n}");
+        }
+        assert_eq!(ssd.ns_delete(6).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE); // not allocated
+        assert_eq!(ssd.ns_delete(9).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE); // beyond NN
+        assert_eq!(ssd.ns_delete(0).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
+        ssd.ns_delete(1).await.unwrap();
+        assert_eq!(ssd.ns_delete(1).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
+        // all of them
+        let ids = {
+            let mut v = Vec::new();
+            for s in [100u64, 200] {
+                let n = ssd.ns_create(s).await.unwrap();
+                ssd.ns_attach(n).await.unwrap();
+                v.push(n);
+            }
+            v
+        };
+        assert_eq!(ids, vec![1, 6]);
+        ssd.ns_delete(NSID_ALL).await.unwrap();
+        assert_eq!(ssd.identify_allocated_ns_list(0).await.unwrap(), vec![2, 3, 4, 5]);
+        assert_eq!(ssd.nvm_capacity().await.unwrap().1, LOGICAL_BLOCKS as u64 * PAGE_SIZE as u64);
+    });
+}
+
+// ---- attach / detach ----------------------------------------------------------------------------------
+
+#[test]
+fn attach_and_detach_rules() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        ssd.ns_delete(1).await.unwrap();
+        let n = ssd.ns_create(64).await.unwrap();
+        let hb = ssd.host_alloc(PAGE_SIZE);
+        // detached: not addressable, Identify (active) is zero filled
+        assert_eq!(put(&ssd, n, 0, 1, hb).await, BAD_NS);
+        assert_eq!(get(&ssd, n, 0, hb).await, Err(BAD_NS));
+        assert_eq!(ssd.flush_ns(n).await, BAD_NS);
+        assert_eq!(ssd.identify_namespace(n).await.unwrap().nsze, 0);
+        assert_eq!(ssd.identify_allocated_ns(n).await.unwrap().nsze, 64);
+        assert!(ssd.identify_ns_controllers(n).await.unwrap().is_empty());
+        assert_eq!(ssd.identify_ns_descriptors(n).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
+        assert_eq!(ssd.ns_detach(n).await.unwrap_err(), NvmeStatus::NS_NOT_ATTACHED);
+
+        ssd.ns_attach(n).await.unwrap();
+        assert_eq!(ssd.ns_attach(n).await.unwrap_err(), NvmeStatus::NS_ALREADY_ATTACHED);
+        assert_eq!(ssd.identify_ns_controllers(n).await.unwrap(), vec![0]);
+        assert_eq!(ssd.identify_namespace(n).await.unwrap().nsze, 64);
+        assert_eq!(put(&ssd, n, 63, 7, hb).await, Status::Success);
+        assert_eq!(ssd.flush_ns(n).await, Status::Success);
+        assert!(ssd.identify_ns_list(0).await.unwrap().contains(&n));
+        assert!(ssd.identify_ns_descriptors(n).await.is_ok());
+
+        // controller lists: must hold controller 0, ascending, non-empty
+        assert_eq!(ssd.ns_attach_ids(n, false, &[]).await.unwrap_err(), NvmeStatus::CONTROLLER_LIST_INVALID);
+        assert_eq!(ssd.ns_attach_ids(n, false, &[ssd_dma_fw_embassy::virt::NSEC + 1]).await.unwrap_err(), NvmeStatus::CONTROLLER_LIST_INVALID);
+        assert_eq!(ssd.ns_attach_ids(n, false, &[0, 0]).await.unwrap_err(), NvmeStatus::CONTROLLER_LIST_INVALID);
+        assert_eq!(ssd.ns_attach_ids(n, false, &[1, 0]).await.unwrap_err(), NvmeStatus::CONTROLLER_LIST_INVALID);
+        // unallocated, fixed and out of range namespaces
+        assert_eq!(ssd.ns_attach(6).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
+        assert_eq!(ssd.ns_attach(2).await.unwrap_err(), NvmeStatus::INVALID_FIELD);
+        assert_eq!(ssd.ns_detach(5).await.unwrap_err(), NvmeStatus::INVALID_FIELD);
+        assert_eq!(ssd.ns_attach(99).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
+        assert_eq!(ssd.ns_attach(NSID_ALL).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
+        // reserved SEL
+        let buf = ssd.admin_host_buf();
+        ssd.host_copy_in(buf, &build_ctrl_list(&[0]));
+        let mut c = AdminCmd::ns_attachment(n, true, buf);
+        c.cdw10 = 2;
+        assert_eq!(ssd.admin(c).await.status, NvmeStatus::INVALID_FIELD);
+
+        // detach keeps the data
+        ssd.ns_detach(n).await.unwrap();
+        assert_eq!(get(&ssd, n, 63, hb).await, Err(BAD_NS));
+        ssd.ns_attach(n).await.unwrap();
+        assert_eq!(get(&ssd, n, 63, hb).await, Ok(7));
+    });
+}
+
+// ---- data path --------------------------------------------------------------------------------------
+
+#[test]
+fn namespaces_are_isolated_and_bounded() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        let ids = carve(&ssd, &[100, 50]).await;
+        let (a, b) = (ids[0], ids[1]);
+        let hb = ssd.host_alloc(16 * PAGE_SIZE);
+        // same LBA in two namespaces: two different blocks
+        assert_eq!(put(&ssd, a, 0, 0xAA, hb).await, Status::Success);
+        assert_eq!(put(&ssd, b, 0, 0xBB, hb).await, Status::Success);
+        assert_eq!(put(&ssd, a, 99, 0xA9, hb).await, Status::Success);
+        assert_eq!(put(&ssd, b, 49, 0xB9, hb).await, Status::Success);
+        assert_eq!(get(&ssd, a, 0, hb).await, Ok(0xAA));
+        assert_eq!(get(&ssd, b, 0, hb).await, Ok(0xBB));
+        assert_eq!(get(&ssd, a, 99, hb).await, Ok(0xA9));
+        assert_eq!(get(&ssd, b, 49, hb).await, Ok(0xB9));
+        // beyond the end of the namespace (but inside the media)
+        assert_eq!(put(&ssd, a, 100, 1, hb).await, Status::InvalidField);
+        assert_eq!(put(&ssd, b, 50, 1, hb).await, Status::InvalidField);
+        assert_eq!(get(&ssd, b, 50, hb).await, Err(Status::InvalidField));
+        assert_eq!(ssd.read_ns(b, 49, 2, hb).await, Status::InvalidField); // straddles the end
+        assert_eq!(ssd.write_ns(a, 95, 6, hb).await, Status::InvalidField);
+        assert_eq!(ssd.write_ns(a, 94, 6, hb).await, Status::Success); // exactly to the end
+        // a neighbour's data was not touched by the rejected writes
+        assert_eq!(get(&ssd, b, 0, hb).await, Ok(0xBB));
+        // an unmapped block reads zeros
+        assert_eq!(get(&ssd, a, 10, hb).await, Ok(0));
+        // trim stays inside
+        assert_eq!(ssd.trim_ns(a, 0, 100).await, Status::Success);
+        assert_eq!(get(&ssd, a, 0, hb).await, Ok(0));
+        assert_eq!(get(&ssd, b, 0, hb).await, Ok(0xBB));
+        // trim in a namespace that does not start at 0 hits its own blocks only
+        assert_eq!(put(&ssd, a, 0, 0xAA, hb).await, Status::Success);
+        assert_eq!(ssd.trim_ns(b, 0, 1).await, Status::Success);
+        assert_eq!(get(&ssd, b, 0, hb).await, Ok(0));
+        assert_eq!(get(&ssd, a, 0, hb).await, Ok(0xAA));
+        assert_eq!(ssd.trim_ns(b, 40, 11).await, Status::InvalidField);
+        assert_eq!(get(&ssd, b, 49, hb).await, Ok(0xB9));
+        // flush for the controller (all namespaces) and for each
+        assert_eq!(ssd.flush_ns(NSID_ALL).await, Status::Success);
+        assert_eq!(ssd.flush_ns(a).await, Status::Success);
+        // a namespace that is not NVM
+        assert_eq!(ssd.flush_ns(9).await, BAD_NS);
+        assert_eq!(put(&ssd, 0, 0, 1, hb).await, BAD_NS);
+        assert_eq!(put(&ssd, 2, 0, 1, hb).await, BAD_NS); // compute namespace: no block I/O
+    });
+}
+
+#[test]
+fn nuse_counts_per_namespace() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        let ids = carve(&ssd, &[100, 100]).await;
+        let hb = ssd.host_alloc(16 * PAGE_SIZE);
+        for l in 0..7 {
+            put(&ssd, ids[0], l, 1, hb).await;
+        }
+        for l in 0..3 {
+            put(&ssd, ids[1], l, 1, hb).await;
+        }
+        ssd.quiesce().await;
+        assert_eq!(ssd.identify_namespace(ids[0]).await.unwrap().nuse, 7);
+        assert_eq!(ssd.identify_namespace(ids[1]).await.unwrap().nuse, 3);
+        ssd.trim_ns(ids[0], 0, 4).await;
+        assert_eq!(ssd.identify_namespace(ids[0]).await.unwrap().nuse, 3);
+    });
+}
+
+#[test]
+fn delete_deallocates_and_the_next_owner_sees_zeros() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        let ids = carve(&ssd, &[64, 64]).await;
+        let hb = ssd.host_alloc(PAGE_SIZE);
+        for l in 0..64 {
+            assert_eq!(put(&ssd, ids[0], l, 0x11, hb).await, Status::Success);
+            assert_eq!(put(&ssd, ids[1], l, 0x22, hb).await, Status::Success);
+        }
+        let g1 = ssd.identify_ns_descriptors(ids[0]).await.unwrap();
+        let before = ssd.ftl.borrow().valid_pages();
+        ssd.ns_delete(ids[0]).await.unwrap();
+        // the flash space is released at once, not when the extent is reused
+        assert_eq!(ssd.ftl.borrow().valid_pages(), before - 64);
+        assert_eq!(get(&ssd, ids[0], 0, hb).await, Err(BAD_NS));
+        // the neighbour is intact
+        assert_eq!(get(&ssd, ids[1], 5, hb).await, Ok(0x22));
+        // the same NSID and extent come back; nothing of the old data is readable
+        let n = ssd.ns_create(64).await.unwrap();
+        assert_eq!(n, ids[0]);
+        ssd.ns_attach(n).await.unwrap();
+        for l in [0, 1, 31, 63] {
+            assert_eq!(get(&ssd, n, l, hb).await, Ok(0), "lba {l}");
+        }
+        assert_eq!(ssd.identify_namespace(n).await.unwrap().nuse, 0);
+        // a recreated namespace is a new namespace: its NGUID changed
+        let g2 = ssd.identify_ns_descriptors(n).await.unwrap();
+        assert_ne!(g1[0], g2[0], "NGUID must change when the NSID is reused");
+        assert_eq!(g1[1], g2[1]); // CSI
+    });
+}
+
+#[test]
+fn format_nvm_on_one_namespace() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        let ids = carve(&ssd, &[64, 64]).await;
+        let hb = ssd.host_alloc(PAGE_SIZE);
+        put(&ssd, ids[0], 3, 0x11, hb).await;
+        put(&ssd, ids[1], 3, 0x22, hb).await;
+        // secure erase of part of the media is refused, plain format works
+        assert_eq!(ssd.admin(AdminCmd::format_nvm(ids[0], 0, 1)).await.status, NvmeStatus::INVALID_FIELD);
+        assert!(ssd.admin(AdminCmd::format_nvm(ids[0], 0, 0)).await.status.is_success());
+        assert_eq!(get(&ssd, ids[0], 3, hb).await, Ok(0));
+        assert_eq!(get(&ssd, ids[1], 3, hb).await, Ok(0x22));
+        // formatting everything
+        assert!(ssd.admin(AdminCmd::format_nvm(NSID_ALL, 0, 0)).await.status.is_success());
+        assert_eq!(get(&ssd, ids[1], 3, hb).await, Ok(0));
+        // a detached or unknown namespace cannot be formatted
+        ssd.ns_detach(ids[1]).await.unwrap();
+        assert_eq!(ssd.admin(AdminCmd::format_nvm(ids[1], 0, 0)).await.status, NvmeStatus::INVALID_NAMESPACE);
+        assert_eq!(ssd.admin(AdminCmd::format_nvm(8, 0, 0)).await.status, NvmeStatus::INVALID_NAMESPACE);
+        // the whole-media namespace takes the secure erase path as before
+        ssd.ns_delete(NSID_ALL).await.unwrap();
+        let n = ssd.ns_create(LOGICAL_BLOCKS as u64).await.unwrap();
+        ssd.ns_attach(n).await.unwrap();
+        assert!(ssd.admin(AdminCmd::format_nvm(n, 0, 1)).await.status.is_success());
+    });
+}
+
+#[test]
+fn delete_while_io_is_running() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        let ids = carve(&ssd, &[256, 256]).await;
+        let (a, b) = (ids[0], ids[1]);
+        let hb = ssd.host_alloc(16 * PAGE_SIZE);
+        let hb2 = ssd.host_alloc(PAGE_SIZE);
+        assert_eq!(put(&ssd, b, 0, 0x77, hb2).await, Status::Success);
+        // a stream of writes to `a` while it is deleted, and reads of `b` that must all work
+        let writer = async {
+            let mut ok = 0;
+            let mut gone = 0;
+            for i in 0..200u64 {
+                ssd.host_fill(hb, 4 * PAGE_SIZE, 0x99);
+                match ssd.write_ns(a, (i * 4) % 250, 4, hb).await {
+                    Status::Success => ok += 1,
+                    s if s == BAD_NS => gone += 1,
+                    s => panic!("unexpected {s:?}"),
+                }
+            }
+            (ok, gone)
+        };
+        let reader = async {
+            let mut n = 0;
+            for _ in 0..100 {
+                assert_eq!(get(&ssd, b, 0, hb2).await, Ok(0x77));
+                n += 1;
+            }
+            n
+        };
+        let deleter = async {
+            embassy_time::Timer::after_micros(300).await;
+            ssd.ns_delete(a).await.unwrap();
+        };
+        let ((ok, gone), n, _) = {
+            let ((w, r), d) = join(join(writer, reader), deleter).await;
+            (w, r, d)
+        };
+        assert_eq!(n, 100);
+        assert!(ok > 0 && gone > 0, "the delete must land inside the stream (ok {ok}, gone {gone})");
+        // no write may land after the extent was deallocated
+        ssd.quiesce().await;
+        assert_eq!(ssd.ftl.borrow().valid_pages(), 1, "only the block of the neighbour is mapped");
+        let n = ssd.ns_create(256).await.unwrap();
+        ssd.ns_attach(n).await.unwrap();
+        for l in (0..256).step_by(7) {
+            assert_eq!(get(&ssd, n, l, hb2).await, Ok(0), "lba {l}");
+        }
+        assert_eq!(ssd.identify_namespace(n).await.unwrap().nuse, 0);
+    });
+}
+
+// ---- events and the Changed Namespace List ----------------------------------------------------------------
+
+#[test]
+fn changed_namespace_list_and_event() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        // events off: the list still records the change, nothing is raised
+        let t = ssd.async_event_request().unwrap();
+        ssd.ns_delete(1).await.unwrap();
+        let n = ssd.ns_create(32).await.unwrap(); // created detached: not an attribute change of an active NS
+        assert_eq!(ssd.aer_outstanding(), 1);
+        assert_eq!(ssd.changed_ns_list(true).await.unwrap(), vec![1]); // the delete of attached NSID 1
+        assert!(ssd.set_feature(FID_ASYNC_EVENT_CFG, AEC_NS_ATTR_NOTICE).await.status.is_success());
+        ssd.ns_attach(n).await.unwrap();
+        let ev = ssd.admin_wait(t).await;
+        assert_eq!(ev.dw0, AET_NOTICE as u32 | (AEI_NOTICE_NS_CHANGED as u32) << 8 | (LID_CHANGED_NS as u32) << 16);
+        // list is ascending without duplicates; the event stays masked until the log is read
+        let n2 = ssd.ns_create(32).await.unwrap();
+        ssd.ns_attach(n2).await.unwrap();
+        ssd.ns_detach(n).await.unwrap();
+        assert_eq!(ssd.aer_outstanding(), 0);
+        let t2 = ssd.async_event_request().unwrap();
+        assert_eq!(ssd.changed_ns_list(true).await.unwrap(), vec![1, 6]); // RAE: not cleared, not re-armed
+        assert_eq!(ssd.changed_ns_list(true).await.unwrap(), vec![1, 6]);
+        let _ = t2;
+        assert_eq!(ssd.changed_ns_list(false).await.unwrap(), vec![1, 6]); // clears
+        assert!(ssd.changed_ns_list(false).await.unwrap().is_empty());
+        // re-armed: the next change raises again
+        ssd.ns_detach(n2).await.unwrap();
+        let ev = ssd.admin_wait(t2).await;
+        assert_eq!(ev.dw0 & 0xFF, AET_NOTICE as u32);
+        assert_eq!(ssd.changed_ns_list(false).await.unwrap(), vec![6]);
+    });
+}
+
+#[test]
+fn failed_commands_do_not_report_changes() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        let _ = ssd.ns_attach(1).await; // already attached
+        let _ = ssd.ns_delete(2).await;
+        assert!(ssd.changed_ns_list(true).await.unwrap().is_empty());
+    });
+}
+
+#[test]
+fn lists_follow_attachment() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        let ids = carve(&ssd, &[10, 10, 10]).await;
+        assert_eq!(ids, vec![1, 6, 7]);
+        ssd.ns_detach(6).await.unwrap();
+        assert_eq!(ssd.identify_allocated_ns_list(0).await.unwrap(), vec![1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![1, 2, 3, 4, 5, 7]);
+        assert_eq!(ssd.identify_ns_list(1).await.unwrap(), vec![2, 3, 4, 5, 7]);
+        assert_eq!(ssd.identify_allocated_ns_list(5).await.unwrap(), vec![6, 7]);
+        assert_eq!(ssd.identify_ns_list(7).await.unwrap(), Vec::<u32>::new());
+        // per command set
+        assert_eq!(ssd.identify_active_list_csi(0, CSI_NVM).await.unwrap(), vec![1, 7]);
+        assert_eq!(ssd.identify_active_list_csi(0, CSI_KV).await.unwrap(), vec![4]);
+        assert_eq!(ssd.identify_active_list_csi(1, CSI_NVM).await.unwrap(), vec![7]);
+        // unique identifiers
+        let mut g = Vec::new();
+        for n in [1, 7] {
+            g.push(ssd.identify_ns_descriptors(n).await.unwrap()[0].1.clone());
+        }
+        assert_ne!(g[0], g[1]);
+        // the CSI-specific / independent structures work for a created namespace
+        assert!(ssd.identify_csi(CNS_NVM_NAMESPACE, 7, CSI_NVM).await.is_ok());
+        assert_eq!(ssd.identify_csi(CNS_NVM_NAMESPACE, 6, CSI_NVM).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
+        // Get Log Page accepts an unattached NSID but not one beyond NN
+        assert!(ssd.get_log_page(LID_SMART, 512, true).await.is_ok());
+        let buf = ssd.host_alloc(4096);
+        assert!(ssd.admin(AdminCmd::get_log_page(LID_SMART, 6, buf, 512, true, 0)).await.status.is_success());
+        assert_eq!(ssd.admin(AdminCmd::get_log_page(LID_SMART, 9, buf, 512, true, 0)).await.status, NvmeStatus::INVALID_NAMESPACE);
+    });
+}
+
+// ---- other namespaces are unaffected -----------------------------------------------------------------------------
+
+#[cfg(feature = "kv")]
+#[test]
+fn fixed_namespaces_keep_working() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        ssd.ns_delete(NSID_ALL).await.unwrap();
+        assert!(ssd.identify_namespace(NSID_ZNS).await.is_ok());
+        assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![2, 3, 4, 5]);
+        assert_eq!(ssd.kv_store(b"k", b"v").await, Ok(()));
+        assert_eq!(ssd.kv_retrieve(b"k").await.unwrap(), b"v".to_vec());
+        // and block I/O to NSID 1 is gone
+        let hb = ssd.host_alloc(PAGE_SIZE);
+        assert_eq!(put(&ssd, 1, 0, 1, hb).await, BAD_NS);
+    });
+}
+
+// ---- persistence -----------------------------------------------------------------------------------------------------
+
+#[test]
+fn survives_power_cycle() {
+    let ssd = Ssd::new();
+    let ids = run(&ssd, async { carve(&ssd, &[300, 200]).await });
+    let ssd = ssd.power_cycle();
+    run(&ssd, async {
+        assert_eq!(ssd.identify_allocated_ns_list(0).await.unwrap(), vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(ssd.identify_allocated_ns(ids[1]).await.unwrap().nsze, 200);
+        ssd.ns_detach(6).await.unwrap();
+        // data written before the cycle is read through the same offsets
+    });
+    let ssd = ssd.power_cycle();
+    run(&ssd, async {
+        assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![1, 2, 3, 4, 5]);
+        assert_eq!(ssd.identify_allocated_ns_list(0).await.unwrap(), vec![1, 2, 3, 4, 5, 6]);
+    });
+}
+
+#[test]
+fn data_survives_power_cycle_in_the_same_extent() {
+    let ssd = Ssd::new();
+    let hb = ssd.host_alloc(PAGE_SIZE);
+    run(&ssd, async {
+        let ids = carve(&ssd, &[100, 100]).await;
+        put(&ssd, ids[0], 5, 0x31, hb).await;
+        put(&ssd, ids[1], 5, 0x32, hb).await;
+        ssd.flush().await;
+        ssd.quiesce().await;
+    });
+    let ssd = ssd.power_cycle();
+    run(&ssd, async {
+        assert_eq!(get(&ssd, 1, 5, hb).await, Ok(0x31));
+        assert_eq!(get(&ssd, 6, 5, hb).await, Ok(0x32));
+    });
+}
+
+const FLASH: usize = 4 * 1024 * 1024 + 4096 * 8;
+
+fn boot_with<R, B: Future<Output = R>>(f: &SimNor, body: impl FnOnce(&'static Ssd) -> B) -> R {
+    let ssd: &'static Ssd = Box::leak(Box::new(Ssd::new()));
+    sim::run(ssd.drive_with_nor(f.clone(), body(ssd))).expect("mount")
+}
+
+#[test]
+fn nor_keeps_the_table() {
+    let f = SimNor::new(FLASH);
+    boot_with(&f, |ssd| async move {
+        let ids = carve(ssd, &[111, 222]).await;
+        assert_eq!(ids, vec![1, 6]);
+        ssd.ns_detach(6).await.unwrap();
+        ssd.ns_delete(1).await.unwrap();
+        let n = ssd.ns_create(33).await.unwrap(); // NSID 1 again, generation 2
+        assert_eq!(n, 1);
+    });
+    // a different Ssd (a new controller) on the same chip
+    boot_with(&f, |ssd| async move {
+        assert_eq!(ssd.identify_allocated_ns_list(0).await.unwrap(), vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![2, 3, 4, 5]); // 1 created detached, 6 detached
+        assert_eq!(ssd.identify_allocated_ns(1).await.unwrap().nsze, 33);
+        assert_eq!(ssd.identify_allocated_ns(6).await.unwrap().nsze, 222);
+        // generations survive: re-creating NSID 1 gives yet another identity
+        let before = ssd.identify_ns_descriptors(2).await.unwrap();
+        let _ = before;
+        ssd.ns_delete(1).await.unwrap();
+        ssd.ns_create(33).await.unwrap();
+        ssd.ns_attach(1).await.unwrap();
+        let d3 = ssd.identify_ns_descriptors(1).await.unwrap()[0].1.clone();
+        assert_eq!(String::from_utf8_lossy(&d3).trim(), String::from_utf8(ns_name(1, 3).as_bytes().to_vec()).unwrap());
+    });
+}
+
+#[test]
+fn a_management_command_is_durable_when_it_completes() {
+    let f = SimNor::new(FLASH);
+    boot_with(&f, |ssd| async move {
+        ssd.ns_delete(1).await.unwrap();
+        ssd.ns_create(500).await.unwrap();
+        // no flush call, no shutdown: the command completion is the promise
+    });
+    f.restore_power();
+    boot_with(&f, |ssd| async move {
+        assert_eq!(ssd.identify_allocated_ns(1).await.unwrap().nsze, 500);
+    });
+}
+
+#[test]
+fn power_cut_at_every_step_leaves_a_valid_table() {
+    // the sequence; each state after a completed command is one of these
+    type State = Vec<(u32, u64, bool)>; // (nsid, nsze, attached) of the managed namespaces
+    let states: Vec<State> = vec![
+        vec![(1, LOGICAL_BLOCKS as u64, true)],
+        vec![],
+        vec![(1, 100, false)],
+        vec![(1, 100, true)],
+        vec![(1, 100, true), (6, 50, false)],
+        vec![(6, 50, false)],
+    ];
+    async fn seq(ssd: &Ssd) {
+        let _ = ssd.ns_delete(1).await;
+        let _ = ssd.ns_create(100).await;
+        let _ = ssd.ns_attach(1).await;
+        let _ = ssd.ns_create(50).await;
+        let _ = ssd.ns_delete(1).await;
+    }
+    async fn snapshot(ssd: &Ssd) -> State {
+        let mut v = Vec::new();
+        for n in ssd.identify_allocated_ns_list(0).await.unwrap() {
+            if n == 1 || n >= 6 {
+                let i = ssd.identify_allocated_ns(n).await.unwrap();
+                let att = ssd.identify_ns_controllers(n).await.unwrap().len() == 1;
+                v.push((n, i.nsze, att));
+            }
+        }
+        v
+    }
+    // total programs / erases of the sequence
+    let f = SimNor::new(FLASH);
+    boot_with(&f, |ssd| async move { seq(ssd).await });
+    let total = f.ops();
+    assert!(total > 5);
+    let mut seen = std::collections::BTreeSet::new();
+    for n in 1..=total {
+        let f = SimNor::new(FLASH);
+        boot_with(&f, |ssd| {
+            let f = f.clone();
+            async move {
+                f.cut_power_after(n);
+                seq(ssd).await;
+            }
+        });
+        f.restore_power();
+        boot_with(&f, |ssd| {
+            let states = states.clone();
+            async move {
+                let s = snapshot(ssd).await;
+                assert!(states.contains(&s), "cut {n}: table {s:?} is not one the sequence passes through");
+                // and the controller still works
+                let nn = ssd.ns_create(10).await;
+                assert!(nn.is_ok() || nn == Err(NvmeStatus::NS_INSUFFICIENT_CAPACITY));
+            }
+        });
+        seen.insert(n % 3);
+    }
+    let _ = seen;
+}
+
+#[test]
+fn a_corrupt_table_record_falls_back_to_the_default() {
+    // inconsistent tables (overlap, out of range, fixed NSID) are rejected, not trusted
+    let mut ok = NsState::new();
+    let b = ok.to_bytes();
+    assert!(NsState::from_bytes(&b).is_some());
+    for (i, tamper) in [(1 + 16, 5u8), (1 + 16 + 12 + 7, 0xFF)] {
+        let mut x = b.clone();
+        x[i] = tamper; // a fixed NSID / an absurd size
+        assert!(NsState::from_bytes(&x).is_none(), "tamper at {i}");
+    }
+    // two namespaces on the same blocks
+    let two = NsState::new();
+    two.restore((
+        NsTable::from_slice(&[
+            NsEntry { nsid: 1, base: 0, nsze: 100, ncap: 100, attached: true, gen: 1, extra: 0, shared: false },
+            NsEntry { nsid: 6, base: 100, nsze: 50, ncap: 50, attached: true, gen: 1, extra: 0, shared: false },
+        ]),
+        [1, 0, 0, 1],
+    ));
+    let tb = two.to_bytes();
+    assert!(NsState::from_bytes(&tb).is_some());
+    let mut ov = tb.clone();
+    ov[1 + 16 + 34 + 4] = 50; // second base 100 -> 50: overlaps the first
+    assert!(NsState::from_bytes(&ov).is_none());
+    assert!(NsState::from_bytes(&b[..b.len() - 1]).is_none());
+    assert!(NsState::from_bytes(&[]).is_none());
+    ok = NsState::new();
+    let _ = ok;
+}
+
+// ---- the shell ---------------------------------------------------------------------------------------------------------
+
+#[cfg(feature = "shell")]
+#[test]
+fn shell_lists_namespaces() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        let _ = carve(&ssd, &[100, 50]).await;
+        ssd.ns_detach(6).await.unwrap();
+        let s = ssd.shell_exec("ns").await;
+        assert!(s.contains("nsid 1  base 0  size 100 blocks  attached"), "{s}");
+        assert!(s.contains("nsid 6  base 100  size 50 blocks  detached"), "{s}");
+        assert!(s.contains(&format!("free {} blocks", LOGICAL_BLOCKS as u64 - 150)), "{s}");
+    });
+}

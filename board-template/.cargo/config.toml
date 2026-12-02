@@ -1,0 +1,12 @@
+# Board build: `cargo run --release` from this directory flashes and runs through probe-rs.  Edit the target and the chip
+# for your part.  Not built or run in this repository (no ARM target or probe was available).
+
+[build]
+target = "thumbv7em-none-eabihf"
+
+# (the linker scripts are passed by build.rs)
+[target.thumbv7em-none-eabihf]
+runner = "probe-rs run --chip STM32H743ZITx --log-format oneline"
+
+[env]
+DEFMT_LOG = "info"

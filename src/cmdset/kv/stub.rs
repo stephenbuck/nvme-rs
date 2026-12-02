@@ -1,0 +1,37 @@
+use crate::nvme::*;
+use crate::system::Ssd;
+use crate::types::*;
+
+#[derive(Default)]
+pub struct KvState;
+pub struct KvPersist;
+impl KvState {
+    pub fn new() -> Self {
+        KvState
+    }
+    pub fn into_persist(self) -> KvPersist {
+        KvPersist
+    }
+    pub fn restore(&self, _p: KvPersist) {}
+}
+impl Ssd {
+    pub(crate) async fn kv_clear(&self) -> Result<(), NvmeStatus> {
+        Ok(())
+    }
+    pub(crate) async fn kv_persist_cfg(&self) -> Result<(), NvmeStatus> {
+        Ok(())
+    }
+    pub(crate) async fn kv_mount_task(&self) -> core::convert::Infallible {
+        core::future::pending().await
+    }
+    pub(crate) fn kv_identify_ns(&self, _b: &mut [u8]) {}
+    pub(crate) fn kv_set_feature(&self, _cmd: &AdminCmd) -> (NvmeStatus, u32) {
+        (NvmeStatus::INVALID_FIELD, 0)
+    }
+    pub(crate) fn kv_get_feature(&self, _cmd: &AdminCmd) -> (NvmeStatus, u32) {
+        (NvmeStatus::INVALID_FIELD, 0)
+    }
+    pub(crate) async fn do_kv(&self, _id: usize, _sqe: &Sqe) -> (Status, u64, u64) {
+        (Status::InvalidField, 0, 0)
+    }
+}

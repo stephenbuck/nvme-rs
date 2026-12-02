@@ -1,0 +1,251 @@
+//! Pieces shared by the Fabrics transports (features `tcp` and `rdma`): the subsystem NQN, Fabrics command types,
+//! initiator-side SQE builders for Connect / Property Get / Property Set / Disconnect, the Identify Controller
+//! fabrics fields, the Property Get helper and the NVM I/O command executor (`fabric_io`).
+
+#[cfg(feature = "host")]
+use alloc::vec;
+#[cfg(feature = "host")]
+use alloc::vec::Vec;
+
+use crate::config::*;
+use crate::nvme::*;
+use crate::regs::*;
+use crate::system::Ssd;
+use crate::time::sleep_ns;
+use crate::types::*;
+
+pub const SUBNQN: &str = "nqn.2024-01.org.example:ssd-dma-fw";
+pub const MAX_INCAPSULE: usize = 8192;
+pub const BOUNCE_SIZE: usize = MAX_XFER_BLOCKS * PAGE_SIZE;
+pub const FC_PROPERTY_SET: u8 = 0x00;
+pub const FC_CONNECT: u8 = 0x01;
+pub const FC_PROPERTY_GET: u8 = 0x04;
+pub const FC_DISCONNECT: u8 = 0x08;
+pub const OP_FABRICS: u8 = 0x7F;
+
+/// Identify Controller bytes of a fabrics controller: SUBNQN (768), IOCCSZ (1792), IORCSZ (1796), ICDOFF (1800),
+/// MSDBD (1803).
+pub(crate) fn fill_identify_fabrics(b: &mut [u8]) {
+    b[768..768 + SUBNQN.len()].copy_from_slice(SUBNQN.as_bytes());
+    b[1792..1796].copy_from_slice(&(((64 + MAX_INCAPSULE) / 16) as u32).to_le_bytes());
+    b[1796..1800].copy_from_slice(&1u32.to_le_bytes());
+    b[1800..1802].copy_from_slice(&4u16.to_le_bytes());
+    b[1803] = 1;
+}
+
+pub(crate) use crate::util::bytes::{get_u16 as le16, get_u32 as le32, get_u64 as le64};
+
+#[allow(dead_code)] // used by the TCP / RDMA builders only
+pub(crate) fn sqe_base(opcode: u8, cid: u16, nsid: u32) -> [u8; 64] {
+    let mut s = [0u8; 64];
+    s[0] = opcode;
+    s[2..4].copy_from_slice(&cid.to_le_bytes());
+    s[4..8].copy_from_slice(&nsid.to_le_bytes());
+    s
+}
+
+#[cfg(feature = "host")]
+/// Set SGL1 to a data block of `len` bytes: in the capsule (subtype 1) or a transport data block (type 5 subtype Ah).
+pub fn sqe_set_sgl(s: &mut [u8; 64], len: u32, in_capsule: bool) {
+    s[1] |= 0x40; // PSDT = SGL
+    s[32..36].copy_from_slice(&len.to_le_bytes());
+    s[39] = if in_capsule { 0x01 } else { 0x5A };
+}
+
+#[cfg(feature = "host")]
+fn sqe_auth(fctype: u8, cid: u16, len: u32, in_capsule: bool) -> [u8; 64] {
+    let mut s = sqe_base(OP_FABRICS, cid, 0);
+    s[4] = fctype;
+    // `nvmf_auth_send_command`: spsp0 / spsp1 / secp at 41..44, tl / al at 44
+    s[41] = 1;
+    s[42] = 1;
+    s[43] = super::auth::AUTH_SECP;
+    s[44..48].copy_from_slice(&len.to_le_bytes());
+    if len > 0 {
+        sqe_set_sgl(&mut s, len, in_capsule);
+    }
+    s
+}
+
+/// Authentication Send of `len` bytes.
+#[cfg(feature = "host")]
+pub fn sqe_auth_send(cid: u16, len: u32, in_capsule: bool) -> [u8; 64] {
+    sqe_auth(super::auth::FC_AUTH_SEND, cid, len, in_capsule)
+}
+
+/// Authentication Receive with room for `len` bytes.
+#[cfg(feature = "host")]
+pub fn sqe_auth_recv(cid: u16, len: u32) -> [u8; 64] {
+    sqe_auth(super::auth::FC_AUTH_RECEIVE, cid, len, false)
+}
+
+#[cfg(feature = "host")]
+pub fn sqe_connect(cid: u16, qid: u16, sqsize: u16, kato: u32) -> [u8; 64] {
+    let mut s = sqe_base(OP_FABRICS, cid, 0);
+    s[4] = FC_CONNECT;
+    sqe_set_sgl(&mut s, 1024, true);
+    s[42..44].copy_from_slice(&qid.to_le_bytes());
+    s[44..46].copy_from_slice(&sqsize.to_le_bytes());
+    s[48..52].copy_from_slice(&kato.to_le_bytes());
+    s
+}
+
+#[cfg(feature = "host")]
+pub fn connect_data(hostid: [u8; 16], cntlid: u16, subnqn: &str, hostnqn: &str) -> Vec<u8> {
+    let mut d = vec![0u8; 1024];
+    d[0..16].copy_from_slice(&hostid);
+    d[16..18].copy_from_slice(&cntlid.to_le_bytes());
+    d[256..256 + subnqn.len()].copy_from_slice(subnqn.as_bytes());
+    d[512..512 + hostnqn.len()].copy_from_slice(hostnqn.as_bytes());
+    d
+}
+
+#[cfg(feature = "host")]
+pub fn sqe_prop_get(cid: u16, ofst: u32, eight: bool) -> [u8; 64] {
+    let mut s = sqe_base(OP_FABRICS, cid, 0);
+    s[4] = FC_PROPERTY_GET;
+    s[40] = eight as u8;
+    s[48..52].copy_from_slice(&ofst.to_le_bytes());
+    s
+}
+
+#[cfg(feature = "host")]
+pub fn sqe_prop_set(cid: u16, ofst: u32, value: u32) -> [u8; 64] {
+    let mut s = sqe_base(OP_FABRICS, cid, 0);
+    s[4] = FC_PROPERTY_SET;
+    s[48..52].copy_from_slice(&ofst.to_le_bytes());
+    s[56..64].copy_from_slice(&(value as u64).to_le_bytes());
+    s
+}
+
+#[cfg(feature = "host")]
+pub fn sqe_disconnect(cid: u16) -> [u8; 64] {
+    let mut s = sqe_base(OP_FABRICS, cid, 0);
+    s[4] = FC_DISCONNECT;
+    s
+}
+
+#[cfg(feature = "host")]
+/// An admin command with `len` bytes of data (0 = none), data in or out by the opcode's direction bits.
+pub fn sqe_admin(opcode: u8, cid: u16, nsid: u32, cdw10: u32, cdw11: u32, len: u32, in_capsule: bool) -> [u8; 64] {
+    let mut s = sqe_base(opcode, cid, nsid);
+    if len > 0 {
+        sqe_set_sgl(&mut s, len, in_capsule);
+    }
+    s[40..44].copy_from_slice(&cdw10.to_le_bytes());
+    s[44..48].copy_from_slice(&cdw11.to_le_bytes());
+    s
+}
+
+#[cfg(feature = "host")]
+/// An NVM command: SLBA, NLB (0's based) and `len` data bytes.
+pub fn sqe_nvm(opcode: u8, cid: u16, nsid: u32, slba: u64, nlb0: u16, len: u32, in_capsule: bool) -> [u8; 64] {
+    let mut s = sqe_base(opcode, cid, nsid);
+    if len > 0 {
+        sqe_set_sgl(&mut s, len, in_capsule);
+    }
+    s[40..48].copy_from_slice(&slba.to_le_bytes());
+    s[48..50].copy_from_slice(&nlb0.to_le_bytes());
+    s
+}
+
+impl Ssd {
+    /// Fabrics Property Get: (status, 64-bit value).
+    pub(crate) fn fabric_property_get(&self, sqe: &[u8; 64]) -> (NvmeStatus, u64) {
+        let (size8, ofst) = (sqe[40] & 7 == 1, le32(sqe, 48));
+        match (ofst, size8) {
+            (REG_CAP, true) => (NvmeStatus::SUCCESS, self.reg_read64(REG_CAP)),
+            (REG_CAP, false) => (NvmeStatus::SUCCESS, self.reg_read32(REG_CAP) as u64),
+            (REG_VS, false) | (REG_CC, false) | (REG_CSTS, false) | (REG_NSSR, false) => (NvmeStatus::SUCCESS, self.reg_read32(ofst) as u64),
+            _ => (NvmeStatus::INVALID_FIELD, 0),
+        }
+    }
+
+    /// NVM I/O command on queue pair `qid`.  Returns (status, result, bytes to send back).
+    pub(crate) async fn fabric_io(&self, qid: u16, sqe: &[u8; 64], bounce: u64, dlen: usize) -> (NvmeStatus, u64, usize) {
+        let opcode = sqe[0];
+        let nsid = le32(sqe, 4);
+        let mut cdw = [0u32; 16];
+        for (i, w) in cdw.iter_mut().enumerate() {
+            *w = le32(sqe, i * 4);
+        }
+        let slba = cdw[10] as u64 | (cdw[11] as u64) << 32;
+        let nlb = (cdw[12] & 0xFFFF) + 1;
+        let want_len = nlb as usize * PAGE_SIZE;
+        let run = |op: Op, lba: u64, n: u32, addr: u64| {
+            let cdw = cdw;
+            async move {
+                loop {
+                    match self.submit_raw(qid, op, nsid, lba, n, addr, cdw) {
+                        Ok(t) => {
+                            let c = self.wait(t).await;
+                            return (c.status.to_nvme(), c.result);
+                        }
+                        Err(HostError::QueueFull) => sleep_ns(1000).await,
+                        Err(_) => return (NvmeStatus::INTERNAL_ERROR, 0),
+                    }
+                }
+            }
+        };
+        match opcode {
+            0x00 => {
+                let (s, r) = run(Op::Flush, 0, 0, 0).await;
+                (s, r, 0)
+            }
+            0x01 | 0x02 | 0x05 => {
+                if dlen != want_len {
+                    return (NvmeStatus::SGL_DATA_LENGTH_INVALID, 0, 0);
+                }
+                let op = match opcode {
+                    1 => Op::Write,
+                    2 => Op::Read,
+                    _ => Op::Compare,
+                };
+                let (s, r) = run(op, slba, nlb, bounce).await;
+                (s, r, if opcode == 2 { dlen } else { 0 })
+            }
+            0x04 | 0x08 | 0x0C => {
+                let op = match opcode {
+                    4 => Op::WriteUncorrectable,
+                    8 => Op::WriteZeroes,
+                    _ => Op::Verify,
+                };
+                let (s, r) = run(op, slba, nlb, 0).await;
+                (s, r, 0)
+            }
+            0x09 => {
+                // Dataset Management: NR in CDW10 (0's based), AD in CDW11 bit 2; 16-byte ranges in the data
+                let nr = (cdw[10] & 0xFF) as usize + 1;
+                if dlen != nr * 16 {
+                    return (NvmeStatus::SGL_DATA_LENGTH_INVALID, 0, 0);
+                }
+                // the zoned namespace is served by the zoned command set, one Trim per range; everything else is one Dsm command
+                if cfg!(feature = "zns") && nsid == NSID_ZNS {
+                    if cdw[11] & 4 != 0 {
+                        let d = self.host_copy_out(bounce, dlen);
+                        for r in d.chunks_exact(16) {
+                            let (n, lba) = (le32(r, 4), le64(r, 8));
+                            let (s, _) = run(Op::Trim, lba, n, 0).await;
+                            if !s.is_success() {
+                                return (s, 0, 0);
+                            }
+                        }
+                    }
+                    (NvmeStatus::SUCCESS, 0, 0)
+                } else {
+                    let (s, r) = run(Op::Dsm, 0, 0, bounce).await;
+                    (s, r, 0)
+                }
+            }
+            0x19 => {
+                let nr = (cdw[12] & 0xFF) as usize + 1;
+                if dlen != nr * 32 {
+                    return (NvmeStatus::SGL_DATA_LENGTH_INVALID, 0, 0);
+                }
+                let (s, r) = run(Op::Copy, slba, 0, bounce).await;
+                (s, r, 0)
+            }
+            _ => (NvmeStatus::INVALID_OPCODE, 0, 0),
+        }
+    }
+}

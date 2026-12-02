@@ -1,0 +1,9 @@
+# `cargo run --release` (from board-pico2/) builds for the RP2350 and flashes through a debug probe.  Nothing here was run.
+[build]
+target = "thumbv8m.main-none-eabihf"
+
+[target.thumbv8m.main-none-eabihf]
+runner = "probe-rs run --chip RP235x --log-format oneline"
+
+[env]
+DEFMT_LOG = "info"

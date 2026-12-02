@@ -1,0 +1,726 @@
+[package]
+name = "ssd-dma-fw-embassy"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+description = "SSD-emulating DMA controller firmware on the Embassy async framework"
+license = "MIT"
+readme = "README.md"
+keywords = ["nvme", "ssd", "embassy", "firmware", "no_std"]
+categories = ["embedded", "no-std", "hardware-support"]
+exclude = ["/board-template", "/board-pico2", "/board-rp2040", "/pciem-host", "/.github", "/scripts", "/justfile"]
+
+[features]
+# Logging through `defmt` (src/log.rs, docs/DEFMT.md).  Off by default: the log macros then compile to nothing.  The application
+# provides the global logger (defmt-rtt, defmt-serial, ...) and `defmt::timestamp!`.
+defmt = ["dep:defmt"]
+# Text log ring (src/logring.rs): the log macros also keep their lines in RAM, shown by the shell command `dmesg`.  Works with or without `defmt`.
+log-text = []
+# Size sets for small boards (docs/RP2040.md): `size-tiny` (1 channel x 1 die x 16 blocks x 16 pages = 1 MiB of flash, 2 workers, 4-block transfers, small queues; RP2040 and
+# RP2350 without PSRAM), `size-psram` (4 MiB, 4 workers, 8-block transfers; a board with a few MiB of RAM).  They change `config.rs` only; the test suite assumes the default size.
+size-tiny = []
+# Timing calibration profiles (docs/PROFILES.md), mutually exclusive: NAND / bus / host-link figures modelled on a consumer NVMe drive or a ZNS drive.
+profile-970pro = []
+profile-zn540 = []
+size-psram = []
+# Planes per die (docs/PLANES.md): the NAND model times each plane on its own and the FTL stripes writes over (die, plane) lanes.  Off: one plane.
+planes-2 = []
+planes-4 = []
+# NAND driver over a NOR flash (src/hw/nor_nand.rs): the flash of a small board as the drive's media.
+nor-media = []
+# AsyncNandDriver (interrupt / DMA completion) and the BlockOn adapter under the synchronous FTL (src/hw/nand_async.rs).
+nand-async = []
+# NAND driver over an ordinary file (src/hw/file_nand.rs, docs/FILEMEDIA.md): the drive's flash is a file on the host.  Needs `std`.
+file-media = ["std", "nand-async"]
+# ---- boards (docs/BOARDS.md) ---------------------------------------------------------------------------------------------------------
+# One feature per target, at most one at a time (src/platform.rs checks).  A board crate names its `target-*` feature and nothing else; the
+# firmware core never mentions a chip.  `platform::TARGET` tells the code which one was chosen.
+# `target-sim`: the in-process simulator (virtual time, RAM media), what the tests and the shell binary use.
+target-sim = ["sim"]
+# `target-pciem-linux`: the drive as a PCIe NVMe function of a Linux host through PCIem (`pciem-host/`); wall-clock time, RAM media.
+target-pciem-linux = ["pciem-linux"]
+# `target-rp2040`: Raspberry Pi Pico, 264 KiB SRAM, 2 MiB flash: the drive on the board's flash, shell on USB (`board-rp2040/`, docs/RP2040.md).
+target-rp2040 = ["defmt", "executor", "embedded-storage", "nor-media", "size-tiny", "host", "shell", "usb", "format", "dsm", "write-zeroes", "timestamp"]
+# `target-rp2350`: Raspberry Pi Pico 2, 520 KiB SRAM, 4 MiB flash (`board-pico2/`, docs/PICO2.md).  Same feature set as the RP2040.
+target-rp2350 = ["defmt", "executor", "embedded-storage", "nor-media", "size-tiny", "host", "shell", "usb", "format", "dsm", "write-zeroes", "timestamp"]
+# ---- feature sets --------------------------------------------------------------------------------------------------------------------
+# `default` = `full`: every optional capability.  Features are additive, so to pick a smaller set turn the defaults off and name a profile:
+#   default-features = false, features = ["minimal"]      (or "enterprise", or your own list from docs/FEATURES.md)
+# `full`: everything below that is on by default.
+full = ["pi", "kv", "cs", "zns", "zns-die-map", "tcg", "mctp", "smbus", "shell", "log-text", "uart", "sgl", "tcp", "pcie", "hmb", "cmb", "pmr", "rdma", "rsv", "otp", "rot", "nswp", "hbs", "pel", "nsmgmt", "format", "firmware", "sanitize", "selftest", "directives", "dbbuf", "virt", "migration", "lockdown", "lbastatus", "telemetry", "timestamp", "keepalive", "hctm", "apst", "ratelimit", "compare", "write-uncorrectable", "dsm", "write-zeroes", "verify", "copy", "fused", "errrec", "idlists", "logpages", "featmisc", "fdp", "arb", "vendor", "cs-csvm", "cs-ebpf"]
+default = ["full"]
+# `minimal`: a PCIe NVMe SSD with the basics: Identify, I/O queues, Format, firmware download / commit, Trim, Write Zeroes, timestamp, keep alive,
+# and the UART console.  No fabrics, management, security, virtualization, computational storage, zoned or key-value namespaces.
+minimal = ["pcie", "timestamp", "keepalive", "format", "firmware", "dsm", "write-zeroes", "shell", "uart"]
+# `enterprise`: `full` without the client features (Host Memory Buffer, autonomous power state transitions, host controlled thermal management).
+enterprise = ["pi", "kv", "cs", "zns", "zns-die-map", "tcg", "mctp", "smbus", "shell", "log-text", "uart", "sgl", "tcp", "pcie", "cmb", "pmr", "rdma", "rsv", "otp", "rot", "nswp", "hbs", "pel", "nsmgmt", "format", "firmware", "sanitize", "selftest", "directives", "dbbuf", "virt", "migration", "lockdown", "lbastatus", "telemetry", "timestamp", "keepalive", "ratelimit", "compare", "write-uncorrectable", "dsm", "write-zeroes", "verify", "copy", "fused", "errrec", "idlists", "logpages", "featmisc", "fdp", "arb", "vendor", "cs-csvm", "cs-ebpf"]
+# Weighted round robin with urgent priority class, arbitration burst, dispatch log (src/features/arb.rs, CAP.AMS bit 17).  Off: plain round robin,
+# one command per turn; the FID 01h value is stored and ignored.
+arb = []
+# Vendor-specific admin / I/O opcodes, log pages and features: stats, fault injection, debug dumps (src/cmdset/vendor/real.rs, docs/VENDOR.md).
+vendor = []
+# End-to-end data protection: LBA formats with metadata, PI types 1-3, PRCHK / PRACT (src/cmdset/pi/mod.rs).  Off: only LBA format 0 exists and the
+# per-LBA metadata store (64 B x LOGICAL_BLOCKS) is not allocated.
+pi = []
+# NVMe Key Value command set (NSID 4, FID 20h, src/cmdset/kv/real.rs).  Turn off (default-features = false) to compile it out.
+kv = []
+# NVMe Computational Storage (NSID 2 Compute, NSID 3 SLM; Load Program, Program Activation, Memory Range Set
+# Management, Execute Program; CSVM and eBPF program types).  Off: the namespaces, commands and log pages are
+# absent at run time (the shared DMA helpers in src/cmdset/cs/compute.rs stay compiled).
+cs = []
+# Computational Storage program types (docs/CS.md).  `cs-csvm`: the CSVM bytecode interpreter (src/cmdset/cs/csvm.rs); `cs-ebpf`: the eBPF verifier and
+# interpreter (src/cmdset/cs/ebpf.rs).  Both need `cs`; with both off only the built-in device programs exist and Load Program is Invalid Program Type.
+cs-csvm = ["cs"]
+cs-ebpf = ["cs"]
+# NVMe Zoned Namespace command set (NSID 5; Zone Append, Zone Management Send / Receive; src/cmdset/zns/real.rs).  Off: the
+# namespace and its commands are absent at run time.
+zns = []
+zns-die-map = ["zns"]
+# TCG Opal (Security Send / Receive, src/cmdset/tcg/opal.rs).  Off: the commands are invalid, I/O is never range-locked.
+tcg = []
+# MCTP / NVMe-MI (out-of-band management, the admin NVMe-MI tunnel; src/transport/mgmt/mctp.rs).  Off: packets are dropped.
+mctp = []
+# SMBus / I2C management binding: MCTP over SMBus and the NVMe-MI basic management command (src/transport/mgmt/smbus.rs).  Off: the module is absent.
+smbus = ["mctp"]
+# Command shell (src/console/shell.rs): transport independent, it runs over any `ShellIo`.  The service supervisor (src/console/supervisor.rs) is not gated: it is always built.
+# Off: the shell is compiled out (and with it the console transports below).
+shell = []
+# The shell includes the extended commands (`mod ext` in src/console/shell.rs, docs/SHELL.md): register / Identify / feature / log decoding, data path (read, write, verify, bench), latency, wear, tracing,
+# fault injection, namespace management, aliases, history and completion.  They are part of `shell`; there is no separate feature.
+# UART console: the 16550 model and the shell on it (src/console/uart.rs, docs/UART.md).  Off: the module, its `Ssd` state, and the `uart` shell command are absent.
+uart = ["shell"]
+# USB CDC-ACM console: the shell over a packet pipe (src/console/usb.rs, docs/USB.md).  Needs no USB crate: the board adapts its `embassy-usb`
+# class to the `UsbSerial` trait (board-template/).  Off: the module, its `Ssd` state, and the `usb` shell command are absent.
+usb = ["shell"]
+# Telnet console: the shell over a TCP byte stream (src/console/telnet.rs, docs/TELNET.md).  Needs no network crate: the board adapts its `embassy-net` socket to
+# the `TelnetStream` trait (board-template/).  NO authentication or encryption.  Off: the module, its `Ssd` state, and the `telnet` shell command are absent.
+telnet = ["shell"]
+# Scatter Gather Lists as data pointers for I/O commands (src/transport/dataptr/sgl.rs).  Off: only PRPs, and Identify reports no SGL support.
+sgl = []
+# NVMe/TCP transport and Fabrics (src/transport/nvmf/nvmetcp.rs).  Off: no fabrics association, Identify has no fabrics fields.
+tcp = []
+# PCIe function model: config space, BAR0 MMIO, link speed / width, bus master, D-states, FLR, AER (src/hw/pcie.rs).
+# Off: no config space, DMA runs at the fixed HOST_LINK_MBPS.
+pcie = []
+# Host Memory Buffer (FID 0Dh, Identify HMPRE / HMMIN, a map cache kept in host memory; src/hw/hmb.rs).  Off: the
+# feature is invalid and Identify reports no HMB.
+hmb = []
+# NVMe Boot Partitions: BPINFO / BPRSEL / BPMBL registers, Firmware Commit actions 6 / 7, log page 15h (src/firmware/bootpart.rs, docs/BOOTPART.md).
+bootpart = ["host"]
+# Controller Memory Buffer (CMBLOC / CMBSZ, a BAR region holding queues and data; src/hw/cmb.rs).  Off: the registers read 0.
+cmb = ["pcie"]
+# Persistent Memory Region (PMRCAP.. at E00h, BAR4, contents survive power loss; src/hw/pmr.rs).  Off: the registers read 0.
+pmr = ["pcie"]
+# NVMe Reservations (Register / Report / Acquire / Release, features 81h-83h, log 80h; src/features/rsv.rs).  Off: the opcodes are invalid.
+rsv = []
+# NVMe over RDMA transport (queue pairs, RDMA SEND / READ / WRITE, keyed SGLs; src/transport/nvmf/nvmerdma.rs).  Off: no RDMA.
+rdma = []
+# One-time-programmable fuse array: lifecycle, configuration, ROTPK hashes, UID / UDS, SVN counter (src/hw/otp.rs).
+otp = []
+# Root of trust: signed firmware (LMS), secure boot with fallback, anti-rollback, measured boot, attestation (src/hw/rot.rs).
+rot = ["otp"]
+nswp = []
+hbs = []
+pel = []
+# ---- optional NVMe features: each is a Cargo feature, on by default (docs/FEATURES.md).  Off: the capability is absent at run time
+# (opcodes invalid, feature / log / Identify values unsupported, Identify bits clear); the code stays compiled.
+# Namespace Management and Attachment (admin 0Dh / 15h, Identify CNS 10h-13h, OACS bit 3; src/controller/ns.rs).  Off: the opcodes are invalid; NSID 1 stays as created.
+nsmgmt = []
+# Format NVM (admin 80h, OACS bit 1).  Off: Invalid Opcode.
+format = []
+# Firmware Image Download / Commit (admin 11h / 10h, log 03h content, OACS bit 2, FRMW; src/firmware/fwupdate.rs).  Off: Invalid Opcode.
+firmware = []
+# Sanitize (admin 84h, log 81h, SANICAP).  Off: Invalid Opcode, log not listed.
+sanitize = []
+# Device Self-test (admin 14h, log 06h, OACS bit 4; src/features/selftest.rs).  Off: Invalid Opcode, log not listed.
+selftest = []
+# Directive Send / Receive (admin 19h / 1Ah, OACS bit 5; src/features/directive.rs).  Off: Invalid Opcode.
+directives = []
+# Doorbell Buffer Config (admin 7Ch, OACS bit 8; src/features/dbbuf.rs).  Off: Invalid Opcode.
+dbbuf = []
+# Virtualization Management, SR-IOV secondaries and Cross-Controller Reset (admin 1Ch / 38h, OACS bit 7, Identify CNS 14h / 15h).
+virt = []
+# Live migration: Track Send / Receive, Migration Send / Receive (admin 3Ah / 3Bh / 41h / 42h; src/virtualization/migrate.rs).
+migration = []
+# Command and Feature Lockdown (admin 24h; src/features/lockdown.rs).  Off: Invalid Opcode.
+lockdown = []
+# Get LBA Status (admin 86h, OACS bit 9) and log 0Eh LBA Status Information, alert (src/features/lbastatus.rs).
+lbastatus = []
+# Telemetry Host-Initiated / Controller-Initiated logs 07h / 08h (LPA bit 3; src/features/telemetry.rs).
+telemetry = []
+# Timestamp, FID 0Eh (ONCS bit 6; src/features/timestamp.rs).
+timestamp = []
+# Keep Alive, admin 18h and FID 0Fh (KAS; src/features/keepalive.rs).
+keepalive = []
+# Host Controlled Thermal Management, FID 10h (HCTMA; src/features/thermal.rs).
+hctm = []
+# Autonomous Power State Transition, FID 0Ch (APSTA; src/features/power.rs).
+apst = []
+# Rate limiting, the vendor feature (src/features/ratelimit.rs).
+ratelimit = []
+# NVM Compare command (ONCS bit 0).
+compare = []
+# NVM Write Uncorrectable command (ONCS bit 1).
+write-uncorrectable = []
+# NVM Dataset Management, deallocate (ONCS bit 2).
+dsm = []
+# NVM Write Zeroes command (ONCS bit 3).
+write-zeroes = []
+# NVM Verify command (ONCS bit 7).
+verify = []
+# NVM Copy command (ONCS bit 8).
+copy = []
+# Fused Compare and Write (FUSES, ACWU, NACWU); needs `compare`.
+fused = ["compare"]
+# FIDs 03h LBA Range Type, 05h Error Recovery (TLER, DULBE), 12h Read Recovery Level (src/features/errrec.rs).
+errrec = []
+# Identify CNS 16h-1Ch: granularity, UUID, domain, endurance group lists, per command set allocated lists and structures (src/features/idlists.rs).
+idlists = []
+# Log pages 09h-19h: endurance group, predictable latency, ANA, media units, capacity configurations, MI commands, lockdown, boot partition, rotational media, management addresses, power measurement (src/features/logpages.rs).
+logpages = []
+# FIDs 11h, 13h-15h, 17h-1Ch, 1Fh (src/features/featmisc.rs).
+featmisc = []
+# Flexible Data Placement: feature 1Dh / 1Eh, log pages 20h-23h, I/O Management Receive / Send, DTYPE 2 writes (src/features/fdp.rs).
+fdp = []
+# In-process host: submit / wait, host memory allocation, the host-side helper methods of every module, workload generator and
+# simulated terminal (src/controller/host/, docs/SIMULATION.md).  A firmware image does not need it: off, the library is the controller only.
+host = []
+# Pull in `std` (needed by the host-side simulation driver, demo and tests).
+std = []
+# Host transport over PCIem (a Linux module that makes a userspace device appear as a PCIe function): NVMe queue engine, a
+# simulated PCIem device and the Linux backend (src/transport/pciem.rs, docs/PCIEM.md).  Reuses the fabrics command path, so it needs `tcp`.
+pciem = ["tcp", "host", "pcie"]
+# The Linux `/dev/pciem` backend (`LinuxPciem`, the only part of the PCIem transport that needs `std`): what `pciem-host` builds.
+pciem-linux = ["pciem", "std"]
+# Deterministic virtual-time driver + runner (`sim::run`) so the firmware can be
+# exercised on a PC without hardware.  Implies `std`.
+sim = ["std", "host", "dep:embassy-time-driver"]
+# Ready-made `#[embassy_executor::task]` wrappers (see src/tasks.rs).
+executor = ["dep:embassy-executor"]
+# Adapter for Embassy HAL flash drivers (embedded-storage-async NorFlash), see src/hw/nor.rs.
+embedded-storage = ["dep:embedded-storage-async"]
+
+[dependencies]
+embassy-time = { version = "0.5", features = ["tick-hz-1_000_000"] }
+embassy-sync = "0.7"
+embassy-futures = "0.1"
+defmt = { version = "0.3", optional = true }
+embassy-time-driver = { version = "0.2", optional = true }
+embassy-executor = { version = "0.9", optional = true }
+
+embedded-storage-async = { version = "0.4", optional = true }
+
+[[bin]]
+name = "shell"
+path = "src/bin/shell.rs"
+required-features = ["sim"]
+
+[[bin]]
+name = "ssd-dump"
+path = "src/bin/ssd_dump.rs"
+required-features = ["file-media", "rot"]
+
+[[bin]]
+name = "ssd-sign"
+path = "src/bin/ssd_sign.rs"
+required-features = ["rot", "std"]
+
+[[bin]]
+name = "nvmf-server"
+path = "src/bin/nvmf_server.rs"
+required-features = ["sim", "tcp", "telnet"]
+
+[[bin]]
+name = "demo"
+path = "src/bin/demo.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "ssd_tests"
+path = "tests/ssd_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "admin_tests"
+path = "tests/admin_tests.rs"
+required-features = ["sim", "full"]
+
+[[test]]
+name = "compute_tests"
+path = "tests/compute_tests.rs"
+required-features = ["sim", "cs"]
+
+[[test]]
+name = "kv_persist_tests"
+path = "tests/kv_persist_tests.rs"
+required-features = ["sim", "kv"]
+
+[[test]]
+name = "kv_tests"
+path = "tests/kv_tests.rs"
+required-features = ["sim", "kv"]
+
+[[test]]
+name = "zns_persist_tests"
+path = "tests/zns_persist_tests.rs"
+required-features = ["sim", "zns"]
+
+[[test]]
+name = "zns_tests"
+path = "tests/zns_tests.rs"
+required-features = ["sim", "zns"]
+
+[[test]]
+name = "prp_tests"
+path = "tests/prp_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "statusled_tests"
+path = "tests/statusled_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "persist_tests"
+path = "tests/persist_tests.rs"
+required-features = ["sim", "full"]
+
+[[test]]
+name = "led_tests"
+path = "tests/led_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "fw_tests"
+path = "tests/fw_tests.rs"
+required-features = ["sim", "full"]
+
+[[test]]
+name = "vendor_tests"
+path = "tests/vendor_tests.rs"
+required-features = ["sim", "vendor"]
+
+[[test]]
+name = "adc_tests"
+path = "tests/adc_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "nor_tests"
+path = "tests/nor_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "boot_tests"
+path = "tests/boot_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "powersafe_tests"
+path = "tests/powersafe_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "bch_tests"
+path = "tests/bch_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "nandctl_tests"
+path = "tests/nandctl_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "file_drive_tests"
+path = "tests/file_drive_tests.rs"
+required-features = ["sim", "file-media", "otp", "kv", "zns", "nor-media", "rot"]
+
+[[test]]
+name = "file_media_tests"
+path = "tests/file_media_tests.rs"
+required-features = ["sim", "file-media"]
+
+[[test]]
+name = "bbt_tests"
+path = "tests/bbt_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "panic_tests"
+path = "tests/panic_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "parallel_tests"
+path = "tests/parallel_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "rsv_multictrl_tests"
+path = "tests/rsv_multictrl_tests.rs"
+required-features = ["sim", "rsv"]
+
+[[test]]
+name = "subsystem_tests"
+path = "tests/subsystem_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "multictrl_tests"
+path = "tests/multictrl_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "smbus_tests"
+path = "tests/smbus_tests.rs"
+required-features = ["sim", "smbus", "mctp"]
+
+[[test]]
+name = "nand_async_tests"
+path = "tests/nand_async_tests.rs"
+required-features = ["sim", "nand-async"]
+
+[[test]]
+name = "bootpart_tests"
+path = "tests/bootpart_tests.rs"
+required-features = ["sim", "bootpart"]
+
+[[test]]
+name = "nor_nand_tests"
+path = "tests/nor_nand_tests.rs"
+required-features = ["sim", "nor-media"]
+
+[[test]]
+name = "logring_tests"
+path = "tests/logring_tests.rs"
+required-features = ["sim", "log-text", "shell"]
+
+[[test]]
+name = "shell_ext_tests"
+path = "tests/shell_ext_tests.rs"
+required-features = ["sim", "full"]
+
+[[test]]
+name = "shell_tests"
+path = "tests/shell_tests.rs"
+required-features = ["sim", "full"]
+
+[[test]]
+name = "supervisor_tests"
+path = "tests/supervisor_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "ns_tests"
+path = "tests/ns_tests.rs"
+required-features = ["sim", "full"]
+
+[[test]]
+name = "nvmcmd_tests"
+path = "tests/nvmcmd_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "dsm_tests"
+path = "tests/dsm_tests.rs"
+required-features = ["sim", "dsm"]
+
+[[test]]
+name = "media_tests"
+path = "tests/media_tests.rs"
+required-features = ["sim", "format"]
+
+[profile.dev]
+opt-level = 2
+[profile.test]
+opt-level = 3
+
+[[test]]
+name = "timestamp_tests"
+path = "tests/timestamp_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "atomicity_tests"
+path = "tests/atomicity_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "regs_tests"
+path = "tests/regs_tests.rs"
+required-features = ["sim", "full"]
+
+[[test]]
+name = "selftest_tests"
+path = "tests/selftest_tests.rs"
+required-features = ["sim", "selftest"]
+
+[[test]]
+name = "telemetry_tests"
+path = "tests/telemetry_tests.rs"
+required-features = ["sim", "telemetry"]
+
+[[test]]
+name = "pi_tests"
+path = "tests/pi_tests.rs"
+required-features = ["sim", "pi"]
+
+[[test]]
+name = "opal_tests"
+path = "tests/opal_tests.rs"
+required-features = ["sim", "tcg"]
+
+[[test]]
+name = "uart_tests"
+path = "tests/uart_tests.rs"
+required-features = ["sim", "uart"]
+
+[[test]]
+name = "usb_tests"
+path = "tests/usb_tests.rs"
+required-features = ["sim", "usb"]
+
+[[test]]
+name = "telnet_tests"
+path = "tests/telnet_tests.rs"
+required-features = ["sim", "telnet"]
+
+[[test]]
+name = "ebpf_tests"
+path = "tests/ebpf_tests.rs"
+required-features = ["sim", "cs"]
+
+[[test]]
+name = "keepalive_tests"
+path = "tests/keepalive_tests.rs"
+required-features = ["sim", "full"]
+
+[[test]]
+name = "mctp_tests"
+path = "tests/mctp_tests.rs"
+required-features = ["sim", "mctp"]
+
+[[test]]
+name = "apst_tests"
+path = "tests/apst_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "migrate_tests"
+path = "tests/migrate_tests.rs"
+required-features = ["sim", "migration"]
+
+[[test]]
+name = "virt_tests"
+path = "tests/virt_tests.rs"
+required-features = ["sim", "virt"]
+
+[[test]]
+name = "msix_tests"
+path = "tests/msix_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "lbastatus_dbbuf_tests"
+path = "tests/lbastatus_dbbuf_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "arb_tests"
+path = "tests/arb_tests.rs"
+required-features = ["sim", "arb"]
+
+[[test]]
+name = "directive_tests"
+path = "tests/directive_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "ratelimit_tests"
+path = "tests/ratelimit_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "thermal_tests"
+path = "tests/thermal_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "sriov_tests"
+path = "tests/sriov_tests.rs"
+required-features = ["sim", "virt"]
+
+[[test]]
+name = "lockdown_tests"
+path = "tests/lockdown_tests.rs"
+required-features = ["sim", "mctp"]
+
+[[test]]
+name = "hmb_tests"
+path = "tests/hmb_tests.rs"
+required-features = ["sim", "hmb"]
+
+[[test]]
+name = "pmr_tests"
+path = "tests/pmr_tests.rs"
+required-features = ["sim", "pmr"]
+
+[[test]]
+name = "cmb_tests"
+path = "tests/cmb_tests.rs"
+required-features = ["sim", "cmb"]
+
+[[test]]
+name = "rsv_tests"
+path = "tests/rsv_tests.rs"
+required-features = ["sim", "rsv"]
+
+[[test]]
+name = "sgl_tests"
+path = "tests/sgl_tests.rs"
+required-features = ["sim", "sgl"]
+
+[[test]]
+name = "nvmetcp_tests"
+path = "tests/nvmetcp_tests.rs"
+required-features = ["sim", "tcp"]
+
+[[test]]
+name = "sriov_real_tests"
+path = "tests/sriov_real_tests.rs"
+required-features = ["sim", "virt"]
+
+[[test]]
+name = "port_tests"
+path = "tests/port_tests.rs"
+required-features = ["sim", "tcp"]
+
+[[test]]
+name = "nvmerdma_tests"
+path = "tests/nvmerdma_tests.rs"
+required-features = ["sim", "rdma"]
+
+[[test]]
+name = "security_wipe_tests"
+path = "tests/security_wipe_tests.rs"
+required-features = ["sim", "tcg"]
+
+[[test]]
+name = "shell_more_tests"
+path = "tests/shell_more_tests.rs"
+required-features = ["sim", "shell"]
+
+[[test]]
+name = "otp_tests"
+path = "tests/otp_tests.rs"
+required-features = ["sim", "otp"]
+
+[[test]]
+name = "rot_tests"
+path = "tests/rot_tests.rs"
+required-features = ["sim", "rot"]
+
+[[test]]
+name = "pcie_tests"
+path = "tests/pcie_tests.rs"
+required-features = ["sim", "full"]
+
+[[test]]
+name = "nswp_tests"
+path = "tests/nswp_tests.rs"
+required-features = ["sim", "nswp"]
+
+[[test]]
+name = "hbs_tests"
+path = "tests/hbs_tests.rs"
+required-features = ["sim", "hbs"]
+
+[[test]]
+name = "pel_tests"
+path = "tests/pel_tests.rs"
+required-features = ["sim", "pel"]
+
+[[test]]
+name = "watchdog_tests"
+path = "tests/watchdog_tests.rs"
+required-features = ["sim", "shell"]
+
+[[test]]
+name = "pciem_tests"
+path = "tests/pciem_tests.rs"
+required-features = ["sim", "pciem"]
+
+[[test]]
+name = "identify_heap_tests"
+path = "tests/identify_heap_tests.rs"
+required-features = ["sim", "full"]
+
+[[test]]
+name = "opal_cnl_tests"
+path = "tests/opal_cnl_tests.rs"
+required-features = ["sim", "tcg"]
+
+[[test]]
+name = "fused_tests"
+path = "tests/fused_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "idlists_tests"
+path = "tests/idlists_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "logpages_tests"
+path = "tests/logpages_tests.rs"
+required-features = ["sim", "full"]
+
+[[test]]
+name = "errrec_tests"
+path = "tests/errrec_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "nor_heap_tests"
+path = "tests/nor_heap_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "memory_probe"
+path = "tests/memory_probe.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "fdp_tests"
+path = "tests/fdp_tests.rs"
+required-features = ["sim", "fdp"]
+
+[[test]]
+name = "alloc_survey_tests"
+path = "tests/alloc_survey_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "drop_cleanup_tests"
+path = "tests/drop_cleanup_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "shell_extra_tests"
+path = "tests/shell_extra_tests.rs"
+required-features = ["sim", "shell"]
+
+[[test]]
+name = "fua_tests"
+path = "tests/fua_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "nor_rot_tests"
+path = "tests/nor_rot_tests.rs"
+required-features = ["sim", "rot"]
+
+[[test]]
+name = "planes_tests"
+path = "tests/planes_tests.rs"
+required-features = ["sim"]

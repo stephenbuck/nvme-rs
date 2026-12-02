@@ -1,0 +1,44 @@
+# Firmware for the plain Raspberry Pi Pico 2 (RP2350A, 520 KiB SRAM, 4 MiB QSPI flash, no PSRAM, no radio): the drive on the board's own flash, shell on USB.
+# NOT part of the library crate and NOT built or tested: no ARM target, network or board was available when it was written.  Crate versions follow the
+# library's own pins (embassy-executor 0.9 / embassy-time 0.5 / embassy-sync 0.7) and are unverified for the other crates; see docs/PICO2.md.
+[package]
+name = "ssd-pico2"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]   # detach from any parent workspace
+
+[dependencies]
+ssd-dma-fw-embassy = { path = "..", default-features = false, features = ["target-rp2350"] }
+embassy-executor 0.9 / embassy-time 0.5 / embassy-sync 0.7) and are unverified for the other crates; see docs/PICO2.md.
+[package]
+name = "ssd-pico2"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]   # detach from any parent workspace
+
+[dependencies]
+ssd-dma-fw-embassy = { path = "..", default-features = false, features = ["target-rp2350"] }  # was:
+#   features = [
+    "defmt", "executor", "embedded-storage", "nor-media", "size-tiny", "host",
+    "shell", "usb", "format", "dsm", "write-zeroes", "timestamp",
+] }
+embassy-executor = { version = "0.9", features = ["arch-cortex-m", "executor-thread"] }
+embassy-time = { version = "0.5", features = ["tick-hz-1_000_000"] }
+embassy-rp = { version = "0.9", features = ["rp235xa", "time-driver", "critical-section-impl", "defmt"] }   # the feature names are from memory
+embassy-usb = "0.5"                                    # unverified version: the one embassy-rp 0.9 pairs with
+static_cell = "2"
+embedded-storage = "0.3"
+embedded-alloc = "0.6"
+cortex-m = "0.7"                                       # critical-section-impl of embassy-rp brings the critical section
+cortex-m-rt = "0.7"
+defmt = "0.3"
+defmt-rtt = "0.4"
+panic-probe = { version = "0.3", features = ["print-defmt"] }
+
+[profile.release]
+debug = 2
+opt-level = "s"
+lto = "fat"
+codegen-units = 1

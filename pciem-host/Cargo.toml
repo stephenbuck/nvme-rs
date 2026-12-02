@@ -1,0 +1,15 @@
+# Standalone binary: the firmware crate behind a PCIem function, so a Linux host's stock `nvme` driver can use it.
+# NOT BUILT OR RUN in the environment this was written in (no network, no PCIem kernel module).  See ../docs/PCIEM.md.
+[package]
+name = "pciem-host"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+ssd-dma-fw-embassy = { path = "..", features = ["sim", "pciem-linux"] }
+# real wall-clock time for the firmware's timers (the crate's own `sim` clock is virtual)
+embassy-time = { version = "0.5", features = ["std", "generic-queue-8"] }
+embassy-futures = "0.1"
+
+[workspace]

@@ -1,0 +1,982 @@
+//! Namespace Management (opcode 0Dh) and Namespace Attachment (15h), NVMe 2.0 and later.
+//!
+//! What can be managed: **NVM command set namespaces**.  Their logical blocks are carved out of the one
+//! LBA space of the FTL (`LOGICAL_BLOCKS`), each as a contiguous extent `[base, base + nsze)`:
+//!
+//! ```text
+//!   NSID 1        full-size NVM namespace at power-up, attached (it can be deleted and created again)
+//!   NSID 6 ..= 8  free at power-up, created by the host (NS_DYN_COUNT of them)
+//!   NSID 2..=5    Compute, SLM, KV, ZNS: fixed, always attached, not managed (their resources are
+//!                 compiled in), so Delete / Attach on them is rejected
+//! ```
+//!
+//! Create allocates the lowest free NSID (the new NSID is returned in CQE DW0), first-fit in the LBA
+//! space; capacity left in several holes cannot be used for one namespace (no defragmentation, no
+//! non-contiguous namespaces).  Thin provisioning is not offered for created namespaces
+//! (NCAP must equal NSZE).  Delete deallocates the whole extent (a later namespace never sees old data),
+//! after quiescing host I/O.  Attach / Detach act on the one controller (CNTLID 0).
+//!
+//! With NOR attached the table is stored and a management command completes only when it is durable.
+//! Without NOR it survives `power_cycle` like the other media state.
+//!
+//! Changes to the attached set raise the *Namespace Attribute Changed* notice (when enabled in the
+//! Asynchronous Event Configuration, bit 8) and are listed in the Changed Namespace List log (04h).
+//!
+//! Structure layouts and status codes are from memory of the base specification (see `docs/NAMESPACES.md`).
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::RefCell;
+
+use crate::config::*;
+use crate::nvme::*;
+use crate::system::Ssd;
+use crate::time::sleep_until_ns;
+
+/// One allocated NVM namespace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NsEntry {
+    pub nsid: u32,
+    /// First logical block in the FTL's LBA space.
+    pub base: u64,
+    /// Size and capacity in logical blocks.
+    pub nsze: u64,
+    pub ncap: u64,
+    /// Attached to the primary controller (CNTLID 0).
+    pub attached: bool,
+    /// Attached to the further controllers: bit `ix - 1` for controller index `ix` (see `subsystem::CNTLIDS`).
+    pub extra: u8,
+    /// Created shareable (NMIC bit 0): may be attached to more than one controller.
+    pub shared: bool,
+    /// Incremented every time the NSID is created again; part of the NGUID.
+    pub gen: u32,
+}
+
+impl NsEntry {
+    /// Attached to the controller with index `ix` (0 = primary)?
+    pub fn on(&self, ix: usize) -> bool {
+        if ix == 0 { self.attached } else { self.extra >> (ix - 1) & 1 != 0 }
+    }
+
+    pub(crate) fn set_on(&mut self, ix: usize, on: bool) {
+        if ix == 0 {
+            self.attached = on;
+        } else if on {
+            self.extra |= 1 << (ix - 1);
+        } else {
+            self.extra &= !(1 << (ix - 1));
+        }
+    }
+
+    /// Controllers it is attached to.
+    pub fn attach_count(&self) -> u32 {
+        self.attached as u32 + self.extra.count_ones()
+    }
+}
+
+/// NGUID text of a namespace (stand-in for a real unique identifier): at most 28 bytes, on the stack.
+#[derive(Clone, Copy)]
+pub struct NsName {
+    buf: [u8; 28],
+    len: u8,
+}
+
+impl NsName {
+    fn push(&mut self, b: &[u8]) {
+        self.buf[self.len as usize..self.len as usize + b.len()].copy_from_slice(b);
+        self.len += b.len() as u8;
+    }
+
+    fn push_dec(&mut self, mut v: u32) {
+        let mut t = [0u8; 10];
+        let mut i = t.len();
+        loop {
+            i -= 1;
+            t[i] = b'0' + (v % 10) as u8;
+            v /= 10;
+            if v == 0 {
+                break;
+            }
+        }
+        self.push(&t[i..]);
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.buf[..self.len as usize]
+    }
+}
+
+impl core::ops::Deref for NsName {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+/// `SSDEMU-NS<n>` for the original namespaces, `SSDEMU-<nsid>.<gen>` otherwise (no heap).
+pub fn ns_name(nsid: u32, gen: u32) -> NsName {
+    let mut n = NsName { buf: [0; 28], len: 0 };
+    if gen == 0 && nsid <= 5 {
+        n.push(b"SSDEMU-NS");
+        n.push_dec(nsid);
+    } else {
+        n.push(b"SSDEMU-");
+        n.push_dec(nsid);
+        n.push(b".");
+        n.push_dec(gen);
+    }
+    n
+}
+
+/// May namespace management create / delete / attach this NSID?
+pub fn ns_managed(nsid: u32) -> bool {
+    nsid == NSID || (NS_DYN_FIRST..NS_DYN_FIRST + NS_DYN_COUNT).contains(&nsid)
+}
+
+/// Slots of the table: NSID 1, then the dynamic NSIDs, so slot order is NSID order.
+pub const NS_SLOTS: usize = 1 + NS_DYN_COUNT as usize;
+
+/// Slot of a managed NSID in per-namespace tables (`None` for the others).
+pub(crate) fn ns_slot(nsid: u32) -> Option<usize> {
+    ns_managed(nsid).then(|| gen_idx(nsid))
+}
+
+fn gen_idx(nsid: u32) -> usize {
+    if nsid == NSID { 0 } else { (nsid - NS_DYN_FIRST + 1) as usize }
+}
+
+/// The namespaces, in NSID order, in a fixed array (only the managed NSIDs can ever be here).  `Copy`: a
+/// snapshot is a stack copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct NsTable {
+    s: [Option<NsEntry>; NS_SLOTS],
+}
+
+impl NsTable {
+    pub const fn empty() -> Self {
+        NsTable { s: [None; NS_SLOTS] }
+    }
+    /// A table of `es` (managed NSIDs only; a later entry replaces an earlier one with the same NSID).
+    pub fn from_slice(es: &[NsEntry]) -> Self {
+        let mut t = Self::empty();
+        for e in es {
+            t.put(*e);
+        }
+        t
+    }
+    /// Namespaces in ascending NSID order.
+    pub fn iter(&self) -> impl Iterator<Item = NsEntry> + '_ {
+        self.s.iter().flatten().copied()
+    }
+    pub fn len(&self) -> usize {
+        self.s.iter().flatten().count()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    pub fn get(&self, nsid: u32) -> Option<NsEntry> {
+        if ns_managed(nsid) { self.s[gen_idx(nsid)] } else { None }
+    }
+    fn put(&mut self, e: NsEntry) {
+        if ns_managed(e.nsid) {
+            self.s[gen_idx(e.nsid)] = Some(e);
+        }
+    }
+    fn remove(&mut self, nsid: u32) {
+        if ns_managed(nsid) {
+            self.s[gen_idx(nsid)] = None;
+        }
+    }
+}
+
+/// The namespace table.  Nothing here allocates.
+pub struct NsState {
+    t: RefCell<NsTable>,
+    /// NSIDs reported by the Changed Namespace List log, one bit per slot.
+    /// Generation counters per managed NSID (they survive a delete).
+    gens: RefCell<[u32; NS_SLOTS]>,
+}
+
+const END_MARK: NsEntry = NsEntry { nsid: 0, base: LOGICAL_BLOCKS as u64, nsze: 0, ncap: 0, attached: false, extra: 0, shared: false, gen: 0 };
+
+impl Default for NsState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl NsState {
+    pub fn new() -> Self {
+        let mut t = NsTable::empty();
+        t.put(NsEntry { nsid: NSID, base: 0, nsze: LOGICAL_BLOCKS as u64, ncap: LOGICAL_BLOCKS as u64, attached: true, extra: 0, shared: false, gen: 0 });
+        NsState { t: RefCell::new(t), gens: RefCell::new([0; NS_SLOTS]) }
+    }
+    pub fn get(&self, nsid: u32) -> Option<NsEntry> {
+        self.t.borrow().get(nsid)
+    }
+    /// A copy of the table (on the stack).
+    pub fn list(&self) -> NsTable {
+        *self.t.borrow()
+    }
+    /// The attached namespace `nsid` (the only kind I/O may address).
+    pub fn attached_to(&self, nsid: u32, ix: usize) -> Option<NsEntry> {
+        self.get(nsid).filter(|e| e.on(ix))
+    }
+    /// Visit the gaps between namespaces in base order (`at`, length) until `f` returns true; the last gap
+    /// runs to the end of the LBA space.  No copy, no sort: the namespaces are picked smallest base first.
+    fn holes(&self, mut f: impl FnMut(u64, u64) -> bool) {
+        let t = *self.t.borrow();
+        let mut at = 0u64;
+        let mut taken = 0u32;
+        for _ in 0..=NS_SLOTS {
+            let next = t.s.iter().enumerate().filter_map(|(i, e)| e.map(|e| (i, e))).filter(|(i, _)| taken >> i & 1 == 0).min_by_key(|(_, e)| e.base);
+            let e = match next {
+                Some((i, e)) => {
+                    taken |= 1 << i;
+                    e
+                }
+                None => END_MARK,
+            };
+            if f(at, e.base - at) {
+                return;
+            }
+            if e.nsid == 0 {
+                return;
+            }
+            at = e.base + e.nsze;
+        }
+    }
+    /// Blocks not given to any namespace, and the largest contiguous hole.
+    pub fn free(&self) -> (u64, u64) {
+        let (mut total, mut best) = (0u64, 0u64);
+        self.holes(|_, hole| {
+            total += hole;
+            best = best.max(hole);
+            false
+        });
+        (total, best)
+    }
+    fn first_fit(&self, blocks: u64) -> Option<u64> {
+        let mut found = None;
+        self.holes(|at, hole| {
+            if hole >= blocks {
+                found = Some(at);
+                true
+            } else {
+                false
+            }
+        });
+        found
+    }
+    fn free_nsid(&self) -> Option<u32> {
+        core::iter::once(NSID).chain(NS_DYN_FIRST..NS_DYN_FIRST + NS_DYN_COUNT).find(|&n| self.get(n).is_none())
+    }
+    /// Changed Namespace List into `out` (zero filled, at least 4096 bytes), ascending; returns its length.
+    /// (Slot order is NSID order; the "more than 1024 changed" form cannot happen with a handful of NSIDs.)
+    fn changed_into(&self, c: u32, out: &mut [u8]) -> usize {
+        let b = &mut out[..4096];
+        let mut k = 0;
+        for nsid in core::iter::once(NSID).chain(NS_DYN_FIRST..NS_DYN_FIRST + NS_DYN_COUNT) {
+            if c >> gen_idx(nsid) & 1 != 0 {
+                put_u32(b, k * 4, nsid);
+                k += 1;
+            }
+        }
+        4096
+    }
+    /// Table for `power_cycle` and for NOR.
+    pub(crate) fn persist(&self) -> (NsTable, [u32; NS_SLOTS]) {
+        (*self.t.borrow(), *self.gens.borrow())
+    }
+    pub fn restore(&self, p: (NsTable, [u32; NS_SLOTS])) {
+        *self.t.borrow_mut() = p.0;
+        *self.gens.borrow_mut() = p.1;
+    }
+    /// Size of the record for a full table.
+    pub const IMAGE_MAX: usize = 1 + 4 * NS_SLOTS + NS_SLOTS * 34;
+    /// The record into `out`, returning its length: `count, gens.., (nsid, base, nsze, ncap, attached, gen)..`
+    /// (4 bytes per generation counter, 34 per entry).  No heap.
+    pub fn write_bytes(&self, out: &mut [u8; Self::IMAGE_MAX]) -> usize {
+        let (t, g) = self.persist();
+        let mut o = 1;
+        out[0] = t.len() as u8;
+        for x in g {
+            out[o..o + 4].copy_from_slice(&x.to_le_bytes());
+            o += 4;
+        }
+        for e in t.iter() {
+            out[o..o + 4].copy_from_slice(&e.nsid.to_le_bytes());
+            out[o + 4..o + 12].copy_from_slice(&e.base.to_le_bytes());
+            out[o + 12..o + 20].copy_from_slice(&e.nsze.to_le_bytes());
+            out[o + 20..o + 28].copy_from_slice(&e.ncap.to_le_bytes());
+            out[o + 28] = e.attached as u8 | (e.shared as u8) << 1;
+            out[o + 29] = e.extra;
+            out[o + 30..o + 34].copy_from_slice(&e.gen.to_le_bytes());
+            o += 34;
+        }
+        o
+    }
+    /// [`write_bytes`](Self::write_bytes) as a `Vec` (for the NOR record list).
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut a = [0u8; Self::IMAGE_MAX];
+        let n = self.write_bytes(&mut a);
+        a[..n].to_vec()
+    }
+    /// `None` = malformed or inconsistent (overlap, out of range, duplicate or unmanaged NSID).
+    pub fn from_bytes(b: &[u8]) -> Option<(NsTable, [u32; NS_SLOTS])> {
+        let gl = 4 * NS_SLOTS;
+        let n = *b.first()? as usize;
+        if n > NS_SLOTS || b.len() != 1 + gl + n * 34 {
+            return None;
+        }
+        let u32_at = |o: usize| get_u32(b, o);
+        let u64_at = |o: usize| get_u64(b, o);
+        let mut g = [0u32; NS_SLOTS];
+        for (i, x) in g.iter_mut().enumerate() {
+            *x = u32_at(1 + i * 4);
+        }
+        let mut t = NsTable::empty();
+        for i in 0..n {
+            let o = 1 + gl + i * 34;
+            let e = NsEntry { nsid: u32_at(o), base: u64_at(o + 4), nsze: u64_at(o + 12), ncap: u64_at(o + 20), attached: b[o + 28] & 1 != 0, extra: b[o + 29], shared: b[o + 28] & 2 != 0, gen: u32_at(o + 30) };
+            let ok = ns_managed(e.nsid)
+                && e.nsze > 0
+                && e.ncap <= e.nsze
+                && e.base.checked_add(e.nsze)? <= LOGICAL_BLOCKS as u64
+                && !t.iter().any(|x| x.nsid == e.nsid || (e.base < x.base + x.nsze && x.base < e.base + e.nsze));
+            if !ok {
+                return None;
+            }
+            t.put(e);
+        }
+        Some((t, g))
+    }
+}
+
+/// Controller list (Identify CNS 12h / 13h, and the Attach data): count then ascending identifiers.
+pub fn build_ctrl_list(ids: &[u16]) -> Vec<u8> {
+    let mut b = alloc::vec![0u8; 4096];
+    write_ctrl_list(ids, &mut b);
+    b
+}
+/// build_ctrl_list into the zeroed page `b`.
+pub fn write_ctrl_list(ids: &[u16], b: &mut [u8]) {
+    put_u16(b, 0, ids.len() as u16);
+    for (i, id) in ids.iter().enumerate() {
+        put_u16(b, 2 + i * 2, *id);
+    }
+}
+pub fn parse_ctrl_list(b: &[u8]) -> Vec<u16> {
+    let n = (get_u16(b, 0) as usize).min((b.len() - 2) / 2);
+    b[2..2 + n * 2].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect()
+}
+/// The leading non-zero NSIDs of a 4096-byte Identify / log list (at most 1024).
+fn nsid_list(b: &[u8]) -> Vec<u32> {
+    b.chunks_exact(4).take(1024).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).take_while(|&n| n != 0).collect()
+}
+
+/// Create data for a namespace that may be attached to several controllers (NMIC bit 0).
+#[cfg(feature = "host")]
+pub fn build_ns_create_data_shared(nsze: u64, ncap: u64) -> Vec<u8> {
+    let mut b = build_ns_create_data(nsze, ncap);
+    b[30] = 1;
+    b
+}
+
+/// Namespace Management Create data (4096 bytes): the fields the host specifies.
+pub fn build_ns_create_data(nsze: u64, ncap: u64) -> Vec<u8> {
+    let mut b = alloc::vec![0u8; 4096];
+    put_u64(&mut b, 0, nsze);
+    put_u64(&mut b, 8, ncap);
+    b
+}
+
+impl AdminCmd {
+    /// Namespace Management, Create (SEL 0) with the data at `prp1`.
+    pub fn ns_create(prp1: u64) -> AdminCmd {
+        AdminCmd { opcode: OP_NS_MGMT, prp1, cdw10: 0, ..Default::default() }
+    }
+    /// Namespace Management, Delete (SEL 1); `NSID_ALL` deletes every managed namespace.
+    pub fn ns_delete(nsid: u32) -> AdminCmd {
+        AdminCmd { opcode: OP_NS_MGMT, nsid, cdw10: 1, ..Default::default() }
+    }
+    /// Namespace Attachment: SEL 0 attach, 1 detach; the controller list is at `prp1`.
+    pub fn ns_attachment(nsid: u32, attach: bool, prp1: u64) -> AdminCmd {
+        AdminCmd { opcode: OP_NS_ATTACH, nsid, prp1, cdw10: if attach { 0 } else { 1 }, ..Default::default() }
+    }
+}
+
+impl Ssd {
+    /// Namespace `nsid` as I/O sees it: an attached NVM namespace.
+    pub(crate) fn ns_io(&self, nsid: u32) -> Option<NsEntry> {
+        if self.nvme.version < NvmeVersion::V2_0 {
+            return (nsid == NSID).then_some(NsEntry { nsid, base: 0, nsze: LOGICAL_BLOCKS as u64, ncap: LOGICAL_BLOCKS as u64, attached: true, extra: 0, shared: false, gen: 0 });
+        }
+        self.ns.attached_to(nsid, self.cix)
+    }
+
+    /// Command set of an *active* namespace (fixed ones, or an attached managed one).
+    pub(crate) fn ns_active_csi(&self, nsid: u32) -> Option<u8> {
+        // CC.CSS = 0 (NVM command set only): the other command sets' namespaces are not active
+        let r = self.ns_active_csi_all(nsid);
+        if self.nvme.version >= NvmeVersion::V2_0 && self.regs.css() == 0 && r.is_some_and(|c| c != CSI_NVM) {
+            return None;
+        }
+        // the I/O command set combination chosen with FID 19h leaves some command sets out
+        if self.nvme.version >= NvmeVersion::V2_0 && r.is_some_and(|c| !self.iocs_enabled(c)) {
+            return None;
+        }
+        r
+    }
+
+    fn ns_active_csi_all(&self, nsid: u32) -> Option<u8> {
+        if ns_managed(nsid) && self.nvme.version >= NvmeVersion::V2_0 {
+            return self.ns.attached_to(nsid, self.cix).map(|_| CSI_NVM);
+        }
+        if nsid == NSID {
+            return Some(CSI_NVM); // 1.4: always there
+        }
+        ns_csi(self.nvme.version, nsid)
+    }
+
+    /// NSID within 1..=NN (it may still be inactive).
+    pub(crate) fn nsid_in_range(&self, nsid: u32) -> bool {
+        nsid >= 1 && nsid <= num_namespaces(self.nvme.version)
+    }
+
+    /// Active NSIDs above `after` (CNS 02h) or, with `csi`, those of one command set (CNS 07h).
+    pub(crate) fn ns_active_list(&self, after: u32, csi: Option<u8>, b: &mut [u8]) {
+        let mut k = 0;
+        for nsid in (after.saturating_add(1))..=num_namespaces(self.nvme.version) {
+            if let Some(c) = self.ns_active_csi(nsid) {
+                if csi.map_or(true, |x| x == c) {
+                    put_u32(b, k * 4, nsid);
+                    k += 1;
+                }
+            }
+        }
+    }
+
+    /// Command set of an allocated namespace (managed ones are NVM; the fixed ones are always allocated while active).
+    pub(crate) fn ns_alloc_csi(&self, nsid: u32) -> Option<u8> {
+        if ns_managed(nsid) && self.nvme.version >= NvmeVersion::V2_0 {
+            self.ns.get(nsid).map(|_| CSI_NVM)
+        } else {
+            self.ns_active_csi(nsid)
+        }
+    }
+
+    /// Allocated NSIDs above `after` (CNS 10h), or with `csi` those of one command set (CNS 1Ah).
+    pub(crate) fn ns_alloc_list(&self, after: u32, csi: Option<u8>, b: &mut [u8]) {
+        let mut k = 0;
+        for nsid in (after.saturating_add(1))..=num_namespaces(self.nvme.version) {
+            let allocated = self.ns_active_csi(nsid).is_some() && !ns_managed(nsid) || self.ns.get(nsid).is_some();
+            if allocated && csi.map_or(true, |c| self.ns_alloc_csi(nsid) == Some(c)) {
+                put_u32(b, k * 4, nsid);
+                k += 1;
+            }
+        }
+    }
+
+    /// Identify Namespace structure of an NVM namespace, written into the zeroed page `b`.
+    pub(crate) fn ns_identify_nvm(&self, e: &NsEntry, b: &mut [u8]) {
+        let used = {
+            let ftl = self.ftl.get();
+            (e.base..e.base + e.nsze).filter(|&l| ftl.is_mapped(l as u32)).count() as u64
+        };
+        write_identify_ns(e.nsze, e.ncap, used, &ns_name(e.nsid, e.gen), e.nsid == NSID && e.gen == 0, b);
+        self.pi_patch_identify(e.nsid, b);
+        if e.shared {
+            b[30] |= 1; // NMIC: the namespace may be attached to several controllers
+        }
+        put_u32(b, 92, self.sub.ana.group_of(e.nsid)); // ANAGRPID
+    }
+
+    /// TNVMCAP / UNVMCAP of Identify Controller (bytes; low 8 bytes of the 128-bit fields).
+    pub(crate) fn ns_patch_identify_controller(&self, b: &mut [u8]) {
+        put_u16(b, 78, self.cntlid); // CNTLID
+        self.ana_patch_identify_controller(b);
+        if self.sub.controller_count() > 1 {
+            b[76] |= 1 << 1; // CMIC: more than one controller in the subsystem
+        }
+        if self.nvme.version < NvmeVersion::V2_0 {
+            return;
+        }
+        put_u64(b, 280, LOGICAL_BLOCKS as u64 * PAGE_SIZE as u64);
+        put_u64(b, 296, self.ns.free().0 * PAGE_SIZE as u64);
+    }
+
+    /// Identify CNS 10h-13h into the zeroed page `b`.  `None` = not one of those.
+    pub(crate) fn ns_identify(&self, cns: u8, cmd: &AdminCmd, b: &mut [u8]) -> Option<Result<(), NvmeStatus>> {
+        if self.nvme.version < NvmeVersion::V2_0 {
+            return None;
+        }
+        Some(match cns {
+            CNS_ALLOC_NS_LIST => {
+                self.ns_alloc_list(cmd.nsid, None, b);
+                Ok(())
+            }
+            CNS_ALLOC_NS => {
+                if !self.nsid_in_range(cmd.nsid) {
+                    return Some(Err(NvmeStatus::INVALID_NAMESPACE));
+                }
+                match self.ns.get(cmd.nsid) {
+                    Some(e) => {
+                        self.ns_identify_nvm(&e, b);
+                        Ok(())
+                    }
+                    None if ns_managed(cmd.nsid) => Ok(()), // not allocated: zero filled
+                    None => self.fixed_ns_identify(cmd.nsid, b),
+                }
+            }
+            CNS_NS_CTRL_LIST => {
+                if !self.nsid_in_range(cmd.nsid) {
+                    return Some(Err(NvmeStatus::INVALID_NAMESPACE));
+                }
+                // the controllers the namespace is attached to, increasing.  A secondary stays listed while offline.
+                let entry = if ns_managed(cmd.nsid) { self.ns.get(cmd.nsid) } else { None };
+                let fixed = !ns_managed(cmd.nsid) && self.ns_active_csi(cmd.nsid).is_some();
+                let mut ids = crate::subsystem::CtrlIds::new();
+                for ix in 0..crate::subsystem::MAX_CONTROLLERS {
+                    let id = crate::subsystem::CNTLIDS[ix];
+                    let there = self.sub.present(ix);
+                    let secondary = ix >= crate::subsystem::DYNAMIC_SLOTS;
+                    if entry.is_some_and(|e| e.on(ix) && (there || secondary)) || (fixed && there) {
+                        ids.push(id);
+                    }
+                }
+                ids.sort();
+                write_ctrl_list(ids.as_slice(), b);
+                Ok(())
+            }
+            CNS_CTRL_LIST => {
+                let start = (cmd.cdw10 >> 16) as u16;
+                let mut ids = crate::subsystem::CtrlIds::new();
+                for ix in (0..crate::subsystem::MAX_CONTROLLERS).filter(|&i| self.sub.present(i)) {
+                    if crate::subsystem::CNTLIDS[ix] >= start {
+                        ids.push(crate::subsystem::CNTLIDS[ix]);
+                    }
+                }
+                ids.sort();
+                write_ctrl_list(ids.as_slice(), b);
+                Ok(())
+            }
+            _ => return None,
+        })
+    }
+
+    fn fixed_ns_identify(&self, nsid: u32, b: &mut [u8]) -> Result<(), NvmeStatus> {
+        match ns_csi(self.nvme.version, nsid) {
+            Some(CSI_ZNS) => {
+                self.zns_identify_ns(b);
+                Ok(())
+            }
+            Some(_) => Ok(()), // no command set independent structure to show
+            None => Err(NvmeStatus::INVALID_NAMESPACE),
+        }
+    }
+
+    pub(crate) fn ns_changed_into(&self, out: &mut [u8]) -> usize {
+        self.ns.changed_into(self.sub.changed(self.cix), out)
+    }
+
+    fn ns_note(&self, nsid: u32) {
+        if ns_managed(nsid) {
+            self.sub.post_changed(gen_idx(nsid) as u32, self.cix); // every controller lists it; the others raise their own event
+        }
+        self.trace_fmt(format_args!("namespace {nsid} changed"));
+        if self.nvme.features.borrow().async_event_config & AEC_NS_ATTR_NOTICE != 0 {
+            self.raise_event(AET_NOTICE, AEI_NOTICE_NS_CHANGED, LID_CHANGED_NS);
+        }
+    }
+
+    /// Make the table durable (no-op without NOR).  `Err` = the flash failed.
+    async fn ns_persist(&self) -> Result<(), NvmeStatus> {
+        self.nor_sync().await.map_err(|_| NvmeStatus::INTERNAL_ERROR)
+    }
+
+    pub(crate) async fn admin_ns_mgmt(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {
+        match cmd.cdw10 & 0xF {
+            0 => self.ns_create_cmd(cmd).await,
+            1 => self.ns_delete_cmd(cmd).await,
+            _ => (NvmeStatus::INVALID_FIELD, 0),
+        }
+    }
+
+    async fn ns_create_cmd(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {
+        if cmd.nsid != 0 {
+            return (NvmeStatus::INVALID_FIELD, 0);
+        }
+        if (cmd.cdw11 >> 24) as u8 != CSI_NVM {
+            return (NvmeStatus::INVALID_IO_COMMAND_SET, 0); // only NVM namespaces can be created
+        }
+        // the fields are read out of the pool page; nothing is kept
+        let f = match self
+            .admin_data_in_with(cmd.prp1, cmd.prp2, 4096, |d| {
+                #[cfg(feature = "fdp")]
+                let h = self.fdp_parse_handles(d);
+                #[cfg(not(feature = "fdp"))]
+                let h: Result<(u8, [u8; 4]), NvmeStatus> = Ok((0, [0; 4]));
+                (get_u64(d, 0), get_u64(d, 8), d[26], d[29], d[30], get_u32(d, 92), get_u16(d, 100), get_u16(d, 102), h)
+            })
+            .await
+        {
+            Ok(f) => f,
+            Err(s) => return (s, 0),
+        };
+        let (nsze, ncap, flbas, dps, nmic, w23, w25, w25b, handles) = f;
+        let handles = match handles {
+            Ok(h) => h,
+            Err(s) => return (s, 0),
+        };
+        if flbas & 0xF != 0 || flbas >> 4 != 0 {
+            return (NvmeStatus::INVALID_FORMAT, 0); // only LBA format 0 exists
+        }
+        // protection info, ANA group, NVM set and endurance group are not supported; NMIC (sharing) is
+        // accepted, there is only one controller
+        if dps != 0 || nmic > 1 || w25 != 0 || (w25b != 0 && !(cfg!(feature = "fdp") && w25b == crate::idlists::ENDURANCE_GROUP_ID)) {
+            return (NvmeStatus::INVALID_FIELD, 0);
+        }
+        if nsze == 0 || ncap == 0 || ncap > nsze {
+            return (NvmeStatus::INVALID_FIELD, 0);
+        }
+        if ncap < nsze {
+            return (NvmeStatus::THIN_PROVISIONING_NOT_SUPPORTED, 0);
+        }
+        if w23 > crate::ana::ANA_GROUPS as u32 {
+            return (NvmeStatus::ANA_GROUP_ID_INVALID, 0);
+        }
+        let nsid = match self.ns.free_nsid() {
+            Some(n) => n,
+            None => return (NvmeStatus::NS_ID_UNAVAILABLE, 0),
+        };
+        let base = match self.ns.first_fit(nsze) {
+            Some(b) => b,
+            None => return (NvmeStatus::NS_INSUFFICIENT_CAPACITY, 0),
+        };
+        let gen = {
+            let mut g = self.ns.gens.borrow_mut();
+            let i = gen_idx(nsid);
+            g[i] += 1;
+            g[i]
+        };
+        // a created namespace starts detached, like the spec says; the extent is already unmapped
+        // (deleting a namespace and formatting deallocate), but make sure of it
+        let mut e = NsEntry { nsid, base, nsze, ncap, attached: false, extra: 0, shared: nmic == 1, gen };
+        self.fw.unpoison(base, nsze);
+        {
+            let mut ftl = self.ftl.lock().await;
+            for l in base..base + nsze {
+                ftl.trim(l as u32);
+            }
+        }
+        e.attached = false;
+        {
+            self.ns.t.borrow_mut().put(e); // slots are in NSID order
+        }
+        self.sub.ana.set_group(nsid, if w23 == 0 { 1 } else { w23 });
+        self.ana_membership_changed(nsid);
+        #[cfg(feature = "fdp")]
+        self.fdp_set_handles(nsid, handles.0, handles.1);
+        #[cfg(not(feature = "fdp"))]
+        let _ = handles;
+        if let Err(s) = self.ns_persist().await {
+            return (s, 0);
+        }
+        (NvmeStatus::SUCCESS, nsid)
+    }
+
+    async fn ns_delete_cmd(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {
+        let targets: NsTable = if cmd.nsid == NSID_ALL {
+            self.ns.list()
+        } else if !self.nsid_in_range(cmd.nsid) {
+            return (NvmeStatus::INVALID_NAMESPACE, 0);
+        } else if !ns_managed(cmd.nsid) {
+            return (NvmeStatus::INVALID_FIELD, 0); // fixed namespaces cannot be deleted
+        } else {
+            match self.ns.get(cmd.nsid) {
+                Some(e) => NsTable::from_slice(&[e]),
+                None => return (NvmeStatus::INVALID_NAMESPACE, 0),
+            }
+        };
+        if self.nvme.sanitize_active() {
+            return (NvmeStatus::SANITIZE_IN_PROGRESS, 0);
+        }
+        #[cfg(feature = "nswp")]
+        if targets.iter().any(|e| self.nswp_blocks_admin(e.nsid)) {
+            return (NvmeStatus::NAMESPACE_WRITE_PROTECTED, 0);
+        }
+        for e in targets.iter() {
+            #[cfg(feature = "nswp")]
+            self.nvme.nswp.forget(e.nsid);
+            self.selftest_ns_removed(e.nsid);
+            #[cfg(feature = "rsv")]
+            self.rsv_forget_ns(e.nsid);
+        }
+        // hold host I/O off and let running commands finish, then deallocate the extents
+        let t = self.drain_for_erase().await;
+        let mut trimmed = 0u64;
+        for e in targets.iter() {
+            self.fw.unpoison(e.base, e.nsze);
+        }
+        {
+            let mut ftl = self.ftl.lock().await;
+            for e in targets.iter() {
+                for l in e.base..e.base + e.nsze {
+                    if ftl.is_mapped(l as u32) {
+                        trimmed += 1;
+                    }
+                    ftl.trim(l as u32);
+                }
+            }
+        }
+        {
+            let mut tb = self.ns.t.borrow_mut();
+            for d in targets.iter() {
+                tb.remove(d.nsid);
+                self.opal_ns_removed(d.nsid); // its locking rows go with it
+                self.nvme.dir.forget_ns(d.nsid);
+                self.ana_membership_changed(d.nsid); // counted against the group it leaves
+                self.sub.ana.set_group(d.nsid, 1);
+                self.nvme.err.forget_ns(d.nsid);
+                self.nvme.misc.forget_ns(d.nsid);
+                #[cfg(feature = "fdp")]
+                self.nvme.fdp.forget_ns(d.nsid);
+            }
+        }
+        sleep_until_ns(t + trimmed * TRIM_PER_LBA_NS).await;
+        self.nvme.format_busy_clear();
+        for e in targets.iter() {
+            if e.attach_count() > 0 {
+                self.ns_note(e.nsid); // the attached set changed
+            }
+        }
+        match self.ns_persist().await {
+            Ok(()) => (NvmeStatus::SUCCESS, 0),
+            Err(s) => (s, 0),
+        }
+    }
+
+    pub(crate) async fn admin_ns_attach(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {
+        let attach = match cmd.cdw10 & 0xF {
+            0 => true,
+            1 => false,
+            _ => return (NvmeStatus::INVALID_FIELD, 0),
+        };
+        if !self.nsid_in_range(cmd.nsid) {
+            return (NvmeStatus::INVALID_NAMESPACE, 0);
+        }
+        if !ns_managed(cmd.nsid) {
+            return (NvmeStatus::INVALID_FIELD, 0);
+        }
+        // the list is read into a stack array; None when it cannot be a valid list
+        let parsed = self
+            .admin_data_in_with(cmd.prp1, cmd.prp2, 4096, |d| {
+                let n = (get_u16(d, 0) as usize).min((d.len() - 2) / 2);
+                let mut ids = crate::subsystem::CtrlIds::new();
+                // identifiers must be ascending; they name the primary, a controller that exists, or an SR-IOV secondary (online or not)
+                if n == 0 || n > crate::subsystem::MAX_CONTROLLERS {
+                    return None;
+                }
+                for i in 0..n {
+                    let id = get_u16(d, 2 + i * 2);
+                    let ok = crate::subsystem::cntlid_index(id).is_some_and(|ix| self.sub.present(ix) || ix >= crate::subsystem::DYNAMIC_SLOTS);
+                    if !ok || (i > 0 && get_u16(d, i * 2) >= id) {
+                        return None;
+                    }
+                    ids.push(id);
+                }
+                Some(ids)
+            })
+            .await;
+        let ids = match parsed {
+            Ok(Some(ids)) => ids,
+            Ok(None) => return (NvmeStatus::CONTROLLER_LIST_INVALID, 0),
+            Err(s) => return (s, 0),
+        };
+        let ids = ids.as_slice();
+        let e = match self.ns.get(cmd.nsid) {
+            Some(e) => e,
+            None => return (NvmeStatus::INVALID_NAMESPACE, 0),
+        };
+        // every listed controller must be in the opposite state, or nothing changes
+        let real_ix = |id: u16| crate::subsystem::cntlid_index(id);
+        for &id in ids {
+            let now_on = real_ix(id).is_some_and(|ix| e.on(ix));
+            if attach == now_on {
+                return (if attach { NvmeStatus::NS_ALREADY_ATTACHED } else { NvmeStatus::NS_NOT_ATTACHED }, 0);
+            }
+        }
+        // a namespace created private (NMIC = 0) belongs to one controller
+        let mut after = e;
+        for &id in ids {
+            if let Some(ix) = real_ix(id) {
+                after.set_on(ix, attach);
+            }
+        }
+        if attach && !after.shared && after.attach_count() > 1 {
+            return (NvmeStatus::NS_IS_PRIVATE, 0);
+        }
+        self.ns.t.borrow_mut().put(after);
+        self.ns_note(cmd.nsid);
+        match self.ns_persist().await {
+            Ok(()) => (NvmeStatus::SUCCESS, 0),
+            Err(s) => (s, 0),
+        }
+    }
+
+    // ---- host side -----------------------------------------------------------------------------
+
+    /// Create an NVM namespace of `blocks` logical blocks (detached).  Returns its NSID.
+    pub async fn ns_create(&self, blocks: u64) -> Result<u32, NvmeStatus> {
+        let buf = self.admin_buf();
+        self.host_copy_in(buf, &build_ns_create_data(blocks, blocks));
+        let c = self.admin(AdminCmd::ns_create(buf)).await;
+        if c.status.is_success() { Ok(c.dw0) } else { Err(c.status) }
+    }
+
+    #[cfg(feature = "host")]
+    /// Create a shareable NVM namespace (NMIC = 1) of `blocks` logical blocks (detached).  Returns its NSID.
+    pub async fn ns_create_shared(&self, blocks: u64) -> Result<u32, NvmeStatus> {
+        let buf = self.admin_buf();
+        self.host_copy_in(buf, &build_ns_create_data_shared(blocks, blocks));
+        let c = self.admin(AdminCmd::ns_create(buf)).await;
+        if c.status.is_success() { Ok(c.dw0) } else { Err(c.status) }
+    }
+
+    #[cfg(feature = "host")]
+    /// Create with every field the host can set, for tests and error paths.
+    pub async fn ns_create_raw(&self, data: &[u8], csi: u8) -> Result<u32, NvmeStatus> {
+        let buf = self.admin_buf();
+        self.host_copy_in(buf, data);
+        let mut cmd = AdminCmd::ns_create(buf);
+        cmd.cdw11 = (csi as u32) << 24;
+        let c = self.admin(cmd).await;
+        if c.status.is_success() { Ok(c.dw0) } else { Err(c.status) }
+    }
+
+    pub async fn ns_delete(&self, nsid: u32) -> Result<(), NvmeStatus> {
+        let c = self.admin(AdminCmd::ns_delete(nsid)).await;
+        if c.status.is_success() { Ok(()) } else { Err(c.status) }
+    }
+
+    /// Attach (`attach`) or detach `nsid` to the controllers in `ids`.
+    pub async fn ns_attach_ids(&self, nsid: u32, attach: bool, ids: &[u16]) -> Result<(), NvmeStatus> {
+        let buf = self.admin_buf();
+        self.host_copy_in(buf, &build_ctrl_list(ids));
+        let c = self.admin(AdminCmd::ns_attachment(nsid, attach, buf)).await;
+        if c.status.is_success() { Ok(()) } else { Err(c.status) }
+    }
+    pub async fn ns_attach(&self, nsid: u32) -> Result<(), NvmeStatus> {
+        self.ns_attach_ids(nsid, true, &[0]).await
+    }
+    pub async fn ns_detach(&self, nsid: u32) -> Result<(), NvmeStatus> {
+        self.ns_attach_ids(nsid, false, &[0]).await
+    }
+
+    /// Identify `cns` and run `f` over the 4096 data bytes in host memory (no copy out).
+    async fn identify_with<R>(&self, cns: u8, nsid: u32, f: impl FnOnce(&[u8]) -> R) -> Result<R, NvmeStatus> {
+        let buf = self.admin_buf();
+        let c = self.admin(AdminCmd::identify(cns, nsid, buf)).await;
+        if !c.status.is_success() {
+            return Err(c.status);
+        }
+        Ok(self.host_with(buf, 4096, |b| f(b)))
+    }
+
+    /// Allocated NSIDs above `after` (CNS 10h).
+    pub async fn identify_allocated_ns_list(&self, after: u32) -> Result<Vec<u32>, NvmeStatus> {
+        self.identify_with(CNS_ALLOC_NS_LIST, after, nsid_list).await
+    }
+    #[cfg(feature = "host")]
+    /// Identify Namespace data of an allocated namespace (CNS 11h); all zero if it is not allocated.
+    pub async fn identify_allocated_ns(&self, nsid: u32) -> Result<IdNs, NvmeStatus> {
+        let buf = self.admin_buf();
+        let c = self.admin(AdminCmd::identify(CNS_ALLOC_NS, nsid, buf)).await;
+        if !c.status.is_success() {
+            return Err(c.status);
+        }
+        Ok(self.host_with(buf, 4096, |b| parse_identify_namespace(b)))
+    }
+    /// Controllers `nsid` is attached to (CNS 12h).
+    pub async fn identify_ns_controllers(&self, nsid: u32) -> Result<Vec<u16>, NvmeStatus> {
+        self.identify_with(CNS_NS_CTRL_LIST, nsid, parse_ctrl_list).await
+    }
+    #[cfg(feature = "host")]
+    /// Controllers in the subsystem with identifier >= `start` (CNS 13h).
+    pub async fn identify_controller_list(&self, start: u16) -> Result<Vec<u16>, NvmeStatus> {
+        let buf = self.admin_buf();
+        let mut cmd = AdminCmd::identify(CNS_CTRL_LIST, 0, buf);
+        cmd.cdw10 |= (start as u32) << 16;
+        let c = self.admin(cmd).await;
+        if !c.status.is_success() {
+            return Err(c.status);
+        }
+        Ok(self.host_with(buf, 4096, |b| parse_ctrl_list(b)))
+    }
+    #[cfg(feature = "host")]
+    /// Changed Namespace List log (04h).  Reading it without `rae` clears it and re-arms the event.
+    pub async fn changed_ns_list(&self, rae: bool) -> Result<Vec<u32>, NvmeStatus> {
+        let buf = self.admin_buf();
+        let c = self.admin(AdminCmd::get_log_page(LID_CHANGED_NS, NSID_ALL, buf, 4096, rae, 0)).await;
+        if !c.status.is_success() {
+            return Err(c.status);
+        }
+        Ok(self.host_with(buf, 4096, |b| nsid_list(b)))
+    }
+    /// TNVMCAP and UNVMCAP in bytes (low 64 bits).
+    pub async fn nvm_capacity(&self) -> Result<(u64, u64), NvmeStatus> {
+        self.identify_with(CNS_CONTROLLER, 0, |b| (get_u64(b, 280), get_u64(b, 296))).await
+    }
+
+    #[cfg(feature = "host")]
+    /// Raw Identify with a command set identifier: the 4096-byte structure.
+    pub async fn identify_csi(&self, cns: u8, nsid: u32, csi: u8) -> Result<Vec<u8>, NvmeStatus> {
+        let buf = self.admin_buf();
+        let c = self.admin(AdminCmd::identify_csi(cns, nsid, buf, csi)).await;
+        if !c.status.is_success() {
+            return Err(c.status);
+        }
+        Ok(self.host_copy_out(buf, 4096))
+    }
+
+    #[cfg(feature = "host")]
+    /// Active NSIDs above `after` that use command set `csi` (CNS 07h).
+    pub async fn identify_active_list_csi(&self, after: u32, csi: u8) -> Result<Vec<u32>, NvmeStatus> {
+        let buf = self.admin_buf();
+        let c = self.admin(AdminCmd::identify_csi(CNS_IO_ACTIVE_NS_LIST, after, buf, csi)).await;
+        if !c.status.is_success() {
+            return Err(c.status);
+        }
+        Ok(self.host_with(buf, 4096, |b| nsid_list(b)))
+    }
+
+    /// The host buffer admin commands use (for building raw commands).
+    pub fn admin_host_buf(&self) -> u64 {
+        self.admin_buf()
+    }
+
+    /// One line per allocated namespace, for the shell (no heap).
+    pub fn ns_summary_to(&self, w: &mut impl core::fmt::Write) {
+        for e in self.ns.list().iter() {
+            let _ = writeln!(
+                w,
+                "nsid {}  base {}  size {} blocks  {}  gen {}",
+                e.nsid,
+                e.base,
+                e.nsze,
+                if e.on(self.cix) { "attached" } else { "detached" },
+                e.gen
+            );
+        }
+        let (free, hole) = self.ns.free();
+        let _ = writeln!(w, "free {} blocks, largest hole {}", free, hole);
+    }
+
+    /// [`ns_summary_to`](Self::ns_summary_to) as a `String`.
+    pub fn ns_summary(&self) -> String {
+        let mut s = String::new();
+        self.ns_summary_to(&mut s);
+        s
+    }
+}

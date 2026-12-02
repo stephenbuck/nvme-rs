@@ -1,0 +1,30 @@
+# Template firmware binary for a real board.  NOT part of the library crate and NOT built or tested here: no target
+# toolchain, probe or network was available when it was written.  Versions follow the library's own dependencies.
+[package]
+name = "ssd-board"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]   # detach from any parent workspace
+
+[dependencies]
+ssd-dma-fw-embassy = { path = "..", default-features = false, features = ["defmt", "executor", "embedded-storage", "kv", "cs", "zns", "pel", "nswp", "hbs"] }
+embassy-executor = { version = "0.9", features = ["arch-cortex-m", "executor-thread"] }
+embassy-time = { version = "0.5", features = ["tick-hz-1_000_000"] }
+static_cell = "2"
+embassy-embedded-hal = "0.5"   # BlockingAsync + flash Partition adapters (unverified version; see docs/EMBASSY_HAL.md)
+embassy-sync = "0.7"           # the Mutex the Partition wrappers share the flash through (unverified version)
+embedded-storage = "0.3"       # blocking NorFlash trait the HAL flash drivers implement
+embedded-alloc = "0.6"   # global allocator over the heap region in memory.x (unverified version)
+cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7"
+defmt = "0.3"
+defmt-rtt = "0.4"
+panic-probe = { version = "0.3", features = ["print-defmt"] }
+# + your HAL (embassy-stm32 for the default chip) and an embassy-time-driver if the HAL does not bring one
+
+[profile.release]
+debug = 2          # probe-rs / defmt want symbols
+opt-level = "s"
+lto = "fat"
+codegen-units = 1

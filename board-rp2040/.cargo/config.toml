@@ -1,0 +1,10 @@
+# `cargo run --release` (from board-rp2040/) builds for the RP2040 and flashes through a debug probe.  Nothing here was run.
+[build]
+target = "thumbv6m-none-eabi"
+
+[target.thumbv6m-none-eabi]
+runner = "probe-rs run --chip RP2040 --log-format oneline"
+# Without a probe: runner = "elf2uf2-rs -d" (hold BOOTSEL while plugging in the board).
+
+[env]
+DEFMT_LOG = "info"

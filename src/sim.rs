@@ -1,0 +1,159 @@
+//! Deterministic virtual-time driver for `embassy-time`, plus a tiny runner.
+//!
+//! Instead of real hardware timers, "now" is a counter that only moves when
+//! every task is blocked: [`run`] polls the top-level future, and when it
+//! cannot make progress it jumps the clock to the earliest pending timer.
+//! That makes the emulation exactly repeatable and lets a 10-second workload
+//! finish in milliseconds -- the same behaviour as the discrete-event queue of
+//! the std port, but exercising the real async firmware.
+//!
+//! The clock is **thread-local**, so `cargo test`'s parallel threads each get
+//! an independent simulation.  Requires feature `sim` (and `std`).
+//!
+//! Limitation: [`run`] polls ONE future that must contain all tasks (the
+//! firmware does, via `Ssd::drive`).  It is not an Embassy executor.
+
+use std::cell::RefCell;
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
+use std::vec::Vec;
+
+use embassy_time_driver::Driver;
+
+struct Alarm {
+    at: u64,
+    waker: Waker,
+}
+
+#[derive(Default)]
+struct State {
+    now: u64,
+    alarms: Vec<Alarm>,
+}
+
+std::thread_local! {
+    static STATE: RefCell<State> = RefCell::new(State::default());
+    /// `run_realtime`: sleep for the virtual time a jump skips, so the clock follows the wall clock.
+    static PACED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+struct SimDriver;
+
+impl Driver for SimDriver {
+    fn now(&self) -> u64 {
+        STATE.with(|s| s.borrow().now)
+    }
+
+    fn schedule_wake(&self, at: u64, waker: &Waker) {
+        let wake_now = STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            if at <= s.now {
+                return true;
+            }
+            // Many timers share the top-level waker: one alarm per (time, waker).
+            if !s.alarms.iter().any(|a| a.at == at && a.waker.will_wake(waker)) {
+                s.alarms.push(Alarm { at, waker: waker.clone() });
+            }
+            false
+        });
+        if wake_now {
+            waker.wake_by_ref();
+        }
+    }
+}
+
+embassy_time_driver::time_driver_impl!(static DRIVER: SimDriver = SimDriver);
+
+/// Jump the clock to the earliest pending alarm and wake it.
+/// Returns `false` if there are no alarms.
+pub fn advance_to_next() -> bool {
+    let woken: Option<Vec<Waker>> = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let next = s.alarms.iter().map(|a| a.at).min()?;
+        if PACED.with(|p| p.get()) && next > s.now {
+            // ticks are microseconds (embassy-time `tick-hz-1_000_000`); cap one sleep so a far alarm cannot stall a socket
+            let us = (next - s.now).min(2_000);
+            std::thread::sleep(std::time::Duration::from_micros(us));
+            s.now = s.now + us;
+            if s.now < next {
+                // woke early to look at the sockets: the alarm stays pending, wake whoever is polling
+                return Some(Vec::from_iter(s.alarms.iter().map(|a| a.waker.clone()).take(1)));
+            }
+        }
+        s.now = next;
+        let mut ready = Vec::new();
+        let mut i = 0;
+        while i < s.alarms.len() {
+            if s.alarms[i].at <= next {
+                ready.push(s.alarms.remove(i).waker);
+            } else {
+                i += 1;
+            }
+        }
+        Some(ready)
+    });
+    match woken {
+        None => false,
+        Some(ws) => {
+            for w in ws {
+                w.wake();
+            }
+            true
+        }
+    }
+}
+
+/// Reset this thread's simulated clock to 0 and drop pending alarms.
+pub fn reset() {
+    STATE.with(|s| *s.borrow_mut() = State::default());
+}
+
+struct Flag(AtomicBool);
+
+impl Wake for Flag {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Drive `fut` to completion on virtual time.
+///
+/// Loop: poll; if something was woken during the poll, poll again; otherwise
+/// every task is blocked on a timer, so advance the clock to the next alarm.
+/// Panics on deadlock (blocked with no timer pending).
+pub fn run<F: Future>(fut: F) -> F::Output {
+    let mut fut = core::pin::pin!(fut);
+    let flag = Arc::new(Flag(AtomicBool::new(false)));
+    let waker = Waker::from(flag.clone());
+    let mut cx = Context::from_waker(&waker);
+    let out = loop {
+        flag.0.store(false, Ordering::SeqCst);
+        if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
+            break v;
+        }
+        if flag.0.load(Ordering::SeqCst) {
+            continue; // progress was made (a wake happened): poll again
+        }
+        if !advance_to_next() {
+            panic!("simulation deadlock: all tasks blocked and no timers pending");
+        }
+    };
+    // Futures are dropped when this function returns; forget their alarms.
+    STATE.with(|s| s.borrow_mut().alarms.clear());
+    out
+}
+
+/// Like [`run`], but the virtual clock follows the wall clock: when every task waits on a timer the thread sleeps for the time the
+/// jump skips (at most 2 ms at once, then the tasks are polled again so they can look at sockets).  For a standalone server that
+/// real hosts connect to; tests keep using [`run`].
+pub fn run_realtime<F: Future>(fut: F) -> F::Output {
+    PACED.with(|p| p.set(true));
+    let out = run(fut);
+    PACED.with(|p| p.set(false));
+    out
+}

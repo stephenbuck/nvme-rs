@@ -1,0 +1,33 @@
+# Firmware for the Raspberry Pi Pico (RP2040: dual Cortex-M0+, 264 KiB SRAM, 2 MiB QSPI flash): the drive on the board's own flash, shell on USB.
+# NOT part of the library crate and NOT built or tested: no ARM target, network or board was available.  Derived from board-pico2; see docs/RP2040.md.
+[package]
+name = "ssd-rp2040"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]   # detach from any parent workspace
+
+[dependencies]
+ssd-dma-fw-embassy = { path = "..", default-features = false, features = ["target-rp2040"] }
+embassy-executor = { version = "0.9", features = ["arch-cortex-m", "executor-thread"] }
+embassy-time = { version = "0.5", features = ["tick-hz-1_000_000"] }
+embassy-rp = { version = "0.9", features = ["rp2040", "time-driver", "critical-section-impl", "defmt"] }   # the feature names are from memory
+embassy-usb = "0.5"
+static_cell = "2"
+embedded-storage = "0.3"
+embedded-alloc = "0.6"
+cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7"
+# Cortex-M0+ has no compare-and-swap: any dependency that wants atomics beyond load / store goes through this.  The library itself uses none
+# (its only atomic item is `compiler_fence`), so this is for the embassy crates; the crate's `critical-section` feature routes it through the
+# single-core critical section above.
+portable-atomic = { version = "1", default-features = false, features = ["critical-section"] }
+defmt = "0.3"
+defmt-rtt = "0.4"
+panic-probe = { version = "0.3", features = ["print-defmt"] }
+
+[profile.release]
+debug = 2
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
