@@ -121,8 +121,8 @@ fn an_io_stream_runs_the_shell() {
 mod hal_nor {
     use nvme_rs::nor_nand::{BlockingNor, HalNor};
 
-    /// 64 KiB of NOR that accepts 1-byte writes (like embassy-rp's flash): erase sets 0xff, write ANDs.
-    struct Flash(Vec<u8>);
+    /// 64 KiB of NOR that accepts 1-byte writes (like embassy-rp's flash): erase sets 0xff, write ANDs.  It keeps the erase calls it got.
+    struct Flash(Vec<u8>, Vec<(u32, u32)>);
 
     #[derive(Debug)]
     struct FlashErr;
@@ -153,6 +153,7 @@ mod hal_nor {
         const WRITE_SIZE: usize = 1;
         const ERASE_SIZE: usize = 4096;
         fn erase(&mut self, from: u32, to: u32) -> Result<(), FlashErr> {
+            self.1.push((from, to));
             self.0.get_mut(from as usize..to as usize).ok_or(FlashErr)?.fill(0xff);
             Ok(())
         }
@@ -169,7 +170,7 @@ mod hal_nor {
     fn a_hal_flash_is_a_blocking_nor() {
         assert_eq!(<HalNor<Flash> as BlockingNor>::WRITE_SIZE, 256, "1-byte writes are raised to a program page");
         assert_eq!(<HalNor<Flash> as BlockingNor>::ERASE_SIZE, 4096);
-        let mut f = HalNor(Flash(vec![0u8; 64 * 1024]));
+        let mut f = HalNor(Flash(vec![0u8; 64 * 1024], Vec::new()));
         assert_eq!(f.capacity(), 64 * 1024);
         f.erase(4096, 8192).unwrap();
         f.write(4096, &[0x5a; 256]).unwrap();
@@ -178,6 +179,19 @@ mod hal_nor {
         assert!(b[..256].iter().all(|&x| x == 0x5a));
         assert_eq!(b[256], 0xff, "erased, not written");
         assert!(f.read(64 * 1024 - 1, &mut b).is_err(), "a HAL error is a NorFail");
+    }
+
+    /// A range erase reaches the HAL one sector per call, in ascending order: a HAL that erases with interrupts off (embassy-rp) keeps
+    /// them off for one sector at a time.  A failing sector stops the erase there.
+    #[test]
+    fn a_range_erase_is_one_hal_call_per_sector() {
+        let mut f = HalNor(Flash(vec![0u8; 64 * 1024], Vec::new()));
+        f.erase(8192, 8192 + 3 * 4096).unwrap();
+        assert_eq!(f.0 .1, vec![(8192, 12288), (12288, 16384), (16384, 20480)]);
+        assert!(f.0 .0[8192..20480].iter().all(|&x| x == 0xff) && f.0 .0[8191] == 0 && f.0 .0[20480] == 0);
+        f.0 .1.clear();
+        assert!(f.erase(56 * 1024, 72 * 1024).is_err(), "past the end");
+        assert_eq!(f.0 .1.len(), 3, "the two sectors that exist, then the failing one; nothing after it");
     }
 }
 

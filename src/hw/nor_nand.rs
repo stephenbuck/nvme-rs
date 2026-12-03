@@ -360,8 +360,18 @@ impl<T: embedded_storage::nor_flash::NorFlash> BlockingNor for HalNor<T> {
     fn read(&mut self, offset: u32, buf: &mut [u8]) -> Result<(), NorFail> {
         embedded_storage::nor_flash::ReadNorFlash::read(&mut self.0, offset, buf).map_err(|_| NorFail)
     }
+    /// One HAL call per erase sector, in ascending order (as the HAL would erase the range itself).  A HAL that erases from RAM with
+    /// interrupts off (embassy-rp: the whole range under one critical section) then keeps them off for one sector at a time, tens of
+    /// ms, not for a block's worth (16 sectors, most of a second).
     fn erase(&mut self, from: u32, to: u32) -> Result<(), NorFail> {
-        self.0.erase(from, to).map_err(|_| NorFail)
+        let step = Self::ERASE_SIZE as u32;
+        let mut a = from;
+        while a < to {
+            let b = (a + step).min(to);
+            self.0.erase(a, b).map_err(|_| NorFail)?;
+            a = b;
+        }
+        Ok(())
     }
     fn write(&mut self, offset: u32, data: &[u8]) -> Result<(), NorFail> {
         self.0.write(offset, data).map_err(|_| NorFail)

@@ -31,8 +31,9 @@ marker.  Mount (`NorNand::open`) rebuilds the RAM cache from the OOB sectors, th
   an erase-order bug in the first version (header erased last); that is fixed.
 
 No ECC (NOR needs none).  No wear leveling beyond the FTL's.  Erase count is limited by `set_endurance` (default 100,000, the usual NOR rating).
-Flash program / erase on the RP chips run from RAM with the other core held and interrupts off, so a block erase (18 sectors, tens of ms each, a
-datasheet figure not checked) stalls the USB interrupt that long.
+Flash program / erase on the RP chips run from RAM with the other core held and interrupts off (embassy-rp 0.9: the whole range of one call under
+one critical section).  `HalNor` therefore erases one 4 KiB sector per HAL call, so interrupts are off for one sector at a time (tens of ms), not
+for a whole block.  The executor still does not run until the block's erase is done (the media driver is synchronous): see the watchdog below.
 
 ## Flash adapters
 
@@ -44,5 +45,20 @@ datasheet figure not checked) stalls the USB interrupt that long.
 
 `boards/pico2/` (Cargo.toml, memory.x, .cargo/config.toml, build.rs, src/main.rs): heap in the SRAM after `.bss`, mount-or-format, and the activity LED and USB CDC-ACM console as supervisor nodes (`tasks` lists them, docs/SUPERVISOR.md).
 Unverified and likely to need edits: the embassy-rp feature names (`rp235xa`, `time-driver`, ...), `Flash::new_blocking`, `FLASH::steal`, embassy-usb 0.5 builder
-signatures, the `memory.x` IMAGE_DEF sections (a wrong one gives a board that does not boot), `embedded-alloc` `init`.  Not done: watchdog, temperature sensor (ADC channel 4),
-the NOR record log (SMART, saved features) in a second flash region, a measured RAM / flash footprint.
+signatures, the `memory.x` IMAGE_DEF sections (a wrong one gives a board that does not boot), `embedded-alloc` `init`.  Not done: the NOR record log (SMART, saved
+features) in a second flash region, a measured RAM / flash footprint.
+
+### Watchdog, power-fail pin, temperature sensor
+
+The library decides; `main.rs` hands it the peripherals, each in an executor task of its own (the watchdog, ADC and GPIO calls were checked
+against the embassy-rp 0.9 source; nothing has run on a board).
+
+| | peripheral | library | behaviour |
+|---|---|---|---|
+| watchdog | RP2350 `WATCHDOG`, 8 s, paused under a debugger | `Ssd::watchdog_task` | fed every 100 ms while no command has been in progress longer than 10 s (`WD_CMD_LIMIT_NS`); a watchdog reset is recorded at boot (`note_watchdog_reset`, `watchdog_stats`) |
+| power fail | GPIO 22, input with pull-up, active low, 200 us debounce | `Ssd::power_fail_task` (`PinPowerFail`) | the hold-up sequence (`Ssd::power_fail`): refuse new I/O, drain the write buffer, write the TRIM journal; nothing on the pin: never fires |
+| temperature | ADC input 4 (on-die sensor), 3.3 V reference | `Ssd::adc_temp_task` (`AdcConfig::rp2350_die(3300)`) | SMART composite temperature, thresholds and the temperature event; falls back to the load model if the sensor reads faulty |
+
+**Why 8 s.**  The watchdog is started after mount or format (a format takes about a minute).  The feeder is an ordinary task, and a block erase
+holds the executor: 18 sectors at about 45 ms each typically, 400 ms at the W25Q32's rated maximum (from memory, not re-read), so up to about 7.2 s.
+8 s covers that; the RP2350 allows up to 0xFF_FFFF us (about 16.7 s; on the RP2040 half that).
