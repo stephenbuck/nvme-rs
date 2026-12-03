@@ -52,7 +52,8 @@ compute engine.  Design, my assumptions and what is not implemented:
 
 NSID 4 / CSI 01h per the KV Command Set 1.0e: Store, Retrieve, List, Delete, Exist, Identify, Key Value
 Configuration feature; Namespace Management deletes and creates it with a capacity.  The store is a compile-time backend: redb in a host
-file (`kv-redb-file`, the `sim` default), redb in RAM (`kv-redb-mem`, `no_std` on boards), or a stub (`kv-stub`); its limits on key and
+file (`kv-redb-file`, the `sim` default), redb in RAM (`kv-redb-mem`, `no_std` on boards), a record log on the drive's own flash
+(`kv-nand`: survives power cuts, compacted as it fills), or a stub (`kv-stub`); its limits on key and
 value length and key count are the backend's.  Erased by Format / Sanitize. See **`docs/KV.md`**.
 
 ## Zoned Namespace command set (NVMe 2.0+)

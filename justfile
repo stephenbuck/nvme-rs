@@ -28,18 +28,20 @@ check-all:
     cargo check --release --lib --features std,kv-redb-mem
     cargo check --release --lib --features kv-stub
 
-# the key-value backends: host builds of each, and redb-mem as no_std for the RP2350 (needs the thumbv8m.main-none-eabihf target)
+# the key-value backends: host builds of each, and redb-mem and nand as no_std for the RP2350 (needs the thumbv8m.main-none-eabihf target)
 check-kv:
     cargo check --release --lib --features sim
     cargo check --release --lib --features sim,kv-redb-mem
     cargo check --release --lib --features sim,kv-stub
+    cargo check --release --lib --features sim,kv-nand
     cargo check --release --lib --target thumbv8m.main-none-eabihf --no-default-features --features target-rp2350,kv-redb-mem
+    cargo check --release --lib --target thumbv8m.main-none-eabihf --no-default-features --features target-rp2350,kv-nand
 
 # what the emulator costs: simulated workloads (virtual vs real speed, timer work) and NVMe/TCP QD1 over loopback (docs/TIMING_REMOVAL.md)
 bench-timing part="":
     cargo run --release --features sim,tcp --bin timing-bench -- {{part}}
 
-# the key-value tests on one backend: redb-file | redb-mem | stub (docs/KV.md)
+# the key-value tests on one backend: redb-file | redb-mem | nand | stub (docs/KV.md)
 test-kv backend="redb-file":
     cargo test --release --features sim,kv-{{backend}} --test kv_tests --test kv_persist_tests --test kv_stub_tests --test shell_kv_tests --test ns_tests
 
@@ -47,9 +49,10 @@ test-kv backend="redb-file":
 test-kv-all:
     just test-kv redb-file
     just test-kv redb-mem
+    just test-kv nand
     just test-kv stub
 
-# Standalone key-value server: NVMe/TCP target (NSID 4 = key-value namespace) + telnet console; backend = redb-file | redb-mem | stub
+# Standalone key-value server: NVMe/TCP target (NSID 4 = key-value namespace) + telnet console; backend = redb-file | redb-mem | nand | stub
 kv-server backend="redb-file" listen="127.0.0.1:4420" console="127.0.0.1:2323":
     cargo run --release --features sim,tcp,telnet,kv-{{backend}} --bin nvmf-server -- --listen {{listen}} --telnet {{console}}
 

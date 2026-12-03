@@ -3,7 +3,7 @@
 Implemented from **NVM Express Key Value Command Set Specification 1.0e**
 (<https://nvmexpress.org/wp-content/uploads/NVM-Express-Key-Value-Command-Set-Specification-1.0e-2024.07.01-Ratified.pdf>).
 Code: `src/cmdset/kv/real.rs` (the commands), `backend.rs` (the backend trait and the compile-time choice), `client.rs` (backends over a
-`KvClient`, and the stub), `redb.rs` (the redb clients); tests: `tests/kv_tests.rs`, `tests/kv_persist_tests.rs`, `tests/kv_stub_tests.rs`.  Present from NVMe 2.0 on;
+`KvClient`, and the stub), `redb.rs` (the redb clients), `nand.rs` (the log on the drive's flash); tests: `tests/kv_tests.rs`, `tests/kv_persist_tests.rs`, `tests/kv_stub_tests.rs`.  Present from NVMe 2.0 on;
 with `NvmeVersion::V1_4` NSID 4 does not exist and KV opcodes are Invalid Opcode.
 
 ## What exists
@@ -18,6 +18,7 @@ The keys and values are kept by one backend, chosen at compile time (`cmdset/kv/
 |---|---|---|---|
 | `kv-redb-file` | [redb](https://www.redb.org) database in a host file per namespace, `<dir>/ns<nsid>.g<gen>.redb`; `<dir>` = the drive directory's `kv/` for a drive on files (`shell --dir`, `file_drive`), else `$SSD_KV_REDB_DIR`; both are kept. Otherwise a temp directory removed with the drive | yes | `std` (`sim` turns it on) |
 | `kv-redb-mem` | a redb database per namespace on its `InMemoryBackend` | no (RAM) | `no_std` with `alloc` and atomic CAS (the RP2350 has it); host builds use redb's `std` |
+| `kv-nand` | a record log in hidden pages of the drive's own flash (see below) | yes | everywhere (`no_std`, no dependency) |
 | `kv-stub` | nothing: every command (and Identify of the store) answers **82h Namespace Not Ready** | - | everywhere |
 
 **Limits.** Each backend declares `LIMITS` (longest key, longest value, most keys; 0 = no count limit) and the command set clamps them
@@ -26,8 +27,8 @@ longer than 16 bytes is Invalid Field; within 16 but over the backend's limit, 8
 Value Size; a new key past the key count, 81h Capacity Exceeded.  Identify Namespace's KV format 0 reports the three.  redb has no
 limits of its own below a few GiB (16 B / 64 KiB / no count); the stub declares the ceilings.  The shell's `kv` prints them.
 
-With more than one on, the first of stub, redb-mem, redb-file wins; with none, the stub.  The two redb backends and the stub are all
-`ClientKv` over a `KvClient` (open / destroy a namespace generation's store, get / put / delete, ordered scan, a config byte): another
+With more than one on, the first of stub, nand, redb-mem, redb-file wins (so `--features sim,kv-nand` picks nand although `sim` turns on
+redb-file); with none, the stub.  The two redb backends and the stub are all `ClientKv` over a `KvClient` (open / destroy a namespace generation's store, get / put / delete, ordered scan, a config byte): another
 store is connected by implementing `KvClient` for it (`open` / `destroy` name the namespace: NSID and generation).
 
 **One redb database per namespace.**  Each key-value namespace (NSID and generation) has its own database, `ns<nsid>.g<gen>`
@@ -37,12 +38,25 @@ file backend holds only the open namespace's file open.  Each Store / Delete is 
 completes.  redb is built `no_std` (its `std` feature off) unless our `std` is on: it then needs `panic = "abort"`, which host tests
 cannot have.
 
+**The log on the drive's NAND (`kv-nand`).**  The keys live where a real drive would keep them: on its flash, in `KV_LOG_PAGES` hidden
+LBAs of the FTL (`KV_LBA_BASE..`, after the host-visible blocks and before the zoned namespace's; no host command reaches them, and Format
+NVM of the block namespace leaves them alone).  RAM holds only an index (key, value length, where the value is), `KV_NAND_MAX_KEYS` slots
+(1024; 256 / 64 for `size-psram` / `size-tiny`).  Every Store, Delete and EDNEK change appends a record (`tag, klen, vlen, key, value`)
+and completes when the page holding its end is programmed; a Retrieve reads the value from the log pages.  The pages are a ring, each
+with a header (magic, CRC-32C, sequence, the oldest page to replay, the snapshot being written, bytes used, the namespace generation).
+When the ring is nearly full the live keys are written again as a snapshot on fresh pages, committed by its last page, and the old pages
+are trimmed; Format / Sanitize write an empty one.  At power-up the newest valid page of the namespace's generation is found and the log
+replayed from its snapshot: a record cut short by a power loss is dropped, a snapshot never committed is ignored, and pages of a deleted
+namespace's generation are never read back.  Limits: keys of 1-16 bytes, values to `KV_MAX_VALUE`, and a namespace of at most
+`KV_CAPACITY` bytes (the ring is sized for a snapshot of that much, so `KV_CAPACITY_MAX` = `KV_CAPACITY` with this backend).  The
+shell's `kv` shows the ring and what the last mount found.  Tests: `tests/kv_persist_tests.rs` (the cut sweeps count flash operations).
+
 ## Standalone key-value server
 `nvmf-server` serves the whole drive over NVMe/TCP, NSID 4 included, with the shell on a telnet console:
 
 | Recipe | What |
 |---|---|
-| `just kv-server [redb-file\|redb-mem\|stub] [listen] [console]` | the server on one backend (default redb-file in a temp directory; 127.0.0.1:4420, console 2323) |
+| `just kv-server [redb-file\|redb-mem\|nand\|stub] [listen] [console]` | the server on one backend (default redb-file in a temp directory; 127.0.0.1:4420, console 2323) |
 | `just kv-server-dir [dir]` | redb-file with the keys in `DIR/kv` and the drive (namespace table, settings) in `DIR`: both kept between runs |
 | `just kv-console` | telnet to the console: `kv put` / `kv get` / `kv list` / `kv` (backend and limits) |
 | `just test-kv [backend]`, `just test-kv-all` | the KV tests on one / every backend |
@@ -74,7 +88,7 @@ persistent across power cycles.  Status codes (SCT 0): 81h Capacity Exceeded, 85
 
 ## Persistence
 Whether keys survive a power cycle is the backend's: the redb file does (the `Ssd` hands the directory to the next one, which reopens
-the generation's database; the EDNEK setting is kept in it), RAM does not.  The store is opened by a firmware task when the controller
+the generation's database; the EDNEK setting is kept in it), the NAND log does (it is replayed from the flash), RAM does not.  The store is opened by a firmware task when the controller
 starts and again, as a no-op, before any KV command; `Ssd::kv_mounted()` tells whether it has been.  Format NVM of NSID 4 or
 FFFFFFFFh and Sanitize delete every key (Format of NSID 1 does not touch them); Sanitize refuses KV commands while it runs.
 
@@ -95,6 +109,8 @@ multiple KV formats, SGL/PRP lists, fused operations, ANA / endurance groups.
 
 ## Limits
 * The redb file is a host file outside the NAND model: power cuts in the simulator do not tear it (a Store either committed or did not
-  run), and it gets no wear, garbage collection or media errors.
+  run), and it gets no wear, garbage collection or media errors.  `kv-nand` is the backend that lives on the modelled flash.
+* `kv-nand` keeps a fixed index in RAM (`KV_NAND_MAX_KEYS` keys) and caps a namespace at `KV_CAPACITY`; a write error leaves it
+  refusing writes until a Format or a power cycle.
 * `kv-redb-mem` keeps each namespace's database in RAM: its size is the namespace's data plus redb's B-tree overhead.
 * Values and keys are not encrypted; TCG Opal does not cover the KV namespace.

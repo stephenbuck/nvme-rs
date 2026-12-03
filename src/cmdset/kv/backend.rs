@@ -5,11 +5,12 @@
 //!
 //! | Cargo feature | backend | where the data is |
 //! |---|---|---|
+//! | `kv-nand` | [`NandKv`](super::nand::NandKv) | a record log in hidden pages of the drive's own flash (`nand.rs`) |
 //! | `kv-redb-file` | redb, [`RedbFileClient`](super::redb::RedbFileClient) | a database file per namespace on the host (`std`; `sim` builds) |
 //! | `kv-redb-mem` | redb, [`RedbMemClient`](super::redb::RedbMemClient) | a database in RAM, lost at a power cycle; `no_std` on boards |
 //! | `kv-stub` (or none) | [`NullClient`](super::client::NullClient) | nowhere: every command answers Namespace Not Ready |
 //!
-//! All three are [`ClientKv`](super::client::ClientKv) over a [`KvClient`](super::client::KvClient).  One is compiled in ([`Backend`]); asking for two is a compile error.  Calls are direct (no `dyn`), so the methods are plain `async fn`.
+//! The last three are [`ClientKv`](super::client::ClientKv) over a [`KvClient`](super::client::KvClient).  One is compiled in ([`Backend`]): with more than one on, the first of stub, nand, redb-mem, redb-file.  Calls are direct (no `dyn`), so the methods are plain `async fn`.
 //!
 //! Every method gets the controller (`&Ssd`) for what it needs of it: the namespace table (`ssd.ns.kv()`: capacity and generation), the
 //! worker's staging buffer, the clock, and the EDNEK setting the front end keeps (`ssd.nvme.kv.ednek`).
@@ -83,11 +84,13 @@ pub trait KvBackend: Sized {
     }
 }
 
-// One backend per build: the first of stub, redb-mem, redb-file that is on (none: the stub).
+// One backend per build: the first of stub, nand, redb-mem, redb-file that is on (none: the stub).
 /// The backend this build uses.
-#[cfg(any(feature = "kv-stub", not(any(feature = "kv-redb-mem", feature = "kv-redb-file"))))]
+#[cfg(any(feature = "kv-stub", not(any(feature = "kv-nand", feature = "kv-redb-mem", feature = "kv-redb-file"))))]
 pub type Backend = super::client::ClientKv<super::client::NullClient>;
-#[cfg(all(feature = "kv-redb-mem", not(feature = "kv-stub")))]
+#[cfg(all(feature = "kv-nand", not(feature = "kv-stub")))]
+pub type Backend = super::nand::NandKv;
+#[cfg(all(feature = "kv-redb-mem", not(any(feature = "kv-stub", feature = "kv-nand"))))]
 pub type Backend = super::client::ClientKv<super::redb::RedbMemClient>;
-#[cfg(all(feature = "kv-redb-file", not(any(feature = "kv-stub", feature = "kv-redb-mem"))))]
+#[cfg(all(feature = "kv-redb-file", not(any(feature = "kv-stub", feature = "kv-nand", feature = "kv-redb-mem"))))]
 pub type Backend = super::client::ClientKv<super::redb::RedbFileClient>;

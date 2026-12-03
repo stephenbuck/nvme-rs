@@ -20,6 +20,9 @@
 pub mod backend;
 #[path = "client.rs"]
 pub mod client;
+#[cfg(all(feature = "kv-nand", not(feature = "kv-stub")))]
+#[path = "nand.rs"]
+pub mod nand;
 #[cfg(any(feature = "kv-redb-mem", feature = "kv-redb-file"))]
 #[path = "redb.rs"]
 pub mod redb;
@@ -75,15 +78,18 @@ impl KvState {
     pub fn new() -> Self {
         KvState { be: Backend::new(), ednek: Cell::new(false), host_buf: Cell::new(None) }
     }
+    // `Persist` is `()` for the backends that keep nothing outside the flash (nand, the stub): clippy's unit_arg then fires on generic code.
+    #[allow(clippy::unit_arg)]
     pub fn into_persist(self) -> KvPersist {
         KvPersist(self.be.into_persist())
     }
+    #[allow(clippy::unit_arg)]
     pub fn restore(&self, p: KvPersist) {
         self.be.restore(p.0)
     }
     /// Keep the namespaces' databases in `dir` (kept, never removed): a drive on files puts them beside its flash image.  Before the
     /// store is first mounted.
-    #[cfg(all(feature = "kv-redb-file", not(any(feature = "kv-stub", feature = "kv-redb-mem"))))]
+    #[cfg(all(feature = "kv-redb-file", not(any(feature = "kv-stub", feature = "kv-nand", feature = "kv-redb-mem"))))]
     pub fn use_dir(&self, dir: impl Into<std::path::PathBuf>) {
         self.be.restore(Some(super::redb::RedbDir::at(dir)))
     }

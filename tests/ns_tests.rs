@@ -791,7 +791,7 @@ fn shell_creates_the_key_value_namespace() {
 // ---- the key-value namespace -------------------------------------------------------------------------------------------
 
 /// NSID 4 is deleted, created again with the capacity given in the create data, and survives a power cycle with it.  It takes no LBAs.
-#[cfg(all(feature = "kv-redb-file", not(any(feature = "kv-stub", feature = "kv-redb-mem"))))]
+#[cfg(all(not(feature = "kv-stub"), any(feature = "kv-nand", all(feature = "kv-redb-file", not(feature = "kv-redb-mem")))))] // a backend that keeps the keys
 #[test]
 fn the_key_value_namespace_is_sized_at_create() {
     let ssd = Ssd::new();

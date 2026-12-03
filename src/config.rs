@@ -44,14 +44,16 @@ pub const CKPT_INTERVAL_PAGES: u32 = if cfg!(feature = "size-psram") { 128 } els
 pub const OP_PERCENT: usize = 25; // over-provisioning: % of raw space hidden
 pub const INITIAL_BAD_BLOCKS: usize = if cfg!(feature = "size-tiny") { 0 } else { 2 }; // factory-marked bad blocks
 /// Number of host-visible logical blocks (LBAs).
-/// (The zoned namespace lives in hidden LBAs of the same flash and is taken out of this figure, so the share of the flash that can ever be
-/// mapped stays `100 - OP_PERCENT` %.)
-pub const LOGICAL_BLOCKS: usize = TOTAL_PAGES * (100 - OP_PERCENT) / 100 - ZNS_PAGES;
-/// First hidden LBA: the zoned namespace (`ZNS_PAGES`, `cmdset/zns/persist.rs`).
-pub const ZNS_LBA_BASE: usize = LOGICAL_BLOCKS;
+/// (The key-value log and the zoned namespace live in hidden LBAs of the same flash and are taken out of this figure, so the share of the
+/// flash that can ever be mapped stays `100 - OP_PERCENT` %.)
+pub const LOGICAL_BLOCKS: usize = TOTAL_PAGES * (100 - OP_PERCENT) / 100 - KV_LOG_PAGES - ZNS_PAGES;
+/// First hidden LBA: the key-value log ring (`KV_LOG_PAGES`, feature `kv-nand`, `cmdset/kv/nand.rs`).
+pub const KV_LBA_BASE: usize = LOGICAL_BLOCKS;
+/// Then the zoned namespace (`ZNS_PAGES`, `cmdset/zns/persist.rs`).
+pub const ZNS_LBA_BASE: usize = LOGICAL_BLOCKS + KV_LOG_PAGES;
 /// LBAs the FTL maps: the host-visible ones, then the hidden ones.
-pub const FTL_LBAS: usize = LOGICAL_BLOCKS + ZNS_PAGES;
-const _: () = assert!(LOGICAL_BLOCKS > TOTAL_PAGES / 4, "the hidden zones take too much of the flash: lower ZNS_ZONES");
+pub const FTL_LBAS: usize = LOGICAL_BLOCKS + KV_LOG_PAGES + ZNS_PAGES;
+const _: () = assert!(LOGICAL_BLOCKS > TOTAL_PAGES / 4, "the hidden areas take too much of the flash: lower ZNS_ZONES or KV_CAPACITY");
 
 // ---- host link ------------------------------------------------------------
 pub const HOST_LINK_MBPS: u32 = 3500; // nominal usable bandwidth of the PCIe Gen3 x4 link (Performance Characteristics)
@@ -160,13 +162,22 @@ pub const SLM_MAX_COPY_RANGES: usize = 16;
 
 // ---- Key Value command set (CSI 01h) -----------------------------------------------------------
 /// Largest capacity Namespace Management may create the KV namespace with (bytes of keys + values).
-pub const KV_CAPACITY_MAX: u64 = if cfg!(feature = "size-tiny") { 64 * 1024 } else if cfg!(feature = "size-psram") { 1024 * 1024 } else { 64 * 1024 * 1024 };
+/// (With the `kv-nand` backend, `KV_CAPACITY`: its log ring on the flash is sized for a store that big.)
+pub const KV_CAPACITY_MAX: u64 = if cfg!(all(feature = "kv-nand", not(feature = "kv-stub"))) { KV_CAPACITY } else if cfg!(feature = "size-tiny") { 64 * 1024 } else if cfg!(feature = "size-psram") { 1024 * 1024 } else { 64 * 1024 * 1024 };
 /// Bytes of keys + values the factory KV namespace can hold (its NSZE); a namespace created later takes the NSZE of its create data.
 pub const KV_CAPACITY: u64 = if cfg!(feature = "size-tiny") { 16 * 1024 } else if cfg!(feature = "size-psram") { 256 * 1024 } else { 1024 * 1024 };
 /// Ceilings of the command set: the longest key a command can carry (the spec's 16 bytes) and the longest value one transfer can move
 /// (the worker's staging run).  The backend declares its own limits within these (`cmdset/kv/backend.rs`, `kv::KV_LIMITS`).
 pub const KV_MAX_KEY_LEN: usize = 16;
 pub const KV_MAX_VALUE: usize = MAX_XFER_BLOCKS * PAGE_SIZE;
+/// The key-value store on the drive's own flash (feature `kv-nand`, `cmdset/kv/nand.rs`): most keys, the page header and the record bytes
+/// per page of its log, the pages a snapshot of a full store takes (keys + values + 6 bytes of record header per key, `KV_CAPACITY` at
+/// most), and the hidden pages of the ring: a snapshot, a snapshot being written next to it, and the pages of one record.
+pub const KV_NAND_MAX_KEYS: usize = if cfg!(feature = "size-tiny") { 64 } else if cfg!(feature = "size-psram") { 256 } else { 1024 };
+pub const KV_LOG_HDR: usize = 40;
+pub const KV_LOG_PAYLOAD: usize = PAGE_SIZE - KV_LOG_HDR;
+pub const KV_LIVE_PAGES: usize = (KV_CAPACITY as usize + KV_NAND_MAX_KEYS * 6).div_ceil(KV_LOG_PAYLOAD) + 2;
+pub const KV_LOG_PAGES: usize = if cfg!(feature = "kv-nand") { 2 * KV_LIVE_PAGES + MAX_XFER_BLOCKS + 18 } else { 0 };
 
 // ---- Zoned Namespace command set (CSI 02h) ------------------------------------------------------
 /// Zones, zone size and zone capacity in logical blocks (capacity < size, as on real devices).

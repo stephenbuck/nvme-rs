@@ -60,15 +60,17 @@ pi = []
 # NVMe Key Value command set (NSID 4, FID 20h, src/cmdset/kv/real.rs).  Turn off (default-features = false) to compile it out.
 kv = []
 # The store behind the key-value namespace (`cmdset/kv/backend.rs`), chosen at compile time; when more than one is on, the first of
-# stub, redb-mem, redb-file wins, and with none the stub is used.
+# stub, nand, redb-mem, redb-file wins, and with none the stub is used.
 # `kv-redb-file`: a redb database in a host file per namespace (needs `std`; `sim` turns it on).
 # `kv-redb-mem`:  a redb database in RAM (volatile: a power cycle empties it).  redb is built `no_std` here (it needs atomic
 #                 compare-and-swap, which the RP2350 has, and panic = "abort"); our `std` turns on redb's `std` for host builds,
 #                 whose tests unwind.
 # `kv-stub`:      no store: every KV command answers Namespace Not Ready (the place to connect a third-party store).
+# `kv-nand`:      a record log in hidden pages of the drive's own flash (cmdset/kv/nand.rs): survives power cycles, `no_std`.
 kv-redb-file = ["kv", "std", "dep:redb"]
 kv-redb-mem = ["kv", "dep:redb"]
 kv-stub = ["kv"]
+kv-nand = ["kv"]
 # Garbage-collection victim policy of the FTL (`src/hw/ftl/gc.rs`, docs/GC.md): greedy (fewest valid pages) by default;
 # `gc-cost-benefit` makes the LFS cost-benefit rule the default instead.
 gc-cost-benefit = []

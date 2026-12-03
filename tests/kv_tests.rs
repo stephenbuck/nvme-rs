@@ -425,7 +425,7 @@ fn power_cycle_keeps_the_store() {
         ssd.quiesce().await;
     });
     let ssd = ssd.power_cycle();
-    #[cfg(feature = "kv-redb-mem")]
+    #[cfg(all(feature = "kv-redb-mem", not(feature = "kv-nand")))]
     run(&ssd, async {
         // the in-memory backend is volatile: the namespace is still there, with its capacity, and empty
         assert!(ssd.kv_list(b"").await.unwrap().is_empty());
@@ -434,7 +434,7 @@ fn power_cycle_keeps_the_store() {
         assert!(!ssd.kv_get_ednek().await.unwrap(), "the setting was in the store");
         ssd.kv_store(b"again", b"ok").await.unwrap();
     });
-    #[cfg(not(feature = "kv-redb-mem"))]
+    #[cfg(not(all(feature = "kv-redb-mem", not(feature = "kv-nand"))))]
     run(&ssd, async {
         assert_eq!(ssd.kv_retrieve(b"persist").await.unwrap(), b"me");
         assert_eq!(ssd.kv_retrieve(b"other").await.unwrap(), vec![9u8; 3000]);

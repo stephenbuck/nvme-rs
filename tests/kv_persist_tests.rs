@@ -1,9 +1,9 @@
-//! The key-value namespace across power cycles with the redb file backend (`kv-redb-file`, the `sim` default): keys, values and the
+//! The key-value namespace across power cycles with a backend that keeps it (`kv-redb-file`, the `sim` default, or `kv-nand`): keys, values and the
 //! setting come back, a random workload matches a model through power cycles, Format / Sanitize, and a power cut at every moment of a Store.
-//! (The in-memory backend forgets everything at a power cycle and the stub stores nothing: for them this file is empty.)
+//! (The in-memory backend forgets everything at a power cycle and the stub stores nothing: for them this file is empty.  `kv-nand` adds its own tests at the end.)
 //!
 //! Run:  cargo test --release --features sim --test kv_persist_tests
-#![cfg(all(feature = "kv-redb-file", not(any(feature = "kv-stub", feature = "kv-redb-mem"))))]
+#![cfg(all(not(feature = "kv-stub"), any(feature = "kv-nand", all(feature = "kv-redb-file", not(feature = "kv-redb-mem")))))]
 
 use std::collections::BTreeMap;
 
@@ -239,3 +239,126 @@ fn a_power_cut_during_a_store_never_leaves_half_a_record() {
     assert!(saw_old && saw_new, "the sweep covered both sides of the commit point (cut points 0..={k})");
 }
 
+
+// ---- the log on the drive's NAND (`kv-nand`) -------------------------------------------------------------------------------------
+
+/// Overwriting the same keys again and again fills the log ring many times over: compaction keeps it within its pages, every value comes
+/// back after each power cycle, and a mount replays no more than the ring holds.
+#[cfg(all(feature = "kv-nand", not(feature = "kv-stub")))]
+#[test]
+fn the_nand_log_is_compacted_and_stays_within_its_ring() {
+    let mut ssd = Ssd::new();
+    let mut model: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+    let mut max_in_use = 0;
+    let mut written = 0usize;
+    for round in 0..6u64 {
+        run(&ssd, async {
+            for i in 0..300u64 {
+                let k = format!("k{:02}", (round * 7 + i) % 24).into_bytes();
+                let v = val(round * 10_000 + i, [100usize, 2000, 9000][(i % 3) as usize]);
+                written += v.len();
+                ssd.kv_store(&k, &v).await.unwrap();
+                model.insert(k, v);
+                max_in_use = max_in_use.max(ssd.kv_log_stats().pages_in_use);
+            }
+        });
+        ssd = ssd.power_cycle();
+        run(&ssd, async {
+            assert_eq!(dump(&ssd).await, model, "round {round}");
+            let st = ssd.kv_log_stats();
+            let (ms, in_use, ring) = (st.mount, st.pages_in_use, st.ring_pages);
+            assert!(!ms.truncated && !ms.aborted_snapshot, "{ms:?}");
+            assert!((ms.pages_replayed as u64) <= in_use && (in_use as usize) < ring, "{ms:?} {in_use} {ring}");
+        });
+    }
+    let ring = ssd.kv_log_stats().ring_pages;
+    assert!(written > 2 * ring * PAGE_SIZE, "the workload went round the ring several times: {written} bytes, {ring} pages");
+    assert!((max_in_use as usize) < ring, "the ring never overflowed: {max_in_use} of {ring}");
+}
+
+/// The page programs and erases so far.
+async fn flash_ops(ssd: &Ssd) -> u64 {
+    let f = ssd.ftl.lock().await;
+    f.nand_stats().page_progs + f.nand_stats().block_erases
+}
+
+/// A power cut at each flash operation of a Store that has to compact the log first: the store comes back with every earlier key, and the
+/// new one whole or absent; a cut before the snapshot's commit page is found as an aborted snapshot and ignored.  Returns whether the Store
+/// finished before the cut, whether the mount saw an aborted snapshot, whether the new key is there, and the Store's flash operations.
+#[cfg(all(feature = "kv-nand", not(feature = "kv-stub")))]
+fn compaction_with_cut(cut: Option<u32>) -> (bool, bool, bool, u64) {
+    let need = |bytes: usize| bytes.div_ceil(KV_LOG_PAYLOAD) + 1;
+    let ssd = Ssd::new();
+    let mut model: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+    let last = val(4242, 20_000);
+    let (finished, ops) = run(&ssd, async {
+        // live data, then overwrites until the next 20 000-byte Store has to compact first
+        for i in 0..6u64 {
+            let (k, v) = (format!("live{i}").into_bytes(), val(i, 7000));
+            ssd.kv_store(&k, &v).await.unwrap();
+            model.insert(k, v);
+        }
+        for i in 0.. {
+            let st = ssd.kv_log_stats();
+            if st.pages_in_use as usize + need(20_010) + KV_LIVE_PAGES + 2 > st.ring_pages {
+                break;
+            }
+            let v = val(100 + i, 9000);
+            ssd.kv_store(b"churn", &v).await.unwrap();
+            model.insert(b"churn".to_vec(), v);
+        }
+        ssd.quiesce().await;
+        let before = flash_ops(&ssd).await;
+        if let Some(k) = cut {
+            ssd.ftl.lock().await.arm_cut(k); // the k-th operation from here is cut short, the later ones never reach the flash
+        }
+        let r = ssd.kv_store(b"last", &last).await;
+        let finished = !ssd.ftl.lock().await.cut_gone();
+        if finished {
+            r.unwrap();
+        }
+        (finished, flash_ops(&ssd).await - before)
+    });
+    let ssd = ssd.power_cycle();
+    let (aborted, landed) = run(&ssd, async {
+        let mut m = dump(&ssd).await;
+        let landed = match m.remove(b"last".as_slice()) {
+            Some(v) => {
+                assert_eq!(v, last, "cut {cut:?}: the record is whole");
+                true
+            }
+            None => {
+                assert!(!finished, "cut {cut:?}: a Store that completed is there");
+                false
+            }
+        };
+        assert_eq!(m, model, "cut {cut:?}: the keys from before");
+        let aborted = ssd.kv_log_stats().mount.aborted_snapshot;
+        ssd.kv_store(b"after", b"ok").await.unwrap();
+        (aborted, landed)
+    });
+    let ssd = ssd.power_cycle();
+    run(&ssd, async {
+        let m = dump(&ssd).await;
+        assert_eq!(m[&b"after".to_vec()], b"ok", "cut {cut:?}, second power cycle");
+        assert_eq!(m.len(), model.len() + 1 + landed as usize);
+    });
+    (finished, aborted, landed, ops)
+}
+
+#[cfg(all(feature = "kv-nand", not(feature = "kv-stub")))]
+#[test]
+fn a_power_cut_during_compaction_keeps_the_store() {
+    let (finished, _, landed, ops) = compaction_with_cut(None);
+    assert!(finished && landed);
+    // the snapshot of 51 000 bytes of keys and values (13 pages), then the 20 000-byte record (5 pages)
+    assert!(ops > 18, "the Store compacted the log first: {ops} flash operations");
+    let (mut saw_aborted, mut saw_old, mut saw_new) = (false, false, false);
+    for k in 0..ops as u32 + 2 {
+        let (_, aborted, landed, _) = compaction_with_cut(Some(k));
+        saw_aborted |= aborted;
+        saw_old |= !landed;
+        saw_new |= landed;
+    }
+    assert!(saw_aborted && saw_old && saw_new, "the sweep cut inside the snapshot and on both sides of the record ({ops} operations)");
+}

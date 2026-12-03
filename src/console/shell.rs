@@ -4439,6 +4439,13 @@ impl Ssd {
             Some(g) => w!(o, "namespace {}: capacity {} bytes{}\n", crate::nvme::NSID_KV, g.cap, if k.mounted() { "" } else { ", store not opened yet" }),
             None => w!(o, "no key-value namespace (`ns create <bytes> kv` makes one)\n"),
         }
+        #[cfg(all(feature = "kv-nand", not(feature = "kv-stub")))]
+        {
+            let st = self.kv_log_stats();
+            let ms = st.mount;
+            w!(o, "log: {} of {} ring pages in use; last mount read {} pages, replayed {} records{}{}\n", st.pages_in_use, st.ring_pages, ms.pages_read, ms.records,
+                if ms.truncated { ", stopped at a torn record" } else { "" }, if ms.aborted_snapshot { ", dropped an unfinished snapshot" } else { "" });
+        }
     }
 
     fn sh_dma(&self, o: &mut ShellOut) {
