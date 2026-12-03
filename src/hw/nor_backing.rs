@@ -77,7 +77,7 @@ impl Ring {
             for i in 0..self.per() {
                 f.read(self.at(s, i), &mut b).map_err(|_| FlashIoError)?;
                 if let Some(seq) = self.check(&b) {
-                    if best.is_none_or(|x| seq > x.0) {
+                    if best.map_or(true, |x| seq > x.0) {
                         best = Some((seq, s, i));
                     }
                 }
