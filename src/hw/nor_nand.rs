@@ -39,6 +39,9 @@ pub trait BlockingNor {
     const WRITE_SIZE: usize = 256;
     /// Erase sector: a multiple of 4096, and `erase` ranges are aligned to it.
     const ERASE_SIZE: usize = 4096;
+    /// The chip's own program unit (`WRITE_SIZE` may be raised above it for the media): what a region used as the NOR record log
+    /// reports (`flash_part::NorPart`), so records are not padded to whole pages.
+    const RAW_WRITE_SIZE: usize = Self::WRITE_SIZE;
     fn capacity(&self) -> usize;
     fn read(&mut self, offset: u32, buf: &mut [u8]) -> Result<(), NorFail>;
     fn erase(&mut self, from: u32, to: u32) -> Result<(), NorFail>;
@@ -350,6 +353,7 @@ const fn at_least(v: usize, min: usize) -> usize {
 impl<T: embedded_storage::nor_flash::NorFlash> BlockingNor for HalNor<T> {
     const WRITE_SIZE: usize = at_least(T::WRITE_SIZE, 256);
     const ERASE_SIZE: usize = at_least(T::ERASE_SIZE, 4096);
+    const RAW_WRITE_SIZE: usize = at_least(T::WRITE_SIZE, 4);
     fn capacity(&self) -> usize {
         embedded_storage::nor_flash::ReadNorFlash::capacity(&self.0)
     }

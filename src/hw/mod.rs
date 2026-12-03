@@ -18,6 +18,10 @@ pub mod nor;
 pub mod nand_async;
 #[cfg(feature = "nor-media")]
 pub mod nor_nand;
+#[cfg(feature = "nor-media")]
+pub mod flash_part;
+#[cfg(all(feature = "nor-media", any(feature = "otp", feature = "pmr")))]
+pub mod nor_backing;
 #[cfg(feature = "file-media")]
 pub mod file_nand;
 #[cfg(all(feature = "file-media", feature = "otp"))]

@@ -1147,7 +1147,6 @@ dependencies = [
  "embedded-storage-async",
  "hmac",
  "pbkdf2",
- "portable-atomic",
  "sha2",
  "zerocopy",
 ]

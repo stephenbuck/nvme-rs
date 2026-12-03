@@ -161,6 +161,20 @@ impl NorLayout {
         NorLayout { base: 0, log_sectors: NOR_LOG_SECTORS, slots: FW_SLOTS, slot_bytes: FW_IMAGE_MAX.div_ceil(es) * es }
     }
 
+    /// [`new`](Self::new), with the firmware slots made smaller when the default does not fit `capacity` bytes (a region of a board's
+    /// flash): each slot gets an equal share of what the log leaves, less one sector kept for the panic record.  An image larger than
+    /// its slot is then refused by Firmware Commit.  `None` if not even one sector per slot is left.
+    pub fn fit<F: NorFlash>(capacity: usize) -> Option<Self> {
+        let mut l = Self::new::<F>();
+        if l.total::<F>() <= capacity {
+            return Some(l);
+        }
+        let es = F::ERASE_SIZE;
+        let room = capacity.checked_sub(l.log_sectors * es + es)?;
+        l.slot_bytes = room / l.slots / es * es;
+        (l.slot_bytes > 0).then_some(l)
+    }
+
     /// Bytes used from `base`.
     pub fn total<F: NorFlash>(&self) -> usize {
         self.log_sectors * F::ERASE_SIZE + self.slots * self.slot_bytes
@@ -998,7 +1012,8 @@ impl Ssd {
     pub async fn nor_boot<F: NorFlash>(&self, flash: F) -> Result<NorStore<F>, StoreError> {
         self.nor.backend.set(flash.name());
         self.nor.power_lost.set(false);
-        let mut st = NorStore::mount(flash, NorLayout::new::<F>()).await?;
+        let lay = NorLayout::fit::<F>(flash.capacity()).ok_or(StoreError::Layout)?;
+        let mut st = NorStore::mount(flash, lay).await?;
         if let Some(mut s) = st.get(KEY_SMART).and_then(smart_from_bytes) {
             let clean = st.get(KEY_CLEAN) == Some(&[1u8][..]);
             s.power_cycles += 1;
