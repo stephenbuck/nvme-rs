@@ -72,7 +72,7 @@ fn identify_log_and_effects() {
             let l = ssd.fw_slot_info().await.unwrap();
             assert_eq!((l.active, l.next), (1, 0));
             assert_eq!(l.revs[0].as_deref(), Some("0.2.0"));
-            assert!(l.revs[1..].iter().all(|r| r.is_none()));
+            assert!(l.revs[1..].iter().all(Option::is_none));
             let (adm, _) = ssd.commands_effects().await.unwrap();
             let e = |op: u8| adm.iter().find(|x| x.0 == op).map(|x| x.1);
             assert_eq!(e(OP_FW_DOWNLOAD), Some(CE_CSUPP));

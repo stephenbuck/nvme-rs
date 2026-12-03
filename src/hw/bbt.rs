@@ -287,7 +287,7 @@ impl<N: NandDriver> NandDriver for BbtNand<N> {
         st
     }
     async fn peek(&mut self, ppn: u32, buf: &mut [u8]) {
-        self.inner.peek(ppn, buf).await
+        self.inner.peek(ppn, buf).await;
     }
     fn oob(&self, ppn: u32) -> &Oob {
         self.inner.oob(ppn)
@@ -312,7 +312,7 @@ impl<N: NandDriver> NandDriver for BbtNand<N> {
         self.inner.power_cut()
     }
     fn arm_cut(&mut self, n: u32) {
-        self.inner.arm_cut(n)
+        self.inner.arm_cut(n);
     }
     fn cut_gone(&self) -> bool {
         self.inner.cut_gone()
@@ -324,15 +324,15 @@ impl<N: NandDriver> NandDriver for BbtNand<N> {
         let _ = self.record_grown(gb).await;
     }
     fn tag_next_program(&mut self, id: u32, idx: u16, n: u16) {
-        self.inner.tag_next_program(id, idx, n)
+        self.inner.tag_next_program(id, idx, n);
     }
     fn inject_read_errors(&mut self, ppn: u32, bits: u16) {
-        self.inner.inject_read_errors(ppn, bits)
+        self.inner.inject_read_errors(ppn, bits);
     }
     fn inject_program_fail(&mut self, gb: usize) {
-        self.inner.inject_program_fail(gb)
+        self.inner.inject_program_fail(gb);
     }
     fn set_endurance(&mut self, pe: u32) {
-        self.inner.set_endurance(pe)
+        self.inner.set_endurance(pe);
     }
 }

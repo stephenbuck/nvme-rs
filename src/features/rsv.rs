@@ -502,7 +502,7 @@ impl Ssd {
 
     /// Wait until another controller has a notification for this one.
     pub(crate) async fn rsv_wait_wake(&self) {
-        self.nvme.rsv.wait_wake(self.cix).await
+        self.nvme.rsv.wait_wake(self.cix).await;
     }
 
     /// Entries waiting in this controller's notification log.
@@ -911,7 +911,7 @@ impl Ssd {
     }
 
     /// Namespaces that have reservation state.
-    pub fn rsv_nsids(&self) -> alloc::vec::Vec<u32> {
+    pub fn rsv_nsids(&self) -> Vec<u32> {
         let t = self.nvme.rsv.ns.borrow();
         (0..RSV_NS_SLOTS as u32).filter(|n| t.get(n).is_some()).collect()
     }
@@ -1001,7 +1001,7 @@ impl Ssd {
             entries.push(RsvReportEntry { cntlid: u16::from_le_bytes([b[o], b[o + 1]]), holds: b[o + 2] & 1 != 0, hostid, rkey });
         }
         self.nvme.rsv.bump(|_| {});
-        Ok(RsvReport { gen: crate::util::bytes::get_u32(&b, 0), rtype: b[4], regctl, ptpl: b[9] & 1 != 0, entries })
+        Ok(RsvReport { gen: get_u32(&b, 0), rtype: b[4], regctl, ptpl: b[9] & 1 != 0, entries })
     }
 
     #[cfg(feature = "host")]
@@ -1029,6 +1029,6 @@ impl Ssd {
     /// Read the next Reservation Notification log entry (removes it).
     pub async fn rsv_notification(&self, rae: bool) -> Result<RsvNotification, NvmeStatus> {
         let b = self.get_log_page(LID_RSV_NOTIFY, 64, rae).await?;
-        Ok(RsvNotification { count: le64(&b, 0), kind: b[8], available: b[9], nsid: crate::util::bytes::get_u32(&b, 12) })
+        Ok(RsvNotification { count: le64(&b, 0), kind: b[8], available: b[9], nsid: get_u32(&b, 12) })
     }
 }

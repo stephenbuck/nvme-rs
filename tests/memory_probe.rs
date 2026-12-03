@@ -37,23 +37,36 @@ fn note(size: usize) {
     });
 }
 
+// SAFETY: every method forwards to an allocator that meets `GlobalAlloc`\'s contract and only counts what it returns.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        note(l.size());
-        System.alloc(l)
+        // SAFETY: the caller upholds `GlobalAlloc`'s contract for this call, and it is passed on unchanged.
+        unsafe {
+            note(l.size());
+            System.alloc(l)
+        }
     }
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
-        note(l.size());
-        System.alloc_zeroed(l)
+        // SAFETY: the caller upholds `GlobalAlloc`'s contract for this call, and it is passed on unchanged.
+        unsafe {
+            note(l.size());
+            System.alloc_zeroed(l)
+        }
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        let _ = LIVE.try_with(|c| c.set(c.get() - l.size() as i64));
-        System.dealloc(p, l)
+        // SAFETY: the caller upholds `GlobalAlloc`'s contract for this call, and it is passed on unchanged.
+        unsafe {
+            let _ = LIVE.try_with(|c| c.set(c.get() - l.size() as i64));
+            System.dealloc(p, l);
+        }
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-        let _ = LIVE.try_with(|c| c.set(c.get() - l.size() as i64));
-        note(n);
-        System.realloc(p, l, n)
+        // SAFETY: the caller upholds `GlobalAlloc`'s contract for this call, and it is passed on unchanged.
+        unsafe {
+            let _ = LIVE.try_with(|c| c.set(c.get() - l.size() as i64));
+            note(n);
+            System.realloc(p, l, n)
+        }
     }
 }
 
@@ -63,21 +76,21 @@ static A: Counting = Counting;
 #[test]
 fn report_large_allocations() {
     BIG.with(|b| b.borrow_mut().clear());
-    let before = LIVE.with(|l| l.get());
+    let before = LIVE.with(Cell::get);
     ON.with(|o| o.set(true));
     let ssd = Ssd::new();
     ON.with(|o| o.set(false));
-    let live = LIVE.with(|l| l.get()) - before;
+    let live = LIVE.with(Cell::get) - before;
     let mut big = BIG.with(|b| b.borrow().clone());
     big.sort_by_key(|b| std::cmp::Reverse(b.0));
-    eprintln!("live after Ssd::new(): {} KiB, peak {} KiB", live / 1024, PEAK.with(|p| p.get()) / 1024);
+    eprintln!("live after Ssd::new(): {} KiB, peak {} KiB", live / 1024, PEAK.with(Cell::get) / 1024);
     let total: usize = big.iter().map(|b| b.0).sum();
     eprintln!("allocations >= 4 KiB: {} totalling {} KiB", big.len(), total / 1024);
     for (sz, who) in big.iter().take(40) {
         eprintln!("{:>8} KiB  {}", sz / 1024, who);
     }
-    let rss = |k: &str| std::fs::read_to_string("/proc/self/status").ok().and_then(|t| t.lines().find(|l| l.starts_with(k)).map(|l| l.to_string()));
-    eprintln!("size_of::<Ssd>() = {} bytes; {:?} {:?}", std::mem::size_of::<Ssd>(), rss("VmRSS"), rss("VmHWM"));
+    let rss = |k: &str| std::fs::read_to_string("/proc/self/status").ok().and_then(|t| t.lines().find(|l| l.starts_with(k)).map(ToString::to_string));
+    eprintln!("size_of::<Ssd>() = {} bytes; {:?} {:?}", size_of::<Ssd>(), rss("VmRSS"), rss("VmHWM"));
     assert!(!big.is_empty());
     drop(ssd);
 }

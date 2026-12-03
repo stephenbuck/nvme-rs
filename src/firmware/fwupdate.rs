@@ -405,9 +405,8 @@ impl Ssd {
                 if fs as usize > FW_SLOTS {
                     return (NvmeStatus::FW_INVALID_SLOT, 0);
                 }
-                let img = match fw.downloaded_image() {
-                    Some(i) => i,
-                    None => return (NvmeStatus::FW_INVALID_IMAGE, 0),
+                let Some(img) = fw.downloaded_image() else {
+                    return (NvmeStatus::FW_INVALID_IMAGE, 0);
                 };
                 if ca == CA_REPLACE_ACTIVATE_NOW && self.nvme.sanitize_active() {
                     return (NvmeStatus::FW_ACTIVATION_PROHIBITED, 0);

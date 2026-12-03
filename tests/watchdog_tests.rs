@@ -200,7 +200,7 @@ fn a_service_that_stops_beating_closes_the_watchdog_gate() {
         Timer::after_millis(150).await;
         assert_eq!(wd.expired_at(), None, "fed while every policed node beats");
         Timer::after_millis(350).await;
-        let stale: Vec<&str> = GRAPH.stale_nodes().map(|n| n.name()).collect();
+        let stale: Vec<&str> = GRAPH.stale_nodes().map(TaskNode::name).collect();
         assert_eq!(stale, ["lazy"], "only the policed node that never beats; FREE has no beat_timeout");
         assert!(!GRAPH.all_fresh());
         // the feeder withholds the feed from then on: the hardware timeout (400 ms) runs out

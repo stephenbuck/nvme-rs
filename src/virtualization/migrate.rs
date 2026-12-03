@@ -545,12 +545,12 @@ impl Ssd {
             return Err(c.status);
         }
         let d = self.host_copy_out(buf, size);
-        let n = crate::util::bytes::get_u32(&d, 0) as usize;
-        let flags = crate::util::bytes::get_u32(&d, 4);
+        let n = get_u32(&d, 0) as usize;
+        let flags = get_u32(&d, 4);
         let ranges = (0..n)
             .map(|i| {
                 let e = &d[8 + 16 * i..8 + 16 * i + 16];
-                (crate::util::bytes::get_u32(e, 0), crate::util::bytes::get_u64(e, 8), crate::util::bytes::get_u32(e, 4))
+                (get_u32(e, 0), get_u64(e, 8), get_u32(e, 4))
             })
             .collect();
         Ok(Tracked { overflow: flags & 1 != 0, full_resync: flags & 2 != 0, ranges })

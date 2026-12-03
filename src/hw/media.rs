@@ -162,7 +162,7 @@ impl<N: NandDriver + 'static, G: GcPolicy + 'static> Media for Ftl<N, G> {
         Box::pin(Ftl::<N, G>::write_die(self, lba, data, die))
     }
     fn trim(&mut self, lba: u32) {
-        Ftl::<N, G>::trim(self, lba)
+        Ftl::<N, G>::trim(self, lba);
     }
     fn peek<'a>(&'a mut self, lba: u32, buf: &'a mut [u8]) -> MFut<'a, ()> {
         Box::pin(Ftl::<N, G>::peek(self, lba, buf))
@@ -189,7 +189,7 @@ impl<N: NandDriver + 'static, G: GcPolicy + 'static> Media for Ftl<N, G> {
         Box::pin(Ftl::<N, G>::format_namespace(self, erase))
     }
     fn set_wl_params(&mut self, enabled: bool, delta: u32, interval: u32) {
-        Ftl::<N, G>::set_wl_params(self, enabled, delta, interval)
+        Ftl::<N, G>::set_wl_params(self, enabled, delta, interval);
     }
     fn free_blocks(&self) -> usize {
         Ftl::<N, G>::free_blocks(self)
@@ -204,7 +204,7 @@ impl<N: NandDriver + 'static, G: GcPolicy + 'static> Media for Ftl<N, G> {
         Ftl::<N, G>::valid_pages(self)
     }
     fn fdp_configure(&mut self, mode: Option<bool>) {
-        Ftl::<N, G>::fdp_configure(self, mode)
+        Ftl::<N, G>::fdp_configure(self, mode);
     }
     fn fdp_mode(&self) -> Option<bool> {
         Ftl::<N, G>::fdp_mode(self)
@@ -225,13 +225,13 @@ impl<N: NandDriver + 'static, G: GcPolicy + 'static> Media for Ftl<N, G> {
         &self.stats
     }
     fn stats_reset(&mut self) {
-        Ftl::<N, G>::stats_reset(self)
+        Ftl::<N, G>::stats_reset(self);
     }
     fn nand_stats(&self) -> &NandStats {
         self.nand.stats()
     }
     fn nand_stats_reset(&mut self) {
-        self.nand.stats_reset()
+        self.nand.stats_reset();
     }
     fn power_cycle(self: Box<Self>) -> AnyMedia {
         AnyMedia::other((*self).power_cycled())
@@ -246,25 +246,25 @@ impl<N: NandDriver + 'static, G: GcPolicy + 'static> Media for Ftl<N, G> {
         Ftl::<N, G>::meta_stats(self)
     }
     fn begin_group(&mut self, n: usize) {
-        Ftl::<N, G>::begin_group(self, n)
+        Ftl::<N, G>::begin_group(self, n);
     }
     fn end_group(&mut self) {
-        Ftl::<N, G>::end_group(self)
+        Ftl::<N, G>::end_group(self);
     }
     fn mount_stats(&self) -> MountStats {
         Ftl::<N, G>::mount_stats(self)
     }
     fn inject_read_errors(&mut self, ppn: u32, bits: u16) {
-        self.nand.inject_read_errors(ppn, bits)
+        self.nand.inject_read_errors(ppn, bits);
     }
     fn inject_program_fail(&mut self, block: usize) {
-        self.nand.inject_program_fail(block)
+        self.nand.inject_program_fail(block);
     }
     fn set_endurance(&mut self, pe_cycles: u32) {
-        self.nand.set_endurance(pe_cycles)
+        self.nand.set_endurance(pe_cycles);
     }
     fn arm_cut(&mut self, n: u32) {
-        self.nand.arm_cut(n)
+        self.nand.arm_cut(n);
     }
     fn cut_gone(&self) -> bool {
         self.nand.cut_gone()
@@ -373,13 +373,13 @@ impl AnyMedia {
         each!(self, m => m.write_die(lba, data, die).await)
     }
     pub async fn peek(&mut self, lba: u32, buf: &mut [u8]) {
-        each!(self, m => m.peek(lba, buf).await)
+        each!(self, m => m.peek(lba, buf).await);
     }
     pub async fn background(&mut self) -> bool {
         each!(self, m => m.background().await)
     }
     pub async fn format_namespace(&mut self, erase: bool) {
-        each!(self, m => m.format_namespace(erase).await)
+        each!(self, m => m.format_namespace(erase).await);
     }
     pub async fn flush_meta(&mut self) -> Result<(), FtlError> {
         each!(self, m => m.flush_meta().await)
@@ -390,7 +390,7 @@ impl AnyMedia {
 
     // ---- the synchronous rest of the trait ----
     pub fn trim(&mut self, lba: u32) {
-        each!(self, m => m.trim(lba))
+        each!(self, m => m.trim(lba));
     }
     pub fn is_mapped(&self, lba: u32) -> bool {
         each!(self, m => m.is_mapped(lba))
@@ -402,7 +402,7 @@ impl AnyMedia {
         each!(self, m => m.bg_needed())
     }
     pub fn set_wl_params(&mut self, enabled: bool, delta: u32, interval: u32) {
-        each!(self, m => m.set_wl_params(enabled, delta, interval))
+        each!(self, m => m.set_wl_params(enabled, delta, interval));
     }
     pub fn free_blocks(&self) -> usize {
         each!(self, m => m.free_blocks())
@@ -423,7 +423,7 @@ impl AnyMedia {
         each!(self, m => m.block_state(gb))
     }
     pub fn fdp_configure(&mut self, mode: Option<bool>) {
-        each!(self, m => m.fdp_configure(mode))
+        each!(self, m => m.fdp_configure(mode));
     }
     pub fn fdp_mode(&self) -> Option<bool> {
         each!(self, m => m.fdp_mode())
@@ -444,7 +444,7 @@ impl AnyMedia {
         each!(self, m => m.stats())
     }
     pub fn stats_reset(&mut self) {
-        each!(self, m => m.stats_reset())
+        each!(self, m => m.stats_reset());
     }
     pub fn nand_stats(&self) -> &NandStats {
         each!(self, m => m.nand_stats())
@@ -453,31 +453,31 @@ impl AnyMedia {
         each!(self, m => m.backend())
     }
     pub fn nand_stats_reset(&mut self) {
-        each!(self, m => m.nand_stats_reset())
+        each!(self, m => m.nand_stats_reset());
     }
     pub fn meta_stats(&self) -> MetaStats {
         each!(self, m => m.meta_stats())
     }
     pub fn begin_group(&mut self, n: usize) {
-        each!(self, m => m.begin_group(n))
+        each!(self, m => m.begin_group(n));
     }
     pub fn end_group(&mut self) {
-        each!(self, m => m.end_group())
+        each!(self, m => m.end_group());
     }
     pub fn mount_stats(&self) -> MountStats {
         each!(self, m => m.mount_stats())
     }
     pub fn inject_read_errors(&mut self, ppn: u32, bits: u16) {
-        each!(self, m => m.inject_read_errors(ppn, bits))
+        each!(self, m => m.inject_read_errors(ppn, bits));
     }
     pub fn inject_program_fail(&mut self, block: usize) {
-        each!(self, m => m.inject_program_fail(block))
+        each!(self, m => m.inject_program_fail(block));
     }
     pub fn set_endurance(&mut self, pe_cycles: u32) {
-        each!(self, m => m.set_endurance(pe_cycles))
+        each!(self, m => m.set_endurance(pe_cycles));
     }
     pub fn arm_cut(&mut self, n: u32) {
-        each!(self, m => m.arm_cut(n))
+        each!(self, m => m.arm_cut(n));
     }
     pub fn cut_gone(&self) -> bool {
         each!(self, m => m.cut_gone())
@@ -513,7 +513,7 @@ impl Media for AnyMedia {
         Box::pin(AnyMedia::write_die(self, lba, data, die))
     }
     fn trim(&mut self, lba: u32) {
-        AnyMedia::trim(self, lba)
+        AnyMedia::trim(self, lba);
     }
     fn peek<'a>(&'a mut self, lba: u32, buf: &'a mut [u8]) -> MFut<'a, ()> {
         Box::pin(AnyMedia::peek(self, lba, buf))
@@ -534,7 +534,7 @@ impl Media for AnyMedia {
         Box::pin(AnyMedia::format_namespace(self, erase))
     }
     fn set_wl_params(&mut self, enabled: bool, delta: u32, interval: u32) {
-        AnyMedia::set_wl_params(self, enabled, delta, interval)
+        AnyMedia::set_wl_params(self, enabled, delta, interval);
     }
     fn free_blocks(&self) -> usize {
         AnyMedia::free_blocks(self)
@@ -555,7 +555,7 @@ impl Media for AnyMedia {
         AnyMedia::block_state(self, gb)
     }
     fn fdp_configure(&mut self, mode: Option<bool>) {
-        AnyMedia::fdp_configure(self, mode)
+        AnyMedia::fdp_configure(self, mode);
     }
     fn fdp_mode(&self) -> Option<bool> {
         AnyMedia::fdp_mode(self)
@@ -576,7 +576,7 @@ impl Media for AnyMedia {
         AnyMedia::stats(self)
     }
     fn stats_reset(&mut self) {
-        AnyMedia::stats_reset(self)
+        AnyMedia::stats_reset(self);
     }
     fn nand_stats(&self) -> &NandStats {
         AnyMedia::nand_stats(self)
@@ -585,7 +585,7 @@ impl Media for AnyMedia {
         AnyMedia::backend(self)
     }
     fn nand_stats_reset(&mut self) {
-        AnyMedia::nand_stats_reset(self)
+        AnyMedia::nand_stats_reset(self);
     }
     fn power_cycle(self: Box<Self>) -> AnyMedia {
         AnyMedia::power_cycle(*self)
@@ -600,25 +600,25 @@ impl Media for AnyMedia {
         AnyMedia::meta_stats(self)
     }
     fn begin_group(&mut self, n: usize) {
-        AnyMedia::begin_group(self, n)
+        AnyMedia::begin_group(self, n);
     }
     fn end_group(&mut self) {
-        AnyMedia::end_group(self)
+        AnyMedia::end_group(self);
     }
     fn mount_stats(&self) -> MountStats {
         AnyMedia::mount_stats(self)
     }
     fn inject_read_errors(&mut self, ppn: u32, bits: u16) {
-        AnyMedia::inject_read_errors(self, ppn, bits)
+        AnyMedia::inject_read_errors(self, ppn, bits);
     }
     fn inject_program_fail(&mut self, block: usize) {
-        AnyMedia::inject_program_fail(self, block)
+        AnyMedia::inject_program_fail(self, block);
     }
     fn set_endurance(&mut self, pe_cycles: u32) {
-        AnyMedia::set_endurance(self, pe_cycles)
+        AnyMedia::set_endurance(self, pe_cycles);
     }
     fn arm_cut(&mut self, n: u32) {
-        AnyMedia::arm_cut(self, n)
+        AnyMedia::arm_cut(self, n);
     }
     fn cut_gone(&self) -> bool {
         AnyMedia::cut_gone(self)

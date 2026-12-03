@@ -40,7 +40,7 @@ impl<'d, D: embassy_usb::driver::Driver<'d>> UsbSerial for embassy_usb::class::c
         self.max_packet_size() as usize
     }
     async fn wait_connection(&mut self) {
-        embassy_usb::class::cdc_acm::CdcAcmClass::wait_connection(self).await
+        embassy_usb::class::cdc_acm::CdcAcmClass::wait_connection(self).await;
     }
     async fn read_packet(&mut self, buf: &mut [u8]) -> Result<usize, IoError> {
         embassy_usb::class::cdc_acm::CdcAcmClass::read_packet(self, buf).await.map_err(|_| IoError)

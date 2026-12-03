@@ -50,10 +50,10 @@ pub trait PowerFailSignal {
 
 impl<T: PowerFailSignal + ?Sized> PowerFailSignal for &mut T {
     async fn wait_fail(&mut self) {
-        (**self).wait_fail().await
+        (**self).wait_fail().await;
     }
     fn held_up(&mut self, r: &PlpReport) {
-        (**self).held_up(r)
+        (**self).held_up(r);
     }
 }
 

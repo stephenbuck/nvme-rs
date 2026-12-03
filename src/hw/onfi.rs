@@ -864,16 +864,16 @@ pub trait NandChip {
 
 impl NandChip for SimChip {
     fn cmd(&mut self, c: u8) {
-        SimChip::cmd(self, c)
+        SimChip::cmd(self, c);
     }
     fn addr(&mut self, a: &[u8]) {
-        SimChip::addr(self, a)
+        SimChip::addr(self, a);
     }
     fn data_in(&mut self, d: &[u8]) {
-        SimChip::data_in(self, d)
+        SimChip::data_in(self, d);
     }
     fn data_out(&mut self, o: &mut [u8]) {
-        SimChip::data_out(self, o)
+        SimChip::data_out(self, o);
     }
     fn status(&self) -> u8 {
         SimChip::status(self)
@@ -882,13 +882,13 @@ impl NandChip for SimChip {
         SimChip::power_cut(self)
     }
     fn arm_cut(&mut self, n: u32) {
-        SimChip::arm_cut(self, n)
+        SimChip::arm_cut(self, n);
     }
     fn power_gone(&mut self) {
-        SimChip::power_gone(self)
+        SimChip::power_gone(self);
     }
     fn power_on(&mut self) {
-        SimChip::power_on(self)
+        SimChip::power_on(self);
     }
     fn peek(&self, blk: usize, page: usize, data: &mut [u8], spare: &mut [u8]) -> bool {
         SimChip::peek(self, blk, page, data, spare);
@@ -898,12 +898,12 @@ impl NandChip for SimChip {
         SimChip::pe_cycles(self, blk)
     }
     fn inject_read_errors(&mut self, blk: usize, page: usize, bits: u16) {
-        SimChip::inject_read_errors(self, blk, page, bits)
+        SimChip::inject_read_errors(self, blk, page, bits);
     }
     fn inject_program_fail(&mut self, blk: usize) {
-        SimChip::inject_program_fail(self, blk)
+        SimChip::inject_program_fail(self, blk);
     }
     fn set_endurance(&mut self, pe: u32) {
-        SimChip::set_endurance(self, pe)
+        SimChip::set_endurance(self, pe);
     }
 }

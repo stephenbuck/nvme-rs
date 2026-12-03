@@ -85,13 +85,13 @@ impl KvState {
     }
     #[allow(clippy::unit_arg)]
     pub fn restore(&self, p: KvPersist) {
-        self.be.restore(p.0)
+        self.be.restore(p.0);
     }
     /// Keep the namespaces' databases in `dir` (kept, never removed): a drive on files puts them beside its flash image.  Before the
     /// store is first mounted.
     #[cfg(all(feature = "kv-redb-file", not(any(feature = "kv-stub", feature = "kv-nand", feature = "kv-redb-mem"))))]
     pub fn use_dir(&self, dir: impl Into<std::path::PathBuf>) {
-        self.be.restore(Some(super::redb::RedbDir::at(dir)))
+        self.be.restore(Some(redb::RedbDir::at(dir)));
     }
     pub fn mounted(&self) -> bool {
         self.be.mounted()
@@ -166,7 +166,7 @@ pub fn build_kv_identify_namespace(nuse: u64) -> Vec<u8> {
 
 /// build_kv_identify_namespace into `out` (zero filled, at least 4096 bytes): the factory namespace.
 pub fn write_kv_identify_namespace(nuse: u64, out: &mut [u8]) {
-    write_kv_identify_namespace_of(KV_CAPACITY, 0, nuse, out)
+    write_kv_identify_namespace_of(KV_CAPACITY, 0, nuse, out);
 }
 
 /// Identify Namespace (CSI 01h) of a KV namespace of `cap` bytes, generation `gen`, into `out` (zero filled, at least 4096 bytes).
@@ -263,7 +263,7 @@ use crate::controller::fw::{fail, IoRes};
 impl Ssd {
     /// Get the store ready for the namespace in the table (at start-up; again, as a no-op, before every command).
     pub(crate) async fn kv_mount(&self) {
-        self.nvme.kv.be.mount(self).await
+        self.nvme.kv.be.mount(self).await;
     }
 
     /// Format NVM of the KV namespace / Sanitize: delete every key.
@@ -281,7 +281,7 @@ impl Ssd {
     /// The namespace is being deleted.
     pub(crate) async fn kv_stop(&self) {
         self.nvme.kv.ednek.set(false);
-        self.nvme.kv.be.stop(self).await
+        self.nvme.kv.be.stop(self).await;
     }
 
     /// Persist the EDNEK setting (after Set Features); the command completes when it is durable.
@@ -444,7 +444,7 @@ impl Ssd {
 
     pub(crate) fn kv_identify_ns(&self, b: &mut [u8]) {
         if let Some(g) = self.ns.kv() {
-            write_kv_identify_namespace_of(g.cap, self.ns.kv_gen(), self.nvme.kv.bytes_used(), b)
+            write_kv_identify_namespace_of(g.cap, self.ns.kv_gen(), self.nvme.kv.bytes_used(), b);
         }
     }
 

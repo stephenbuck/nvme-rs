@@ -65,7 +65,7 @@ impl CidMap {
     }
     fn insert(&mut self, k: (bool, u16), q: usize) {
         let same = self.e.iter().position(|s| matches!(s, Some((a, c, _)) if (*a, *c) == k));
-        if let Some(i) = same.or_else(|| self.e.iter().position(|s| s.is_none())) {
+        if let Some(i) = same.or_else(|| self.e.iter().position(Option::is_none)) {
             self.e[i] = Some((k.0, k.1, q));
         } // (a full table cannot happen with a well-behaved host: more commands than queue slots)
     }

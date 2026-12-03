@@ -174,7 +174,7 @@ impl<'a> FabricsPort<'a> {
         let ssd = Rc::new(self.primary.add_controller()?);
         let ix = ssd.cix;
         let mut v = self.dynamic.borrow_mut();
-        let slot = match v.iter().position(|d| d.is_none()) {
+        let slot = match v.iter().position(Option::is_none) {
             Some(i) => i,
             None => {
                 v.push(None);
@@ -348,7 +348,7 @@ impl<'a> FabricsPort<'a> {
                 if pre.len() < 8 {
                     return Ok(());
                 }
-                let plen = crate::util::bytes::get_u32(pre, 4) as usize;
+                let plen = get_u32(pre, 4) as usize;
                 if !(8..=4096 + 1024 + 256).contains(&plen) {
                     // not a PDU we can frame: the primary rejects it
                     core::mem::take(pre)

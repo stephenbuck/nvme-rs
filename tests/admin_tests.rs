@@ -406,7 +406,7 @@ fn io_queue_create_delete() {
         assert_eq!(ssd.submit_on(99, Op::Read, 0, 1, hb).unwrap_err(), HostError::NoSuchQueue);
 
         // validation
-        let st = |c: nvme_rs::AdminCqe| c.status;
+        let st = |c: AdminCqe| c.status;
         assert_eq!(st(ssd.admin(AdminCmd::create_io_cq(0, 8, mem, true, 0)).await), NvmeStatus::INVALID_QID);
         let too_big = MAX_IO_QUEUES as u16 + 1;
         assert_eq!(st(ssd.admin(AdminCmd::create_io_cq(too_big, 8, mem, true, 1)).await), NvmeStatus::INVALID_QID);

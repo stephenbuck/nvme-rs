@@ -257,7 +257,7 @@ mod file {
 /// `ssd-dump pmr` knows the image size by its own constant (the binary does not link the library): they must agree.
 #[test]
 fn ssd_dump_uses_the_same_region_size() {
-    assert_eq!(nvme_rs::pmr::PMR_SIZE, 128 * 1024);
+    assert_eq!(PMR_SIZE, 128 * 1024);
     let src = include_str!("../src/bin/ssd_dump.rs");
     assert!(src.contains("const PMR_BYTES: usize = 128 * 1024;"));
 }

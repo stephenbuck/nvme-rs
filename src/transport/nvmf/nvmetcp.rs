@@ -692,16 +692,16 @@ impl Ssd {
                     (REG_CSTS, false) => reply(self, NvmeStatus::SUCCESS, c.disc_cc.get() & CC_EN, 0), // RDY follows EN at once
                     _ => {
                         let (st, v) = self.fabric_property_get(sqe);
-                        reply(self, st, v as u32, (v >> 32) as u32)
+                        reply(self, st, v as u32, (v >> 32) as u32);
                     }
                 }
             }
             FC_PROPERTY_SET => {
                 if sqe[40] & 7 == 0 && le32(sqe, 48) == REG_CC {
                     c.disc_cc.set(le64(sqe, 56) as u32);
-                    reply(self, NvmeStatus::SUCCESS, 0, 0)
+                    reply(self, NvmeStatus::SUCCESS, 0, 0);
                 } else {
-                    reply(self, NvmeStatus::INVALID_FIELD, 0, 0)
+                    reply(self, NvmeStatus::INVALID_FIELD, 0, 0);
                 }
             }
             _ => {
@@ -856,7 +856,7 @@ impl Ssd {
                 }
                 None => {}
             }
-        } else if authed && c.auth.borrow().as_ref().is_some_and(|a| a.done()) {
+        } else if authed && c.auth.borrow().as_ref().is_some_and(auth::AuthSt::done) {
             t.bump(|s| s.auth_ok += 1);
         }
     }

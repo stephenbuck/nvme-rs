@@ -143,7 +143,7 @@ impl Ssd {
             return Err(c.status);
         }
         let d = self.host_copy_out(buf, 4096);
-        let u32_at = |o: usize| crate::util::bytes::get_u32(&d, o);
+        let u32_at = |o: usize| get_u32(&d, o);
         let mut log = LbaStatusLog { generation: u32_at(0), namespaces: Vec::new() };
         let mut at = 16;
         for _ in 0..u32_at(4) {
@@ -151,7 +151,7 @@ impl Ssd {
             at += 16;
             let mut r = Vec::new();
             for _ in 0..n {
-                r.push((crate::util::bytes::get_u64(&d, at), u32_at(at + 8)));
+                r.push((get_u64(&d, at), u32_at(at + 8)));
                 at += 16;
             }
             log.namespaces.push((id, r));
@@ -286,8 +286,8 @@ impl Ssd {
         for i in 0..n {
             let o = 16 + i * 16;
             runs.push(LbaStatusDesc {
-                slba: crate::util::bytes::get_u64(&d, o),
-                nlb: crate::util::bytes::get_u32(&d, o + 8),
+                slba: get_u64(&d, o),
+                nlb: get_u32(&d, o + 8),
                 status: d[o + 13],
             });
         }

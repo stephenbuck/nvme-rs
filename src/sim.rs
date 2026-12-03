@@ -92,7 +92,7 @@ pub fn advance_to_next() -> bool {
         let mut s = s.borrow_mut();
         let next = s.alarms.iter().map(|a| a.at).min()?;
         STATS.with(|t| t.set(SimStats { jumps: t.get().jumps + 1, ..t.get() }));
-        if PACED.with(|p| p.get()) && next > s.now {
+        if PACED.with(core::cell::Cell::get) && next > s.now {
             // ticks are microseconds (embassy-time `tick-hz-1_000_000`); cap one sleep so a far alarm cannot stall a socket
             let us = (next - s.now).min(2_000);
             std::thread::sleep(std::time::Duration::from_micros(us));
@@ -127,7 +127,7 @@ pub fn advance_to_next() -> bool {
 
 /// This thread's counters since the last [`reset_stats`].
 pub fn stats() -> SimStats {
-    STATS.with(|t| t.get())
+    STATS.with(core::cell::Cell::get)
 }
 
 /// Zero this thread's counters.
@@ -167,7 +167,7 @@ std::thread_local! {
 /// A spawner for the executor of the [`run`] in progress on this thread: tasks spawned through it run on the virtual clock next to
 /// the root future.  Panics outside [`run`].
 pub fn spawner() -> Spawner {
-    EXECUTOR.with(|e| e.get()).expect("sim::spawner() called outside sim::run").spawner()
+    EXECUTOR.with(core::cell::Cell::get).expect("sim::spawner() called outside sim::run").spawner()
 }
 
 /// Drive `fut` to completion on virtual time.

@@ -106,9 +106,8 @@ impl Ssd {
 /// worker returns at once.
 pub async fn nor_worker<F: NorFlash>(node: &'static TaskNode, ssd: &'static Ssd, flash: &mut Option<F>) {
     let Some(f) = flash.take() else { return };
-    let mut st = match ssd.nor_boot(f).await {
-        Ok(s) => s,
-        Err(_) => return,
+    let Ok(mut st) = ssd.nor_boot(f).await else {
+        return;
     };
     node.set_ready();
     let _ = node.run_cancellable(ssd.nor_service(&mut st)).await;

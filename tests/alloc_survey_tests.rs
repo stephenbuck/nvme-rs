@@ -48,17 +48,27 @@ fn note() {
     });
 }
 
+// SAFETY: every method forwards to an allocator that meets `GlobalAlloc`\'s contract and only counts what it returns.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        note();
-        System.alloc(l)
+        // SAFETY: the caller upholds `GlobalAlloc`'s contract for this call, and it is passed on unchanged.
+        unsafe {
+            note();
+            System.alloc(l)
+        }
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        System.dealloc(p, l)
+        // SAFETY: the caller upholds `GlobalAlloc`'s contract for this call, and it is passed on unchanged.
+        unsafe {
+            System.dealloc(p, l);
+        }
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-        note();
-        System.realloc(p, l, n)
+        // SAFETY: the caller upholds `GlobalAlloc`'s contract for this call, and it is passed on unchanged.
+        unsafe {
+            note();
+            System.realloc(p, l, n)
+        }
     }
 }
 
@@ -164,7 +174,7 @@ fn queued_executes_allocate_once_each_and_the_parked_list_does_not_grow() {
             ssd.wait(x).await;
         }
         ON.with(|o| o.set(false));
-        let first = FW_COUNT.with(|c| c.get());
+        let first = FW_COUNT.with(Cell::get);
         FW_COUNT.with(|c| c.set(0));
         ON.with(|o| o.set(true));
         let t = burst(20);
@@ -172,7 +182,7 @@ fn queued_executes_allocate_once_each_and_the_parked_list_does_not_grow() {
             ssd.wait(x).await;
         }
         ON.with(|o| o.set(false));
-        (first, FW_COUNT.with(|c| c.get()))
+        (first, FW_COUNT.with(Cell::get))
     }));
     eprintln!("SURVEY 20 queued Executes: first burst {first} firmware allocations, second burst {second}");
     // Measured: one allocation per Execute, from `Ssd::staging` (a `to_vec` of the worker staging buffer).  The parked list itself

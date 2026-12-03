@@ -313,7 +313,7 @@ fn vnd_otp_program(ssd: &Ssd, c: &VendorReq, _: &mut [u8]) -> VendorDone {
     }
     let mut last = 0;
     for i in 0..n {
-        let m = crate::util::bytes::get_u32(c.data_in, i * 4);
+        let m = get_u32(c.data_in, i * 4);
         match ssd.nvme.otp.program(first + i, m) {
             Ok(v) => last = v,
             Err(e) => return VendorDone::err(otp_status(e)),
@@ -432,7 +432,7 @@ pub(crate) fn write_vendor_stats(ssd: &Ssd, b: &mut [u8; 128]) {
 }
 
 pub fn parse_vendor_stats(b: &[u8]) -> VendorStatsPage {
-    let q = |i: usize| crate::util::bytes::get_u64(b, 8 + i * 8);
+    let q = |i: usize| get_u64(b, 8 + i * 8);
     VendorStatsPage {
         version: get_u32(b, 0),
         reads: q(0),
@@ -460,12 +460,9 @@ impl Ssd {
     pub(crate) async fn vendor_admin(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {
         let v = &self.nvme.vendor;
         let h = v.admin.borrow().get(&cmd.opcode).map(|e| e.0);
-        let h = match h {
-            Some(h) => h,
-            None => {
-                v.bump(|s| s.unknown += 1);
-                return (NvmeStatus::INVALID_OPCODE, 0);
-            }
+        let Some(h) = h else {
+            v.bump(|s| s.unknown += 1);
+            return (NvmeStatus::INVALID_OPCODE, 0);
         };
         let dir = cmd.opcode & 3;
         let len = cmd.cdw10 as u64 * 4;
@@ -534,12 +531,9 @@ impl Ssd {
         let opcode = (sqe.cdw[0] & 0xFF) as u8;
         let fail = |s: NvmeStatus| (Status::Other(s), 0u64, 0u64);
         let h = v.io.borrow().get(&opcode).map(|e| e.0);
-        let h = match h {
-            Some(h) => h,
-            None => {
-                v.bump(|s| s.unknown += 1);
-                return fail(NvmeStatus::INVALID_OPCODE);
-            }
+        let Some(h) = h else {
+            v.bump(|s| s.unknown += 1);
+            return fail(NvmeStatus::INVALID_OPCODE);
         };
         if sqe.nsid != 0 && sqe.nsid != NSID_ALL && ns_csi(self.nvme.version, sqe.nsid).is_none() {
             v.bump(|s| s.errors += 1);

@@ -92,7 +92,7 @@ fn uncorrectable_survives_power_cycle_and_is_cleared_by_format() {
     let ssd = ssd.power_cycle();
     run(&ssd, async {
         assert_eq!(get(&ssd, 9, hb).await, Err(Status::MediaError));
-        assert!(ssd.admin(nvme_rs::AdminCmd::format_nvm(NSID_ALL, 0, 0)).await.status.is_success());
+        assert!(ssd.admin(AdminCmd::format_nvm(NSID_ALL, 0, 0)).await.status.is_success());
         assert_eq!(get(&ssd, 9, hb).await, Ok(0));
     });
 }

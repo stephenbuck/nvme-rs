@@ -749,9 +749,8 @@ impl Ssd {
 
     /// Deliver page `i` once it is ready.  `None` = nothing to do.
     async fn read_page(&self, id: usize, pages: &PageList, i: usize, ready: Option<u64>) -> bool {
-        let t = match ready {
-            Some(t) => t,
-            None => return true,
+        let Some(t) = ready else {
+            return true;
         };
         sleep_until_ns(t).await;
         let d = pages.descs_out(i * PAGE_SIZE, PAGE_SIZE, self.buf_dev(id) + (i * PAGE_SIZE) as u64);
@@ -894,7 +893,7 @@ impl Ssd {
 
     /// Post the completion (the "interrupt"), update stats, kick background work.
     async fn complete(&self, sqe: &Sqe, status: Status, t_complete: u64) {
-        self.complete_r(sqe, status, t_complete, 0).await
+        self.complete_r(sqe, status, t_complete, 0).await;
     }
 
     /// `complete` with a command specific result (CQE DW0-1).

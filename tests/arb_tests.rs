@@ -13,7 +13,7 @@ use common::run;
 /// Submit `n` one-block reads on each queue in `qs` (nothing is dispatched until the caller awaits), then wait.
 async fn burst(ssd: &Ssd, qs: &[u16], n: u32) {
     let v: Vec<(u16, u32)> = qs.iter().map(|&q| (q, n)).collect();
-    burst_n(ssd, &v).await
+    burst_n(ssd, &v).await;
 }
 
 /// `(queue, count)` pairs; at most 15 per queue and 31 in all.

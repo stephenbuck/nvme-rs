@@ -47,7 +47,7 @@ impl Media for Spy {
     }
     fn trim(&mut self, lba: u32) {
         self.n.borrow_mut().trims += 1;
-        self.inner.trim(lba)
+        self.inner.trim(lba);
     }
     fn peek<'a>(&'a mut self, lba: u32, buf: &'a mut [u8]) -> MFut<'a, ()> {
         Media::peek(&mut self.inner, lba, buf)
@@ -70,7 +70,7 @@ impl Media for Spy {
         Media::format_namespace(&mut self.inner, erase)
     }
     fn set_wl_params(&mut self, enabled: bool, delta: u32, interval: u32) {
-        self.inner.set_wl_params(enabled, delta, interval)
+        self.inner.set_wl_params(enabled, delta, interval);
     }
     fn free_blocks(&self) -> usize {
         self.inner.free_blocks()
@@ -82,7 +82,7 @@ impl Media for Spy {
         self.inner.valid_pages()
     }
     fn fdp_configure(&mut self, mode: Option<bool>) {
-        self.inner.fdp_configure(mode)
+        self.inner.fdp_configure(mode);
     }
     fn fdp_mode(&self) -> Option<bool> {
         self.inner.fdp_mode()
@@ -103,13 +103,13 @@ impl Media for Spy {
         self.inner.stats()
     }
     fn stats_reset(&mut self) {
-        self.inner.stats_reset()
+        self.inner.stats_reset();
     }
     fn nand_stats(&self) -> &NandStats {
         self.inner.nand_stats()
     }
     fn nand_stats_reset(&mut self) {
-        self.inner.nand_stats_reset()
+        self.inner.nand_stats_reset();
     }
     fn power_cycle(self: Box<Self>) -> AnyMedia {
         let Spy { inner, n } = *self;

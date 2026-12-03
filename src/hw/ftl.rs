@@ -665,12 +665,9 @@ impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
     pub async fn read(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), FtlError> {
         assert!((lba as usize) < FTL_LBAS);
         self.stats.host_reads += 1;
-        let ppn = match self.l2p.get(lba as usize) {
-            Some(p) => p,
-            None => {
-                buf[..PAGE_SIZE].fill(0);
-                return Ok(());
-            }
+        let Some(ppn) = self.l2p.get(lba as usize) else {
+            buf[..PAGE_SIZE].fill(0);
+            return Ok(());
         };
         let r = self.nand.read(ppn, buf).await;
         let gb = ppn_to_gb(ppn);

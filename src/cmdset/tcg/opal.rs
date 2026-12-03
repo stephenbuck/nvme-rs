@@ -818,7 +818,7 @@ impl Opal {
                 ace_wr: &self.ace_wr,
             },
         }
-        .encode_into(v)
+        .encode_into(v);
     }
 
     /// The TPer a durable record describes (factory state for what it leaves out); `None` if the record is not one this build reads.
@@ -871,7 +871,7 @@ impl OpalState {
     }
     /// The record, appended to `v` (no allocation when `v` has [`DURABLE_MAX`] bytes to spare).
     pub(crate) fn durable_into(&self, v: &mut Vec<u8>) {
-        self.inner.borrow().durable_into(v)
+        self.inner.borrow().durable_into(v);
     }
     /// Take the state from a record read at boot, as after a power cycle.  `false` (and nothing changes) if the record cannot be read.
     pub(crate) fn restore_durable(&self, b: &[u8]) -> bool {
@@ -1225,12 +1225,12 @@ impl Ssd {
             // the namespaces of the other command sets lose everything they hold
             match nsid {
                 #[cfg(feature = "cs")]
-                crate::nvme::NSID_COMPUTE => self.nvme.cs.erase_programs(),
+                NSID_COMPUTE => self.nvme.cs.erase_programs(),
                 #[cfg(feature = "cs")]
-                crate::nvme::NSID_SLM => self.nvme.cs.erase_slm(),
+                NSID_SLM => self.nvme.cs.erase_slm(),
                 #[cfg(not(feature = "cs"))]
                 crate::nvme::NSID_COMPUTE | crate::nvme::NSID_SLM => {}
-                crate::nvme::NSID_KV => {
+                NSID_KV => {
                     let _ = self.kv_clear().await;
                 }
                 _ => {
@@ -1259,7 +1259,7 @@ impl Ssd {
         let o = self.opal.inner.borrow();
         o.active
             && o.ranges.iter().enumerate().any(|(i, r)| {
-                (nsid == crate::nvme::NSID_ALL || r.nsid == nsid) && ns_slot(r.nsid).is_some() && r.wle && r.wl && (row_global_ns(i).is_some() || r.len > 0)
+                (nsid == NSID_ALL || r.nsid == nsid) && ns_slot(r.nsid).is_some() && r.wle && r.wl && (row_global_ns(i).is_some() || r.len > 0)
             })
     }
 
@@ -1761,9 +1761,8 @@ fn set_method(o: &mut Opal, uid: u64, vals: &[(u64, V)], sizes: &NsSizes) -> Res
 
 /// Run one method inside the open session.  Returns (result tokens, method status).
 fn method_call(o: &mut Opal, inv: u64, method: u64, args: &[V], sizes: &NsSizes, erase: &mut Erase) -> (Vec<u8>, u8) {
-    let s = match o.session.clone() {
-        Some(s) => s,
-        None => return (vec![], MS_FAIL),
+    let Some(s) = o.session.clone() else {
+        return (vec![], MS_FAIL);
     };
     let fail = |st: u8| (Vec::new(), st);
     match method {

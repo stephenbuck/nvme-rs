@@ -159,7 +159,7 @@ impl DirState {
     }
     fn total(&self) -> (u16, u16) {
         let m = self.shared.ns.borrow();
-        (m.values().map(|s| s.alloc).sum(), m.values().map(|s| s.open_count()).sum())
+        (m.values().map(|s| s.alloc).sum(), m.values().map(NsStreams::open_count).sum())
     }
 }
 

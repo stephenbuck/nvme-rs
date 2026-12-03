@@ -128,14 +128,14 @@ impl Default for FeatState {
             hctm: 0,
             noppme: false,
             plm_enabled: false,
-            plm_window: crate::plm::WINDOW_NONE,
+            plm_window: plm::WINDOW_NONE,
             lsiri: 0,
             lsipi: 0,
             ndas: false,
             eg_warn_enable: 0,
             iocs_index: 0,
             spinup: false,
-            pls_mode: crate::power_loss::PLS_OFF,
+            pls_mode: power_loss::PLS_OFF,
         }
     }
 }
@@ -244,12 +244,12 @@ pub(crate) fn misc_set(f: &mut FeatState, fid: u8, cmd: &AdminCmd) -> bool {
 }
 
 #[cfg(feature = "host")]
-impl crate::system::Ssd {
-    pub async fn set_misc_feature(&self, fid: u8, cdw11: u32, cdw12: u32) -> crate::nvme::NvmeStatus {
+impl Ssd {
+    pub async fn set_misc_feature(&self, fid: u8, cdw11: u32, cdw12: u32) -> NvmeStatus {
         self.admin(AdminCmd { cdw12, ..AdminCmd::set_features(fid, cdw11, false) }).await.status
     }
 
-    pub async fn get_misc_feature(&self, fid: u8, cdw11: u32) -> Result<u32, crate::nvme::NvmeStatus> {
+    pub async fn get_misc_feature(&self, fid: u8, cdw11: u32) -> Result<u32, NvmeStatus> {
         let c = self.admin(AdminCmd { cdw11, ..AdminCmd::get_features(fid, 0) }).await;
         if c.status.is_success() { Ok(c.dw0) } else { Err(c.status) }
     }
@@ -2302,7 +2302,7 @@ impl Drop for PageWipe<'_> {
     fn drop(&mut self) {
         // (skipped only if `mem` is borrowed at this very moment, which no caller does)
         if let Ok(mut m) = self.ssd.mem.try_borrow_mut() {
-            crate::types::wipe(&mut m.dev[self.off..self.off + self.len]);
+            wipe(&mut m.dev[self.off..self.off + self.len]);
         }
     }
 }

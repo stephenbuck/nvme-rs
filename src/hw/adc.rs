@@ -302,7 +302,7 @@ impl Ssd {
                     None => {
                         let codes_f = cfg.codes as f64;
                         let rail = avg < ADC_RAIL_MARGIN as f64 || avg > codes_f - 1.0 - ADC_RAIL_MARGIN as f64;
-                        self.adc.bad(rail)
+                        self.adc.bad(rail);
                     }
                 }
             }

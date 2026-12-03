@@ -76,10 +76,10 @@ fn a_write_ending_on_a_packet_boundary_is_closed_with_a_zero_length_packet() {
         let mut io = UsbConsole::<_, 64>::new(&ssd, &mut dev);
         io.write_all(&[b'x'; 64]).await.unwrap();
         let p = host.host_take_packets();
-        assert_eq!(p.iter().map(|x| x.len()).collect::<Vec<_>>(), vec![64, 0], "one full packet, then the ZLP");
+        assert_eq!(p.iter().map(Vec::len).collect::<Vec<_>>(), vec![64, 0], "one full packet, then the ZLP");
         io.write_all(&[b'y'; 100]).await.unwrap();
         let p = host.host_take_packets();
-        assert_eq!(p.iter().map(|x| x.len()).collect::<Vec<_>>(), vec![64, 36], "a short last packet needs no ZLP");
+        assert_eq!(p.iter().map(Vec::len).collect::<Vec<_>>(), vec![64, 36], "a short last packet needs no ZLP");
         io.write_all(&[]).await.unwrap();
         assert!(host.host_take_packets().is_empty(), "nothing to send");
     });

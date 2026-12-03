@@ -634,7 +634,7 @@ fn smart_from_bytes(b: &[u8]) -> Option<Smart> {
     if b.len() != 78 || b[0] != 1 {
         return None;
     }
-    let q = |i: usize| crate::util::bytes::get_u64(b, 1 + i * 8);
+    let q = |i: usize| get_u64(b, 1 + i * 8);
     Some(Smart {
         host_reads: q(0),
         host_writes: q(1),

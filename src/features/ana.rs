@@ -376,8 +376,8 @@ impl Ssd {
         }
         let b = self.host_copy_out(buf, 4096);
         let ng = u16::from_le_bytes([b[8], b[9]]) as usize;
-        let rd32 = |o: usize| crate::util::bytes::get_u32(&b, o);
-        let rd64 = |o: usize| crate::util::bytes::get_u64(&b, o);
+        let rd32 = |o: usize| get_u32(&b, o);
+        let rd64 = |o: usize| get_u64(&b, o);
         let mut groups = Vec::new();
         let mut pos = 16;
         for _ in 0..ng {
@@ -412,8 +412,8 @@ impl Ssd {
     /// Read the Reachability Group log (1Ah).
     pub async fn reach_groups(&self) -> Result<ReachGroups, NvmeStatus> {
         let b = self.reach_page(LID_REACH_GROUP).await?;
-        let rd32 = |o: usize| crate::util::bytes::get_u32(&b, o);
-        let rd64 = |o: usize| crate::util::bytes::get_u64(&b, o);
+        let rd32 = |o: usize| get_u32(&b, o);
+        let rd64 = |o: usize| get_u64(&b, o);
         let (mut pos, mut v) = (16, Vec::new());
         for _ in 0..u16::from_le_bytes([b[8], b[9]]) {
             let n = rd32(pos + 4) as usize;
@@ -426,8 +426,8 @@ impl Ssd {
     /// Read the Reachability Association log (1Bh).
     pub async fn reach_assocs(&self) -> Result<ReachAssocs, NvmeStatus> {
         let b = self.reach_page(LID_REACH_ASSOC).await?;
-        let rd32 = |o: usize| crate::util::bytes::get_u32(&b, o);
-        let rd64 = |o: usize| crate::util::bytes::get_u64(&b, o);
+        let rd32 = |o: usize| get_u32(&b, o);
+        let rd64 = |o: usize| get_u64(&b, o);
         let (mut pos, mut v) = (16, Vec::new());
         for _ in 0..u16::from_le_bytes([b[8], b[9]]) {
             let n = rd32(pos + 4) as usize;

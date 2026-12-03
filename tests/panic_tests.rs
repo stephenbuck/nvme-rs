@@ -115,7 +115,7 @@ fn a_write_cut_short_leaves_no_record_or_a_complete_one() {
             sim::run(ssd.drive_with_nor(f.clone(), async { found = ssd.panic_last() })).unwrap();
             found
         };
-        let line = found.as_ref().map(|p| p.line());
+        let line = found.as_ref().map(PanicRecord::line);
         match found {
             None => seen_none = true,
             Some(p) => {

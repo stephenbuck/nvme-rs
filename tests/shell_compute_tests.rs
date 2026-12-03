@@ -40,7 +40,7 @@ fn run_device_programs_on_ranges_and_sets() {
         assert!(r.contains("returned 2 "), "{r}");
         let n = ssd.shell_exec("compute set new 0:4,4:4").await;
         assert!(n.contains("range set"), "{n}");
-        let id: String = n.chars().filter(|c| c.is_ascii_digit()).collect();
+        let id: String = n.chars().filter(char::is_ascii_digit).collect();
         let l = ssd.shell_exec("compute set list").await;
         assert!(l.contains("1 range set"), "{l}");
         let r = ssd.shell_exec(&format!("compute run sum32 set:{id}")).await;

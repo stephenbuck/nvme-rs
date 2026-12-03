@@ -173,7 +173,7 @@ impl SqeWire {
     }
     /// PRP entry 2 (bytes 32-39).
     pub fn prp2(&self) -> u64 {
-        U64::read_from_bytes(&self.as_bytes()[32..40]).map_or(0, |v| v.get())
+        U64::read_from_bytes(&self.as_bytes()[32..40]).map_or(0, zerocopy::U64::get)
     }
 }
 

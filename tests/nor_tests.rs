@@ -165,7 +165,7 @@ fn power_cut_at_every_step() {
             assert_eq!(s.get(6), Some(&b"written once, never updated"[..]), "cut {n}: a record that was only in the oldest sector was lost");
             for k in 0..KEYS {
                 let want_lo = acked[k as usize];
-                let got = s.get(k).map(|b| b.to_vec());
+                let got = s.get(k).map(<[u8]>::to_vec);
                 match got {
                     None => assert_eq!(want_lo, 0, "cut {n}: key {k} lost (acked v{want_lo})"),
                     Some(b) => {

@@ -21,7 +21,8 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
         static VT: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
         RawWaker::new(std::ptr::null(), &VT)
     }
-    let w = unsafe { Waker::from_raw(raw()) }; // test helper: a waker that does nothing; its vtable functions ignore the (null) data pointer
+    // SAFETY: a waker that does nothing: every vtable function ignores the (null) data pointer, so no contract on it can break.
+    let w = unsafe { Waker::from_raw(raw()) };
     let mut cx = Context::from_waker(&w);
     let mut f = Box::pin(f);
     loop {

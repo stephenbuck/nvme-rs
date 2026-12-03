@@ -119,7 +119,7 @@ impl core::ops::DerefMut for DescChain {
     }
 }
 
-impl core::iter::FromIterator<DmaDesc> for DescChain {
+impl FromIterator<DmaDesc> for DescChain {
     fn from_iter<I: IntoIterator<Item = DmaDesc>>(it: I) -> Self {
         let mut c = Self::new();
         for d in it {
@@ -220,7 +220,7 @@ impl BusMemory {
             ext_host: false,
             host: vec![0; HOST_MEM_SIZE],
             dev: vec![0; DEV_DRAM_SIZE],
-            cmb: vec![0; if cfg!(feature = "cmb") { crate::config::CMB_SIZE } else { 0 }],
+            cmb: vec![0; if cfg!(feature = "cmb") { CMB_SIZE } else { 0 }],
             cmb_base: 0,
             cmb_on: false,
             cmb_rds: false,
@@ -259,13 +259,11 @@ impl BusMemory {
     /// Bus-to-bus copy through `dma`.  Returns `false` (bus error) if either range is unmapped, or the CMB may not be used
     /// that way (RDS / WDS).
     pub fn copy(&mut self, src: u64, dst: u64, len: usize, dma: &mut dyn DmaCopy) -> bool {
-        let (sr, so) = match self.locate(src, len) {
-            Some(x) => x,
-            None => return false,
+        let Some((sr, so)) = self.locate(src, len) else {
+            return false;
         };
-        let (dr, d_o) = match self.locate(dst, len) {
-            Some(x) => x,
-            None => return false,
+        let Some((dr, d_o)) = self.locate(dst, len) else {
+            return false;
         };
         let (s_cmb, d_cmb) = (matches!(sr, Region::Cmb), matches!(dr, Region::Cmb));
         // Command data in the CMB: writing it needs RDS (a Read command's data), reading it WDS.

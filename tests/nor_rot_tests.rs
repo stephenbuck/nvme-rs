@@ -120,9 +120,9 @@ fn a_cut_during_the_first_signed_commit_leaves_no_half_image() {
             break;
         }
         if kept {
-            present += 1
+            present += 1;
         } else {
-            absent += 1
+            absent += 1;
         }
     }
     let ended = ended.expect("the commit never completed within 400 steps");
@@ -158,7 +158,7 @@ fn a_cut_during_a_replacing_signed_commit_never_mixes_two_images() {
             Some(h) if h == sha256(&p1) => old += 1,
             Some(h) => {
                 assert_eq!(h, sha256(&p2));
-                new += 1
+                new += 1;
             }
         }
         if done {

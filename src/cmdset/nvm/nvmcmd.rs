@@ -38,7 +38,7 @@ pub struct DsmRange {
     pub slba: u64,
 }
 const _: () = {
-    assert!(core::mem::size_of::<DsmRange>() == 16);
+    assert!(size_of::<DsmRange>() == 16);
     assert!(core::mem::offset_of!(DsmRange, attrs) == 0);
     assert!(core::mem::offset_of!(DsmRange, nlb) == 4);
     assert!(core::mem::offset_of!(DsmRange, slba) == 8);

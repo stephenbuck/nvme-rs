@@ -229,7 +229,7 @@ pub fn supported_lids(ver: NvmeVersion) -> Vec<u8> {
 pub fn for_each_supported_lid(ver: NvmeVersion, f: &mut dyn FnMut(u8)) {
     for_each_lid_unfiltered(ver, &mut |l| {
         if crate::optional::lid_enabled(l) {
-            f(l)
+            f(l);
         }
     });
 }
@@ -328,7 +328,7 @@ pub const ELPE: u8 = 15; // 16 error log entries (0's based)
 const MDTS_LOG2: u8 = MAX_XFER_BLOCKS.ilog2() as u8; // 2^MDTS * 4 KiB = MAX_XFER_BLOCKS pages (16: 64 KiB)
 
 pub const SERIAL: &[u8] = b"SSDEMU0000000001";
-pub const MODEL: &[u8] = crate::config::MODEL_NUMBER.as_bytes();
+pub const MODEL: &[u8] = MODEL_NUMBER.as_bytes();
 pub const FIRMWARE: &[u8] = b"0.2.0";
 
 // ---- status ---------------------------------------------------------------------------------
@@ -1601,7 +1601,7 @@ pub fn builtin_feature_effects(ver: NvmeVersion) -> Vec<(u8, u32)> {
 pub fn for_each_builtin_feature(ver: NvmeVersion, f: &mut dyn FnMut(u8, u32)) {
     for_each_feature_unfiltered(ver, &mut |fid, e| {
         if crate::optional::fid_enabled(fid) {
-            f(fid, e)
+            f(fid, e);
         }
     });
 }

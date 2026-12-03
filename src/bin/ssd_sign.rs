@@ -153,7 +153,7 @@ fn main() {
         }
         v
     };
-    match a.first().map(|s| s.as_str()) {
+    match a.first().map(String::as_str) {
         Some("keygen") => {
             let path = pos.first().unwrap_or_else(|| usage());
             let mut seed = [0u8; 32];

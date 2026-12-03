@@ -43,17 +43,27 @@ fn note() {
     });
 }
 
+// SAFETY: every method forwards to an allocator that meets `GlobalAlloc`\'s contract and only counts what it returns.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        note();
-        System.alloc(l)
+        // SAFETY: the caller upholds `GlobalAlloc`'s contract for this call, and it is passed on unchanged.
+        unsafe {
+            note();
+            System.alloc(l)
+        }
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        System.dealloc(p, l)
+        // SAFETY: the caller upholds `GlobalAlloc`'s contract for this call, and it is passed on unchanged.
+        unsafe {
+            System.dealloc(p, l);
+        }
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-        note();
-        System.realloc(p, l, n)
+        // SAFETY: the caller upholds `GlobalAlloc`'s contract for this call, and it is passed on unchanged.
+        unsafe {
+            note();
+            System.realloc(p, l, n)
+        }
     }
 }
 

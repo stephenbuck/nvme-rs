@@ -326,7 +326,7 @@ impl Ssd {
 
     /// Cross-Controller Resets the secondary has received.
     /// For the shell: (primary VQ, primary VI, per secondary (CNTLID, online, VQ, VI, cross resets)).
-    pub fn virt_view(&self) -> (u16, u16, alloc::vec::Vec<VirtRow>) {
+    pub fn virt_view(&self) -> (u16, u16, Vec<VirtRow>) {
         let v = &self.nvme.virt;
         let sec = v.sec.borrow();
         (v.pri_vq.get(), v.pri_vi.get(), sec.iter().enumerate().map(|(i, s)| (i as u16 + 1, s.online, s.vq, s.vi, v.xresets(i))).collect())

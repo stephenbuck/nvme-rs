@@ -36,7 +36,7 @@ pub trait Watchdog {
 
 impl<T: Watchdog + ?Sized> Watchdog for &mut T {
     fn feed(&mut self) {
-        (**self).feed()
+        (**self).feed();
     }
 }
 

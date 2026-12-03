@@ -129,7 +129,7 @@ impl ShellOut {
     }
 }
 
-impl fmt::Write for ShellOut {
+impl Write for ShellOut {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         self.push_str(s);
         Ok(())
@@ -314,7 +314,7 @@ pub struct CmdRec {
 
 struct Name([u8; 24], usize);
 
-impl fmt::Write for Name {
+impl Write for Name {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         for b in s.bytes() {
             if self.1 < 24 {
@@ -1514,7 +1514,7 @@ impl Ssd {
 
     /// Print `name: ok` or the difference; returns whether the check passed.
     #[cfg(all(feature = "cs", feature = "host"))]
-    fn cs_check(o: &mut ShellOut, name: &str, got: Result<u64, crate::nvme::NvmeStatus>, want: u64) -> bool {
+    fn cs_check(o: &mut ShellOut, name: &str, got: Result<u64, NvmeStatus>, want: u64) -> bool {
         match got {
             Ok(v) if v == want => {
                 w!(o, "  {name}: ok ({v:#x})\n");
@@ -1667,7 +1667,7 @@ impl Ssd {
             ["discover"] => self.tcp_discover(o).await,
             ["selftest", "confirm", rest @ ..] => {
                 let (hd, dd) = (rest.contains(&"hdgst"), rest.contains(&"ddgst"));
-                self.tcp_selftest(hd, dd, o).await
+                self.tcp_selftest(hd, dd, o).await;
             }
             ["selftest", ..] => o.push_str("usage: tcp selftest confirm [hdgst] [ddgst]   (brings up an admin and an I/O connection, deletes I/O queue pair 1, rewrites LBA 0 and restores it)\n"),
             _ => o.push_str("usage: tcp [conns|stats|discover|close <id|all>|selftest confirm [hdgst] [ddgst]]\n"),
@@ -1792,7 +1792,7 @@ impl Ssd {
         if self.nvme.version < NvmeVersion::V2_0 {
             return o.push_str("not available before NVMe 2.0\n");
         }
-        fn fail(o: &mut ShellOut, e: crate::nvme::NvmeStatus) {
+        fn fail(o: &mut ShellOut, e: NvmeStatus) {
             w!(o, "failed: {}\n", e.text_in(StatusSet::Compute));
         }
         match a {
@@ -2023,7 +2023,7 @@ impl Ssd {
                         at += t.len();
                     }
                 });
-                self.kv_put(key, len, so, o).await
+                self.kv_put(key, len, so, o).await;
             }
             ("putx", [k, hex]) => {
                 let Some(key) = Self::kv_key(k, &mut kb) else { return w!(o, "bad key (1..{} bytes)\n", crate::kv::KV_LIMITS.max_key_len) };
@@ -2036,7 +2036,7 @@ impl Ssd {
                         *d = core::str::from_utf8(c).ok().and_then(|x| u8::from_str_radix(x, 16).ok()).unwrap_or(0); // digits were checked above
                     }
                 });
-                self.kv_put(key, h.len() / 2, so, o).await
+                self.kv_put(key, h.len() / 2, so, o).await;
             }
             ("putp", [k, pat, len]) => {
                 let (Some(key), Some(p), Some(len)) = (Self::kv_key(k, &mut kb), pattern(pat), num(len)) else { return o.push_str(USAGE) };
@@ -2045,7 +2045,7 @@ impl Ssd {
                 }
                 let mut seed = now_ns() | 1;
                 self.host_with(self.kv_buf(), len as usize, |s| fill_pat(s, p, &mut seed));
-                self.kv_put(key, len as usize, 0, o).await
+                self.kv_put(key, len as usize, 0, o).await;
             }
             ("get", [k]) => {
                 let Some(key) = Self::kv_key(k, &mut kb) else { return w!(o, "bad key (1..{} bytes)\n", crate::kv::KV_LIMITS.max_key_len) };
@@ -2695,7 +2695,7 @@ impl Ssd {
 
     /// One side of `diff x y`: `snap`, `a`, `b`, `c` or `now`.
     fn snap_side(&self, name: &str) -> Result<[u64; SNAP_N], &'static str> {
-        let pick = |c: &core::cell::Cell<Option<[u64; SNAP_N]>>| c.get().ok_or("that snapshot has not been taken");
+        let pick = |c: &Cell<Option<[u64; SNAP_N]>>| c.get().ok_or("that snapshot has not been taken");
         match name {
             "now" => self.snap_now().ok_or("media busy (a flash operation is in flight): try again"),
             "snap" | "s" => pick(&self.shell.snap),
@@ -3606,7 +3606,7 @@ struct Pad<T>(T, usize);
 impl<T: Debug> Display for Pad<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         struct Cnt<'a, 'b>(&'a mut fmt::Formatter<'b>, usize);
-        impl fmt::Write for Cnt<'_, '_> {
+        impl Write for Cnt<'_, '_> {
             fn write_str(&mut self, s: &str) -> fmt::Result {
                 self.1 += s.chars().count();
                 self.0.write_str(s)
@@ -3674,7 +3674,7 @@ impl Ssd {
     /// pointer; a non-capturing closure coerces).  Returns false when all [`SHELL_CMDS_MAX`] slots are taken.
     pub fn shell_register(&self, name: &'static str, help: &'static str, f: ShellFn) -> bool {
         let mut c = self.shell.cmds.borrow_mut();
-        let slot = c.iter().position(|e| matches!(e, Some(x) if x.0 == name)).or_else(|| c.iter().position(|e| e.is_none()));
+        let slot = c.iter().position(|e| matches!(e, Some(x) if x.0 == name)).or_else(|| c.iter().position(Option::is_none));
         match slot {
             Some(i) => {
                 c[i] = Some((name, help, f));
@@ -3796,7 +3796,7 @@ impl Ssd {
                 if self.shell_ext_cmd(other, args, o).await {
                     return;
                 }
-                w!(o, "{other}: command not found (try `help`)\n")
+                w!(o, "{other}: command not found (try `help`)\n");
             }
         }
     }
@@ -4436,7 +4436,7 @@ impl Ssd {
         w!(o, "limits: keys of 1..{} bytes, values of 0..{} bytes, {}\n", lim.max_key_len, lim.max_value_len, match lim.max_keys { None => alloc::string::String::from("no key count limit"), Some(m) => alloc::format!("at most {m} keys") });
         w!(o, "{} keys  {} bytes used\n", k.len(), k.bytes_used());
         match self.ns.kv() {
-            Some(g) => w!(o, "namespace {}: capacity {} bytes{}\n", crate::nvme::NSID_KV, g.cap, if k.mounted() { "" } else { ", store not opened yet" }),
+            Some(g) => w!(o, "namespace {}: capacity {} bytes{}\n", NSID_KV, g.cap, if k.mounted() { "" } else { ", store not opened yet" }),
             None => w!(o, "no key-value namespace (`ns create <bytes> kv` makes one)\n"),
         }
         #[cfg(all(feature = "kv-nand", not(feature = "kv-stub")))]

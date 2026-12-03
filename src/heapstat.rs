@@ -68,31 +68,44 @@ fn shrank(n: usize) {
 /// A global allocator that counts what the inner one hands out.
 pub struct Counting<A>(pub A);
 
+// SAFETY: every method forwards to an allocator that meets `GlobalAlloc`\'s contract and only counts what it returns.
 unsafe impl<A: GlobalAlloc> GlobalAlloc for Counting<A> {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        let p = self.0.alloc(l);
-        if !p.is_null() {
-            grew(l.size());
+        // SAFETY: the caller upholds `GlobalAlloc`'s contract for this call, and it is passed on unchanged.
+        unsafe {
+            let p = self.0.alloc(l);
+            if !p.is_null() {
+                grew(l.size());
+            }
+            p
         }
-        p
     }
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
-        let p = self.0.alloc_zeroed(l);
-        if !p.is_null() {
-            grew(l.size());
+        // SAFETY: the caller upholds `GlobalAlloc`'s contract for this call, and it is passed on unchanged.
+        unsafe {
+            let p = self.0.alloc_zeroed(l);
+            if !p.is_null() {
+                grew(l.size());
+            }
+            p
         }
-        p
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        self.0.dealloc(p, l);
-        shrank(l.size());
+        // SAFETY: the caller upholds `GlobalAlloc`'s contract for this call, and it is passed on unchanged.
+        unsafe {
+            self.0.dealloc(p, l);
+            shrank(l.size());
+        }
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-        let q = self.0.realloc(p, l, n);
-        if !q.is_null() {
-            shrank(l.size());
-            grew(n);
+        // SAFETY: the caller upholds `GlobalAlloc`'s contract for this call, and it is passed on unchanged.
+        unsafe {
+            let q = self.0.realloc(p, l, n);
+            if !q.is_null() {
+                shrank(l.size());
+                grew(n);
+            }
+            q
         }
-        q
     }
 }

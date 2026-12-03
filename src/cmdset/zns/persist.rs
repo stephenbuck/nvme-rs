@@ -98,13 +98,13 @@ impl Ssd {
             let mut b = zns.store.bounce.borrow_mut();
             for slot in 0..2 {
                 let r = m.read(meta_lba(slot), &mut b).await;
-                let magic_ok = crate::util::bytes::get_u32(&b, 0) == MAGIC;
-                if r.is_ok() && magic_ok && crate::util::bytes::get_u32(&b, 4) == crc32c(&b[8..PAGE_SIZE]) {
-                    let seq = crate::util::bytes::get_u64(&b, 8);
+                let magic_ok = get_u32(&b, 0) == MAGIC;
+                if r.is_ok() && magic_ok && get_u32(&b, 4) == crc32c(&b[8..PAGE_SIZE]) {
+                    let seq = get_u64(&b, 8);
                     if best.as_ref().map_or(true, |x| seq > x.0) {
                         let mut w = [0u32; ZNS_ZONES];
                         for (i, x) in w.iter_mut().enumerate() {
-                            *x = crate::util::bytes::get_u32(&b, 16 + 4 * i);
+                            *x = get_u32(&b, 16 + 4 * i);
                         }
                         best = Some((seq, w));
                     }

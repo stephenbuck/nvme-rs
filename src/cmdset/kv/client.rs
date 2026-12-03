@@ -116,7 +116,7 @@ impl<C: KvClient> KvBackend for ClientKv<C> {
         self.c.into_persist()
     }
     fn restore(&self, p: C::Persist) {
-        self.c.restore(p)
+        self.c.restore(p);
     }
 
     async fn mount(&self, ssd: &Ssd) {

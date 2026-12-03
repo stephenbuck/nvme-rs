@@ -706,13 +706,11 @@ impl Ssd {
         if w23 > crate::ana::ANA_GROUPS as u32 {
             return (NvmeStatus::ANA_GROUP_ID_INVALID, 0);
         }
-        let nsid = match self.ns.free_nsid() {
-            Some(n) => n,
-            None => return (NvmeStatus::NS_ID_UNAVAILABLE, 0),
+        let Some(nsid) = self.ns.free_nsid() else {
+            return (NvmeStatus::NS_ID_UNAVAILABLE, 0);
         };
-        let base = match self.ns.first_fit(nsze) {
-            Some(b) => b,
-            None => return (NvmeStatus::NS_INSUFFICIENT_CAPACITY, 0),
+        let Some(base) = self.ns.first_fit(nsze) else {
+            return (NvmeStatus::NS_INSUFFICIENT_CAPACITY, 0);
         };
         let gen = {
             let mut g = self.ns.gens.borrow_mut();
@@ -910,9 +908,8 @@ impl Ssd {
             Err(s) => return (s, 0),
         };
         let ids = ids.as_slice();
-        let e = match self.ns.get(cmd.nsid) {
-            Some(e) => e,
-            None => return (NvmeStatus::INVALID_NAMESPACE, 0),
+        let Some(e) = self.ns.get(cmd.nsid) else {
+            return (NvmeStatus::INVALID_NAMESPACE, 0);
         };
         // every listed controller must be in the opposite state, or nothing changes
         let real_ix = |id: u16| crate::subsystem::cntlid_index(id);

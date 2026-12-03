@@ -480,6 +480,22 @@ name = "media_tests"
 path = "tests/media_tests.rs"
 required-features = ["sim", "format"]
 
+# Lints, in one place (Rust 1.74+; the crate's MSRV is 1.75).  On top of rustc's and clippy's defaults, the ones the crate meets today:
+# keep it that way.  `#[allow(lint)] // reason` on the narrowest item where one is wrong (`#[expect]` needs 1.81).
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
+semicolon_if_nothing_returned = "warn"
+manual_let_else = "warn"
+redundant_closure_for_method_calls = "warn"
+# Wanted, not yet on: each would raise hundreds of warnings today (counts from `cargo clippy --lib --features sim`, 2026-12).
+# Not unused_qualifications: the std prelude of the host builds makes `alloc::vec::Vec` look redundant where the no_std builds need it.
+# missing_docs (rust, about 2500 items), cast_possible_truncation (about 730), cast_lossless (about 600), wildcard_imports (about 145).
+
 [profile.dev]
 opt-level = 2
 [profile.test]

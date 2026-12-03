@@ -201,7 +201,7 @@ impl ZnsState {
 
     /// The zones controller `ix` has to report (bit z = zone z), without clearing.
     pub fn zcl_mask(&self, ix: usize) -> u64 {
-        self.zcl.get(ix).map_or(0, |c| c.get())
+        self.zcl.get(ix).map_or(0, Cell::get)
     }
 
     /// The FTL logical block that holds block `p` of zone `z`.
@@ -225,7 +225,7 @@ impl ZnsState {
         }
         out[..2].copy_from_slice(&(n as u16).to_le_bytes());
         for (k, z) in (0..ZNS_ZONES).filter(|z| m >> z & 1 != 0).enumerate() {
-            crate::util::bytes::put_u64(out, 8 + k * 8, z as u64 * ZNS_ZONE_SIZE);
+            put_u64(out, 8 + k * 8, z as u64 * ZNS_ZONE_SIZE);
         }
         4096
     }
@@ -558,7 +558,7 @@ use crate::controller::fw::{fail, IoRes};
 
 impl Ssd {
     pub(crate) fn zns_identify_ns(&self, b: &mut [u8]) {
-        write_zns_nvm_identify(self.nvme.zns.blocks_written(), b)
+        write_zns_nvm_identify(self.nvme.zns.blocks_written(), b);
     }
 
     /// Entry point for every command addressed to NSID 5.

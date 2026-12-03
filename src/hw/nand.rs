@@ -495,7 +495,7 @@ impl crate::nand_driver::NandDriver for Nand {
         self.pending_grp = Some((id, idx, n));
     }
     async fn peek(&mut self, ppn: u32, buf: &mut [u8]) {
-        Nand::peek(self, ppn, buf)
+        Nand::peek(self, ppn, buf);
     }
     fn oob(&self, ppn: u32) -> &Oob {
         Nand::oob(self, ppn)
@@ -507,7 +507,7 @@ impl crate::nand_driver::NandDriver for Nand {
         Nand::block_marker(self, gb)
     }
     async fn mark_block_bad(&mut self, gb: usize) {
-        Nand::mark_block_bad(self, gb)
+        Nand::mark_block_bad(self, gb);
     }
     fn pe_cycles(&self, gb: usize) -> u32 {
         Nand::pe_cycles(self, gb)
@@ -519,10 +519,10 @@ impl crate::nand_driver::NandDriver for Nand {
         &self.stats
     }
     fn stats_reset(&mut self) {
-        Nand::stats_reset(self)
+        Nand::stats_reset(self);
     }
     fn arm_cut(&mut self, n: u32) {
-        Nand::arm_cut(self, n)
+        Nand::arm_cut(self, n);
     }
     fn power_cut(&mut self) -> PowerCutReport {
         Nand::power_cut(self)
@@ -531,12 +531,12 @@ impl crate::nand_driver::NandDriver for Nand {
         Nand::cut_gone(self)
     }
     fn inject_read_errors(&mut self, ppn: u32, bits: u16) {
-        Nand::inject_read_errors(self, ppn, bits)
+        Nand::inject_read_errors(self, ppn, bits);
     }
     fn inject_program_fail(&mut self, gb: usize) {
-        Nand::inject_program_fail(self, gb)
+        Nand::inject_program_fail(self, gb);
     }
     fn set_endurance(&mut self, pe_cycles: u32) {
-        Nand::set_endurance(self, pe_cycles)
+        Nand::set_endurance(self, pe_cycles);
     }
 }

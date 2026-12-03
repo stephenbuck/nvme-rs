@@ -32,7 +32,7 @@ fn advertised_and_empty_before_the_first_snapshot() {
             assert!(lids.map_or(true, |l| l.contains(&0x07) && l.contains(&0x08)));
             let h = ssd.telemetry_host().await.unwrap();
             assert_eq!((h.lid, h.da_last, h.host_gen, h.ctrl_available, h.ctrl_gen), (7, [0, 0, 0], 0, false, 0));
-            assert!(h.da.iter().all(|d| d.is_empty()));
+            assert!(h.da.iter().all(String::is_empty));
             let c = ssd.telemetry_controller(true).await.unwrap();
             assert_eq!((c.lid, c.da_last, c.ctrl_available), (8, [0, 0, 0], false));
         });

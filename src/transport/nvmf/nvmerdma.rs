@@ -434,7 +434,7 @@ impl Ssd {
                     return fail(self, NvmeStatus::SGL_DATA_LENGTH_INVALID);
                 }
                 key_addr = le64(&sqe, 24);
-                key = crate::util::bytes::get_u32(&sqe, 35);
+                key = get_u32(&sqe, 35);
                 if let Err(s) = self.rdma_check_key(key, key_addr, dlen as u32, !host_to_ctrl) {
                     return fail(self, s);
                 }
@@ -668,7 +668,7 @@ pub fn sqe_set_keyed(s: &mut [u8; 64], mr: &RdmaMr, off: u32, len: u32, invalida
 /// An admin command whose data is the keyed region `mr` (`len` bytes).
 #[allow(clippy::too_many_arguments)] // the arguments are the fields of the wire format / command
 pub fn sqe_admin_keyed(opcode: u8, cid: u16, nsid: u32, cdw10: u32, cdw11: u32, mr: &RdmaMr, len: u32, invalidate: bool) -> [u8; 64] {
-    let mut s = crate::fabrics::sqe_admin(opcode, cid, nsid, cdw10, cdw11, 0, true);
+    let mut s = sqe_admin(opcode, cid, nsid, cdw10, cdw11, 0, true);
     sqe_set_keyed(&mut s, mr, 0, len, invalidate);
     s
 }
@@ -677,7 +677,7 @@ pub fn sqe_admin_keyed(opcode: u8, cid: u16, nsid: u32, cdw10: u32, cdw11: u32, 
 /// An NVM command whose data is the keyed region `mr` (`len` bytes).
 #[allow(clippy::too_many_arguments)] // the arguments are the fields of the wire format / command
 pub fn sqe_nvm_keyed(opcode: u8, cid: u16, nsid: u32, slba: u64, nlb0: u16, mr: &RdmaMr, len: u32, invalidate: bool) -> [u8; 64] {
-    let mut s = crate::fabrics::sqe_nvm(opcode, cid, nsid, slba, nlb0, 0, true);
+    let mut s = sqe_nvm(opcode, cid, nsid, slba, nlb0, 0, true);
     sqe_set_keyed(&mut s, mr, 0, len, invalidate);
     s
 }

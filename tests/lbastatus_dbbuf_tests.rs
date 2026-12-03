@@ -185,7 +185,7 @@ fn a_burst_skips_doorbells_while_the_controller_is_behind() {
         let hb = ssd.host_alloc(4096 * 8);
         let mut t = Vec::new();
         for i in 0..8u64 {
-            t.push(ssd.submit(nvme_rs::Op::Write, i, 1, hb + i * 4096).unwrap());
+            t.push(ssd.submit(Op::Write, i, 1, hb + i * 4096).unwrap());
         }
         let st = ssd.dbbuf_stats();
         assert_eq!(st.sq_rung, 1, "only the first of a back-to-back burst");

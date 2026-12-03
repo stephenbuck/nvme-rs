@@ -177,8 +177,8 @@ impl Ssd {
         let mut ranges = Vec::new();
         let mut pages = 0u64;
         for d in raw.chunks(16) {
-            let badd = crate::util::bytes::get_u64(d, 0);
-            let bsize = crate::util::bytes::get_u32(d, 8) as u64;
+            let badd = get_u64(d, 0);
+            let bsize = get_u32(d, 8) as u64;
             let bytes = bsize * PAGE_SIZE as u64;
             if bsize == 0 || badd % PAGE_SIZE as u64 != 0 || !in_host(badd, bytes) {
                 return (NvmeStatus::INVALID_FIELD, 0);
@@ -253,7 +253,7 @@ impl Ssd {
             let a = slot_address(&ranges, l % slots);
             let tag = (l as u32).wrapping_add(1);
             let cur = self.host_copy_out(a, 8);
-            let cur_tag = crate::util::bytes::get_u32(&cur, 0);
+            let cur_tag = get_u32(&cur, 0);
             h.bump(|s| s.bytes_read += 8);
             if write || cur_tag != tag {
                 let mut d = [0u8; 8];
@@ -324,7 +324,7 @@ impl Ssd {
             return Err(c.status);
         }
         let d = self.host_copy_out(buf, 16);
-        let w = |o: usize| crate::util::bytes::get_u32(&d, o);
+        let w = |o: usize| get_u32(&d, o);
         Ok((c.dw0 & 1 != 0, HmbConfig { hsize: w(0), list: w(4) as u64 | (w(8) as u64) << 32, entries: w(12) }))
     }
 
@@ -345,6 +345,6 @@ impl Ssd {
             return None;
         }
         let d = self.host_copy_out(slot_address(&i.ranges, n), 8);
-        Some((crate::util::bytes::get_u32(&d, 0), crate::util::bytes::get_u32(&d, 4)))
+        Some((get_u32(&d, 0), get_u32(&d, 4)))
     }
 }

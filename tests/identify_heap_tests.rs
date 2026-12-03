@@ -43,17 +43,27 @@ fn note() {
     });
 }
 
+// SAFETY: every method forwards to an allocator that meets `GlobalAlloc`\'s contract and only counts what it returns.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        note();
-        System.alloc(l)
+        // SAFETY: the caller upholds `GlobalAlloc`'s contract for this call, and it is passed on unchanged.
+        unsafe {
+            note();
+            System.alloc(l)
+        }
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        System.dealloc(p, l)
+        // SAFETY: the caller upholds `GlobalAlloc`'s contract for this call, and it is passed on unchanged.
+        unsafe {
+            System.dealloc(p, l);
+        }
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-        note();
-        System.realloc(p, l, n)
+        // SAFETY: the caller upholds `GlobalAlloc`'s contract for this call, and it is passed on unchanged.
+        unsafe {
+            note();
+            System.realloc(p, l, n)
+        }
     }
 }
 
@@ -72,7 +82,7 @@ fn allocs<R>(f: impl FnOnce() -> R) -> (R, u64) {
     ON.with(|o| o.set(true));
     let r = f();
     ON.with(|o| o.set(false));
-    (r, COUNT.with(|c| c.get()))
+    (r, COUNT.with(Cell::get))
 }
 
 #[test]
@@ -122,7 +132,7 @@ fn identify_namespace_command_stays_off_the_heap() {
             ON.with(|o| o.set(true));
             let c = fut.await;
             ON.with(|o| o.set(false));
-            (c, COUNT.with(|c| c.get()))
+            (c, COUNT.with(Cell::get))
         };
         assert!(c.status.is_success());
         eprintln!("allocations during Identify Namespace: {n}");
@@ -147,7 +157,7 @@ fn identify_allocs(cns: u8, nsid: u32) -> u64 {
         let c = fut.await;
         ON.with(|o| o.set(false));
         assert!(c.status.is_success());
-        COUNT.with(|c| c.get())
+        COUNT.with(Cell::get)
     }))
 }
 
@@ -199,7 +209,7 @@ fn admin_allocs(setup: Setup, mk: impl Fn(u64) -> AdminCmd) -> (NvmeStatus, u64)
         ON.with(|o| o.set(true));
         let c = fut.await;
         ON.with(|o| o.set(false));
-        (c.status, COUNT.with(|c| c.get()))
+        (c.status, COUNT.with(Cell::get))
     }))
 }
 
@@ -271,7 +281,7 @@ fn input_allocs(setup: Setup, payload: &[u8], mk: impl Fn(u64) -> AdminCmd) -> (
         ON.with(|o| o.set(true));
         let c = fut.await;
         ON.with(|o| o.set(false));
-        (c.status, COUNT.with(|c| c.get()))
+        (c.status, COUNT.with(Cell::get))
     }))
 }
 
@@ -342,7 +352,7 @@ fn io_allocs(op: nvme_rs::Op, lba: u64, n: u32) -> (String, u64) {
         ON.with(|o| o.set(true));
         let c = fut.await;
         ON.with(|o| o.set(false));
-        (format!("{:?}", c.status), COUNT.with(|c| c.get()))
+        (format!("{:?}", c.status), COUNT.with(Cell::get))
     }))
 }
 
@@ -401,7 +411,7 @@ fn io_workload_stays_off_the_heap() {
         pass(0).await; // overwrites
         pass(1000).await; // fresh LBAs
         ON.with(|o| o.set(false));
-        COUNT.with(|c| c.get())
+        COUNT.with(Cell::get)
     }));
     eprintln!("IO workload: {n} allocations");
     assert_eq!(n, 0, "the mixed I/O workload allocated");
@@ -421,7 +431,7 @@ fn nvm_allocs(op: nvme_rs::Op, nsid: u32, lba: u64, n: u32, cdw: [u32; 16], payl
         ON.with(|o| o.set(true));
         let st = fut.await;
         ON.with(|o| o.set(false));
-        (format!("{st:?}"), COUNT.with(|c| c.get()))
+        (format!("{st:?}"), COUNT.with(Cell::get))
     }))
 }
 
@@ -443,7 +453,7 @@ fn nvm_commands_stay_off_the_heap() {
         ("write uncorrectable", Op::WriteUncorrectable, 1, 20, 2, [0; 16], page.clone()),
         ("compare", Op::Compare, 1, 0, 8, [0; 16], vec![0u8; 16 * 4096]),
         ("copy", Op::Copy, 1, 32, 0, one, copy),
-        ("zns read", Op::Read, nvme_rs::nvme::NSID_ZNS, 0, 1, [0; 16], page.clone()),
+        ("zns read", Op::Read, NSID_ZNS, 0, 1, [0; 16], page.clone()),
     ];
     let mut bad = Vec::new();
     for (name, op, nsid, lba, n, cdw, payload) in &cases {
@@ -576,7 +586,7 @@ fn persistent_event_log_stays_off_the_heap() {
         pass(true).await;
         pass(false).await;
         ON.with(|o| o.set(false));
-        COUNT.with(|c| c.get())
+        COUNT.with(Cell::get)
     }));
     eprintln!("PEL: {n} allocations");
     assert_eq!(n, 0);
@@ -609,7 +619,7 @@ fn feature_sweep() -> Vec<(u8, &'static str, u64)> {
                     ON.with(|o| o.set(true));
                     let _ = fut.await;
                     ON.with(|o| o.set(false));
-                    let n = COUNT.with(|c| c.get());
+                    let n = COUNT.with(Cell::get);
                     if n != 0 {
                         rows.push((fid, if pass == 0 { name } else { "again" }, n));
                     }
@@ -752,7 +762,7 @@ fn namespace_processing_stays_off_the_heap() {
         let r = m!("delete the default namespace", ssd.ns_delete(1));
         assert!(r.is_ok(), "{r:?}");
         let mut ids = Vec::new();
-        let lb = nvme_rs::config::LOGICAL_BLOCKS as u64;
+        let lb = LOGICAL_BLOCKS as u64;
         for (k, blocks) in [lb / 4, lb / 8, lb / 16, lb / 32].into_iter().enumerate() {
             let r = m!(format!("create #{k}"), ssd.ns_create(blocks));
             ids.push(r.unwrap_or_else(|e| panic!("create #{k} ({blocks} blocks): {e:?}")));
@@ -905,7 +915,7 @@ fn garbage_collection_stays_off_the_heap() {
         }
         ssd.quiesce().await;
         ON.with(|o| o.set(false));
-        (COUNT.with(|c| c.get()), ssd.ftl.borrow().stats().gc_runs - gc0)
+        (COUNT.with(Cell::get), ssd.ftl.borrow().stats().gc_runs - gc0)
     }));
     eprintln!("GC workload: {gc} GC runs, {n} allocations");
     assert!(gc > 50, "the workload did not exercise garbage collection");
@@ -940,7 +950,7 @@ fn protection_information_stays_off_the_heap() {
             let _ = ssd.trim(0, 8).await;
         }
         ON.with(|o| o.set(false));
-        COUNT.with(|c| c.get())
+        COUNT.with(Cell::get)
     }));
     eprintln!("PI workload: {n} allocations");
     assert_eq!(n, 0, "metadata / PI commands allocated");
