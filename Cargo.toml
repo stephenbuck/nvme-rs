@@ -203,6 +203,9 @@ std = ["redb?/std"]
 pciem = ["tcp", "host", "pcie"]
 # The Linux `/dev/pciem` backend (`LinuxPciem`, the only part of the PCIem transport that needs `std`): what `pciem-host` builds.
 pciem-linux = ["pciem", "std"]
+# The drive as a PCI NVMe device of a QEMU guest over vfio-user (QEMU 10.1+ `-device vfio-user-pci`): the PCIem bridge's queue engine
+# behind a vfio-user server (src/transport/vfio_user.rs, docs/VFIO_USER.md, `src/bin/vfio_user_nvme.rs`).  Linux only.
+vfio-user = ["pciem", "std", "dep:vfio_user", "dep:vfio-bindings", "dep:libc"]
 # Deterministic virtual-time driver + runner (`sim::run`) so the firmware can be
 # exercised on a PC without hardware.  Implies `std`.
 # `sim` also drives a raw `embassy-executor` (no platform feature: `sim.rs` provides `__pender`), so executor tasks run on the virtual clock.
@@ -241,6 +244,10 @@ embassy-supervisor = { version = "0.15", features = ["readiness", "liveness", "l
 critical-section = { version = "1", optional = true, features = ["std"] }
 
 embedded-storage-async = { version = "0.4", optional = true }
+# vfio-user server (feature `vfio-user`): the rust-vmm crate, the VFIO constants it speaks in, and mmap / eventfd.
+vfio_user = { version = "0.1.8", optional = true }
+vfio-bindings = { version = "=0.7.0", optional = true, features = ["fam-wrappers"] }
+libc = { version = "0.2", optional = true }
 embedded-storage = { version = "0.3", optional = true }
 # The LED pins: `embedded_hal::digital::OutputPin` (embassy_rp / stm32 / nrf `gpio::Output` implement it).
 embedded-hal = "1"
@@ -701,6 +708,16 @@ required-features = ["sim", "embedded-hal-async"]
 name = "watchdog_tests"
 path = "tests/watchdog_tests.rs"
 required-features = ["sim", "shell"]
+
+[[test]]
+name = "vfio_user_tests"
+path = "tests/vfio_user_tests.rs"
+required-features = ["sim", "vfio-user"]
+
+[[bin]]
+name = "vfio-user-nvme"
+path = "src/bin/vfio_user_nvme.rs"
+required-features = ["sim", "vfio-user"]
 
 [[test]]
 name = "pciem_tests"

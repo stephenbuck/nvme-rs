@@ -14,6 +14,8 @@ pub mod nvmf;
 pub mod mgmt;
 #[cfg(feature = "pciem")]
 pub mod pciem;
+#[cfg(feature = "vfio-user")]
+pub mod vfio_user;
 
 pub use dataptr::*;
 #[allow(unused_imports)] // empty without `tcp` and `rdma`

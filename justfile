@@ -53,6 +53,10 @@ test-kv-all:
 kv-server backend="redb-file" listen="127.0.0.1:4420" console="127.0.0.1:2323":
     cargo run --release --features sim,tcp,telnet,kv-{{backend}} --bin nvmf-server -- --listen {{listen}} --telnet {{console}}
 
+# the drive as a PCI NVMe device of a QEMU guest over vfio-user (QEMU 10.1+, guest memory shared: docs/VFIO_USER.md)
+vfio-user socket="/tmp/nvme-rs.sock":
+    cargo run --release --features sim,vfio-user --bin vfio-user-nvme -- --socket {{socket}}
+
 # the key-value server with the keys (redb, in DIR/kv) and the drive (namespace table, settings) kept in DIR between runs
 kv-server-dir dir="my-kv" listen="127.0.0.1:4420" console="127.0.0.1:2323":
     SSD_KV_REDB_DIR={{dir}}/kv cargo run --release --features sim,tcp,telnet,file-media,kv-redb-file --bin nvmf-server -- --dir {{dir}} --listen {{listen}} --telnet {{console}}
