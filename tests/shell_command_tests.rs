@@ -1,6 +1,6 @@
-//! Extended shell commands (feature `shell`): categories, inspection, data path, command log and trace, faults, aliases, line editor.
+//! Shell commands (feature `shell`): categories, inspection, data path, command log and trace, faults, aliases, line editor.
 //!
-//! Run:  cargo test --release --features sim --test shell_ext_tests
+//! Run:  cargo test --release --features sim --test shell_command_tests
 
 use embassy_futures::join::join;
 use embassy_time::Timer;

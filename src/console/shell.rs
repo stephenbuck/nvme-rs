@@ -172,7 +172,7 @@ pub type ShellFn = fn(&Ssd, &[&str], &mut ShellOut);
 
 type CmdSlot = Option<(&'static str, &'static str, ShellFn)>;
 
-// `ShellState` (the command registry plus the state of the extended commands) is defined with the extended commands below.
+// `ShellState` (the command registry plus the state of the commands) is defined with the command log below.
 impl ShellState {
     fn find(&self, name: &str) -> Option<ShellFn> {
         self.cmds.borrow().iter().flatten().find(|e| e.0 == name).map(|e| e.2)
@@ -185,12 +185,12 @@ macro_rules! w {
     }};
 }
 
-// ---- Extended shell commands (docs/SHELL.md) ------------------------------------------------------------
+// ---- Command log and the state of the commands (docs/SHELL.md) ------------------------------------------------------------
 //
 // * **Command log.**  Every I/O command (`fw.rs`: `process` start, `complete_r` end) and every admin command (`admin_process` end) is recorded as a structured
 //   [`CmdRec`]: an in-flight table (`cmds`), an always-on ring of the last [`LAST_N`] completions (`lastcmd`) and an opt-in ring of [`TRACE_N`] with filters (`trace`).
 //   Fixed arrays, no heap.  With the `defmt` feature each I/O completion is also a `defmt::trace!` line.
-// * **Commands** (`EXT_CMDS`): inspection (`regs identify getfeat setfeat cmds lastcmd`; log pages are the built-in `log`), data path (`read write hexdump verify fill trim bench`),
+// * **Commands** (in `COMMANDS` with the rest): inspection (`regs identify getfeat setfeat cmds lastcmd`; log pages are the built-in `log`), data path (`read write hexdump verify fill trim bench`),
 //   latency and health (`lat wear bad scrub trace`), faults (`inject list|clear|delay|uncorrectable|bitflip`, `selftest pf flr`), operations (`set save ratelimit
 //   ns create|delete|attach|detach time dumpstate`) and shell utilities (`echo repeat alias unalias run source`, `-h`, `;`, history, Tab, `more`).
 // * Destructive commands need the word `confirm` as their last argument.
@@ -208,68 +208,6 @@ const ALIAS_BODY: usize = 64;
 const BUF_BYTES: usize = MAX_XFER_BLOCKS * PAGE_SIZE; // one command at most (64 KiB by default, 16 KiB with `size-tiny`)
 const BUF_BLOCKS: u32 = (BUF_BYTES / PAGE_SIZE) as u32;
 
-pub const EXT_CMDS: &[(&str, &str)] = &[
-    ("regs", "controller registers (CAP VS CC CSTS AQA ASQ ACQ) decoded"),
-    ("identify", "ctrl [cmdset] | ns [nsid] | kv | zns | compute | slm | list: decoded Identify data of any namespace's command set"),
-    ("getfeat", "<fid|name> [sel]: Get Features"),
-    ("setfeat", "<fid|name> <value> [save]: Set Features; `save` sets the Save bit and writes the saved value to NOR now"),
-    ("cmds", "commands in flight"),
-    ("lastcmd", "[n]: the last completed commands (I/O and admin)"),
-    ("trace", "on [err] [op=x] [q=n] [ns=n] | off | filter | dump [n] [skip] | clear"),
-    ("read", "<nsid> <lba> [n]: read blocks, show the first 64 bytes"),
-    ("write", "<nsid> <lba> <hexbyte|inc|rand> [n] confirm"),
-    ("hexdump", "[offset] [len]: the buffer of the last read"),
-    ("verify", "<nsid> <lba> <n>: Verify, report failing LBAs"),
-    ("fill", "<nsid> <lba> <n> <hexbyte|inc|rand> confirm"),
-    ("trim", "<nsid> <lba> <n> confirm: deallocate"),
-    ("bench", "<nsid> seq|rand r|w <secs> [confirm]: queue depth 1 load"),
-    ("lat", "[reset]: read / write latency percentiles"),
-    ("wear", "erase counts: distribution, most worn and coldest blocks, and whether static wear levelling is due"),
-    ("scrub", "[pages] | reset: read pages to flag blocks for refresh"),
-    ("selftest", "short | ext | abort: device self-test"),
-    ("pf", "confirm: abrupt subsystem reset (no shutdown notification)"),
-    ("flr", "PCIe function level reset"),
-    ("save", "persist to NOR now"),
-    ("ratelimit", "show [nsid] | set <nsid> <iops> <kib_s> <burst_us>"),
-    ("time", "clock and the timestamp feature"),
-    ("dumpstate", "compact state for a bug report"),
-    ("echo", "print the arguments"),
-    ("repeat", "<n> <command...>: run a command n times (n <= 50)"),
-    ("alias", "[name [command...]]: define or list aliases (`;` separates commands inside quotes)"),
-    ("unalias", "<name>"),
-    ("run", "<alias>: run an alias"),
-    ("more", "<command...>: page long output (interactive sessions)"),
-    ("cmp", "<nsid> <lba> <n> <hexbyte|inc|zero>: read and compare with the pattern `write` stores; first mismatch"),
-    ("nand", "the media backend (FTL or RAM disk) and the NAND driver under it, the geometry, and the flash controller's counters (reads, programs, erases, ECC, read retries, failures)"),
-    ("heap", "[mark | reset]: heap allocations, live and peak bytes (needs the counting allocator), allocations since `heap mark`"),
-    ("cut", "now | after <n> writes | in <ms> | cancel | status: request a power cut (the owner of the drive power-cycles it)"),
-    ("fault", "read <die> [n] | prog <die> [n]: make programs fail / pages unreadable on a die"),
-    ("ctl", "every controller of the subsystem: kind, attached namespaces, ANA states"),
-    ("events", "asynchronous events queued, requests waiting, masked types"),
-    ("export", "[file]: counters, snapshot difference and namespaces as JSON"),
-    ("expect", "[!]<text> : <command>: PASS when the output has (lacks) the text; `expect` shows the tally, `expect reset`"),
-    ("lba", "<nsid> <lba>: where a block lives (die, channel, block, page) and its flash block's valid pages and erase count; unmapped or uncorrectable"),
-    ("blocks", "[die] | bad: map of block states (F free, O open, U full, B bad) with valid pages and wear; `bad` lists the bad blocks"),
-    #[cfg(feature = "otp")]
-    ("otp", "fuse array: lifecycle, configuration, locks, ROTPK hashes, security version"),
-    #[cfg(feature = "rot")]
-    ("rot", "root of trust: boot record (slot, SVN, golden image), counters"),
-    #[cfg(feature = "zns")]
-    ("zrwa", "zones with a random write area: write pointer and window fill"),
-    #[cfg(feature = "directives")]
-    ("streams", "Streams directive: enabled controllers, per-namespace streams and write counts"),
-    #[cfg(feature = "tcg")]
-    ("opal", "[locks|block-sid confirm|psid-revert <psid> confirm]: Opal active, session, SID block state, locking ranges; `locks` lists every row, the namespace it guards and an open transaction; `block-sid` blocks SID authentication until a power cycle; `psid-revert` reverts the drive with the PSID"),
-    #[cfg(feature = "pi")]
-    ("pi", "protection information and metadata format per namespace"),
-    #[cfg(feature = "virt")]
-    ("virt", "SR-IOV: primary and secondary controllers, resource assignment"),
-    #[cfg(feature = "pmr")]
-    ("pmr", "Persistent Memory Region: state; `pmr flush`, `pmr lossy on|off`"),
-    ("snap", "[a|b|c|clear]: take a counter snapshot (into slot a, b or c if given); `diff` shows what changed since"),
-    ("diff", "[x y]: counters changed since `snap`, or between two of snap / a / b / c / now"),
-    ("watch", "<n> <ms> <command...>: run a command n times, ms apart (n <= 20, ms <= 10000)"),
-];
 
 // ---- command records -------------------------------------------------------------------------------------------------
 
@@ -447,7 +385,7 @@ struct History {
 }
 
 /// Everything the shell keeps: the registry of commands added by the application, and the command log, trace, history, aliases, snapshots, etc.
-/// of the built-in extended commands.
+/// of the built-in commands.
 pub struct ShellState {
     cmds: RefCell<[CmdSlot; SHELL_CMDS_MAX]>,
     infl: RefCell<[Option<CmdRec>; INFL_N]>,
@@ -587,7 +525,7 @@ impl Ssd {
     }
 
     /// Command names starting with `prefix`: the longest common prefix goes to `common`, the matches (space separated) to `list`; returns (common length, matches).
-    fn ext_complete(&self, prefix: &str, common: &mut [u8; 24], list: &mut ShellOut) -> (usize, usize) {
+    fn complete_cmd(&self, prefix: &str, common: &mut [u8; 24], list: &mut ShellOut) -> (usize, usize) {
         let (mut clen, mut count) = (0usize, 0usize);
         let mut see = |n: &str| {
             if !n.starts_with(prefix) {
@@ -605,7 +543,7 @@ impl Ssd {
             list.push_str(n);
             list.push_str(" ");
         };
-        for (n, _) in BUILTINS.iter().chain(EXT_CMDS.iter()) {
+        for (n, _) in COMMANDS.iter() {
             see(n);
         }
         for e in self.shell.cmds.borrow().iter().flatten() {
@@ -724,11 +662,11 @@ fn kib(n: u64) -> impl Display {
 
 impl Ssd {
     /// `line` with aliases, `;` lists, `repeat`, `run`, `more` and `-h` applied (the plain commands are run by `shell_exec_one`).
-    async fn shell_exec_ext(&self, line: &str, o: &mut ShellOut) {
+    async fn exec_line(&self, line: &str, o: &mut ShellOut) {
         let mut rest = line;
         loop {
             let (seg, tail) = cut(rest);
-            self.ext_exec_seg(seg, o).await;
+            self.exec_seg(seg, o).await;
             match tail {
                 Some(t) => rest = t,
                 None => break,
@@ -736,13 +674,13 @@ impl Ssd {
         }
     }
 
-    async fn ext_exec_seg(&self, seg: &str, o: &mut ShellOut) {
+    async fn exec_seg(&self, seg: &str, o: &mut ShellOut) {
         let seg = seg.trim();
         let first = first_word(seg);
         let tail = seg[first.len()..].trim_start();
         // `more cmd` is the pager's prefix: the session strips it, a plain call just runs the command
         if first == "more" {
-            return self.ext_leaf(tail, o).await;
+            return self.exec_leaf(tail, o).await;
         }
         let mut exp = [0u8; SHELL_LINE_MAX];
         let mut n = 0usize;
@@ -752,7 +690,7 @@ impl Ssd {
             self.alias_get(first).map(|a| (a, tail))
         };
         let Some((a, args)) = body else {
-            return self.ext_leaf(seg, o).await;
+            return self.exec_leaf(seg, o).await;
         };
         for part in [a.as_str(), " ", args] {
             let k = part.len().min(SHELL_LINE_MAX - n);
@@ -762,7 +700,7 @@ impl Ssd {
         let mut rest = core::str::from_utf8(&exp[..n]).unwrap_or("");
         loop {
             let (s, t) = cut(rest);
-            self.ext_leaf(s.trim(), o).await;
+            self.exec_leaf(s.trim(), o).await;
             match t {
                 Some(t) => rest = t,
                 None => break,
@@ -771,7 +709,7 @@ impl Ssd {
     }
 
     /// One command: `repeat`, `-h`, or a plain command.
-    async fn ext_leaf(&self, seg: &str, o: &mut ShellOut) {
+    async fn exec_leaf(&self, seg: &str, o: &mut ShellOut) {
         let first = first_word(seg);
         let tail = seg[first.len()..].trim_start();
         if first == "repeat" {
@@ -882,8 +820,8 @@ impl Ssd {
         true
     }
 
-    /// Completion of the first argument of `cmd` that starts with `prefix`: feature names, or the ids of the namespaces.  Same contract as `ext_complete`.
-    fn ext_complete_arg(&self, cmd: &str, prefix: &str, common: &mut [u8; 24], list: &mut ShellOut) -> (usize, usize) {
+    /// Completion of the first argument of `cmd` that starts with `prefix`: feature names, or the ids of the namespaces.  Same contract as `complete_cmd`.
+    fn complete_arg(&self, cmd: &str, prefix: &str, common: &mut [u8; 24], list: &mut ShellOut) -> (usize, usize) {
         let (mut clen, mut count) = (0usize, 0usize);
         let mut see = |n: &str| {
             if !n.starts_with(prefix) {
@@ -927,125 +865,6 @@ impl Ssd {
 // ---- the commands --------------------------------------------------------------------------------------------------------------------
 
 impl Ssd {
-    /// Run an extended command; false when `cmd` is not one of them.
-    async fn shell_ext_cmd(&self, cmd: &str, a: &[&str], o: &mut ShellOut) -> bool {
-        match cmd {
-            "regs" => self.sh_regs(o),
-            "identify" => self.sh_identify(a, o).await,
-            "getfeat" => self.sh_getfeat(a, o).await,
-            "setfeat" => self.sh_setfeat(a, o).await,
-            "cmds" => self.sh_cmds(o),
-            "lastcmd" => self.sh_lastcmd(a, o),
-            "trace" => self.sh_trace(a, o),
-            "read" => self.sh_read(a, o).await,
-            "write" => self.sh_write(a, o).await,
-            #[cfg(all(feature = "kv", feature = "host"))]
-            "kv" if !a.is_empty() => self.sh_kv_cmd(a, o).await,
-            #[cfg(all(feature = "tcp", feature = "host"))]
-            "tcp" => self.sh_tcp(a, o).await,
-            #[cfg(feature = "tcp")]
-            "fabrics" => self.sh_fabrics(a, o),
-            #[cfg(all(feature = "cs", feature = "host"))]
-            "compute" if a.first().is_some_and(|f| *f != "queue") => self.sh_compute_cmd(a, o).await,
-            "hexdump" => self.sh_hexdump(a, o),
-            "verify" => self.sh_verify(a, o).await,
-            "fill" => self.sh_fill(a, o).await,
-            "trim" => self.sh_trim(a, o).await,
-            "bench" => self.sh_bench(a, o).await,
-            "lat" => self.sh_lat(a, o),
-            "wear" => self.sh_wear(o),
-            "scrub" => self.sh_scrub(a, o).await,
-            "selftest" => self.sh_selftest(a, o).await,
-            "pf" => {
-                if a.last() != Some(&"confirm") {
-                    o.push_str("usage: pf confirm   (subsystem reset with no shutdown notification: not a real power loss)\n");
-                } else {
-                    w!(o, "abrupt NVM subsystem reset: {:?}\n", self.ctrl_subsystem_reset().await);
-                }
-            }
-            "flr" => {
-                #[cfg(feature = "pcie")]
-                {
-                    self.pcie_flr();
-                    o.push_str("function level reset done\n");
-                }
-                #[cfg(not(feature = "pcie"))]
-                o.push_str("flr: needs the pcie feature\n");
-            }
-            "save" => self.sh_save(o).await,
-            "ratelimit" => self.sh_ratelimit(a, o).await,
-            "time" => self.sh_time(o).await,
-            "dumpstate" => self.sh_dumpstate(o),
-            "echo" => {
-                for (i, x) in a.iter().enumerate() {
-                    w!(o, "{}{x}", if i > 0 { " " } else { "" });
-                }
-                o.push_str("\n");
-            }
-            "alias" => self.sh_alias(a, o),
-            "unalias" => match a.first() {
-                Some(n) => {
-                    let mut t = self.shell.alias.borrow_mut();
-                    match t.iter_mut().find(|x| x.nl > 0 && x.name() == *n) {
-                        Some(x) => *x = Alias::EMPTY,
-                        None => w!(o, "unalias: no alias {n}\n"),
-                    }
-                }
-                None => o.push_str("usage: unalias <name>\n"),
-            },
-            "run" => o.push_str("usage: run <alias>   (no such alias)\n"), // a defined alias is run by the line executor
-            "more" => o.push_str("usage: more <command...>\n"),
-            "repeat" => o.push_str("usage: repeat <n> <command...>\n"),
-            "lba" => self.sh_lba(a, o),
-            "blocks" => self.sh_blocks(a, o),
-            #[cfg(feature = "otp")]
-            "otp" => self.sh_otp(o),
-            #[cfg(feature = "rot")]
-            "rot" => self.sh_rot(o),
-            #[cfg(feature = "zns")]
-            "zrwa" => self.sh_zrwa(o),
-            #[cfg(feature = "directives")]
-            "streams" => self.sh_streams(o),
-            #[cfg(all(feature = "tcg", feature = "host"))]
-            "opal" if a.first() == Some(&"block-sid") => match a {
-                [_, "confirm"] => {
-                    let st = self.opal_block_sid().await;
-                    if st.is_success() { o.push_str("SID authentication blocked until the next power cycle\n") } else { w!(o, "Block SID failed: {st}\n") }
-                }
-                _ => o.push_str("usage: opal block-sid confirm   (refuses SID authentication until the next power cycle)\n"),
-            },
-            #[cfg(all(feature = "tcg", feature = "host"))]
-            "opal" if a.first() == Some(&"psid-revert") => match a {
-                [_, psid, "confirm"] => match self.opal_psid_revert(psid.as_bytes()).await {
-                    Ok(()) => o.push_str("reverted: all data erased, SID password is MSID, Locking SP inactive\n"),
-                    Err(st) => w!(o, "PSID revert failed: TCG status {st:#04x}\n"),
-                },
-                _ => o.push_str("usage: opal psid-revert <psid> confirm   (erases every namespace; the PSID is the label value)\n"),
-            },
-            #[cfg(feature = "tcg")]
-            "opal" => self.sh_opal(a, o),
-            #[cfg(feature = "pi")]
-            "pi" => self.sh_pi(o),
-            #[cfg(feature = "virt")]
-            "virt" => self.sh_virt(o),
-            #[cfg(feature = "pmr")]
-            "pmr" => self.sh_pmr(a, o),
-            "snap" => self.sh_snap(a, o),
-            "diff" => self.sh_diff(a, o),
-            "watch" => o.push_str("usage: watch <n> <ms> <command...>\n"),
-            "cmp" => self.sh_cmp(a, o).await,
-            "nand" => self.sh_nand(o),
-            "heap" => self.sh_heap(a, o),
-            "cut" => self.sh_cut(a, o),
-            "fault" => self.sh_fault(a, o),
-            "ctl" => self.sh_ctl(o),
-            "events" => self.sh_events(o),
-            "export" => self.sh_export(a, o),
-            "expect" => self.sh_expect_tally(a, o),
-            _ => return false,
-        }
-        true
-    }
 
     fn shell_buf(&self) -> Option<u64> {
         if let Some(a) = self.shell.buf.get() {
@@ -2423,7 +2242,7 @@ impl Ssd {
     // ---- faults ----
 
     /// `inject list|clear|delay|uncorrectable|bitflip`; false when `a` is something else.
-    fn inject_ext(&self, a: &[&str], o: &mut ShellOut) -> bool {
+    fn inject_more(&self, a: &[&str], o: &mut ShellOut) -> bool {
         let e = &self.shell;
         match a.first().copied() {
             Some("list") => {
@@ -2573,7 +2392,7 @@ impl Ssd {
 
     // ---- namespaces ----
 
-    async fn sh_ns_ext(&self, a: &[&str], o: &mut ShellOut) {
+    async fn sh_ns_manage(&self, a: &[&str], o: &mut ShellOut) {
         let usage = "usage: ns | ns wp | ns create <blocks> [shared] [group N] | ns create <bytes> kv | ns delete <nsid> confirm | ns attach <nsid> | ns detach <nsid>\n";
         let id = a.get(1).and_then(|s| num(s));
         match (a[0], id) {
@@ -3451,7 +3270,8 @@ impl Ssd {
     }
 }
 
-const BUILTINS: &[(&str, &str)] = &[
+/// Every built-in command: (name, one-line help).  `help` sorts them by name; registered commands (`shell_register`) come on top.
+const COMMANDS: &[(&str, &str)] = &[
     ("help", "list commands"),
     ("status", "one-screen summary"),
     ("version", "firmware and NVMe revision"),
@@ -3514,6 +3334,66 @@ const BUILTINS: &[(&str, &str)] = &[
     ("panic", "the panic record found at boot (message, location, uptime, last log lines); `clear` erases it from flash"),
     ("powerfail", "raise the power-fail signal (hold-up flush: drain the write buffer, write the TRIM journal); `status`, `plp on|off`, `budget <us>`"),
     ("inject", "faults: read-error <ppn> <bits>, program-fail <block>, zone ro|offline <n>, pcie <error>"),
+    ("regs", "controller registers (CAP VS CC CSTS AQA ASQ ACQ) decoded"),
+    ("identify", "ctrl [cmdset] | ns [nsid] | kv | zns | compute | slm | list: decoded Identify data of any namespace's command set"),
+    ("getfeat", "<fid|name> [sel]: Get Features"),
+    ("setfeat", "<fid|name> <value> [save]: Set Features; `save` sets the Save bit and writes the saved value to NOR now"),
+    ("cmds", "commands in flight"),
+    ("lastcmd", "[n]: the last completed commands (I/O and admin)"),
+    ("trace", "on [err] [op=x] [q=n] [ns=n] | off | filter | dump [n] [skip] | clear"),
+    ("read", "<nsid> <lba> [n]: read blocks, show the first 64 bytes"),
+    ("write", "<nsid> <lba> <hexbyte|inc|rand> [n] confirm"),
+    ("hexdump", "[offset] [len]: the buffer of the last read"),
+    ("verify", "<nsid> <lba> <n>: Verify, report failing LBAs"),
+    ("fill", "<nsid> <lba> <n> <hexbyte|inc|rand> confirm"),
+    ("trim", "<nsid> <lba> <n> confirm: deallocate"),
+    ("bench", "<nsid> seq|rand r|w <secs> [confirm]: queue depth 1 load"),
+    ("lat", "[reset]: read / write latency percentiles"),
+    ("wear", "erase counts: distribution, most worn and coldest blocks, and whether static wear levelling is due"),
+    ("scrub", "[pages] | reset: read pages to flag blocks for refresh"),
+    ("selftest", "short | ext | abort: device self-test"),
+    ("pf", "confirm: abrupt subsystem reset (no shutdown notification)"),
+    ("flr", "PCIe function level reset"),
+    ("save", "persist to NOR now"),
+    ("ratelimit", "show [nsid] | set <nsid> <iops> <kib_s> <burst_us>"),
+    ("time", "clock and the timestamp feature"),
+    ("dumpstate", "compact state for a bug report"),
+    ("echo", "print the arguments"),
+    ("repeat", "<n> <command...>: run a command n times (n <= 50)"),
+    ("alias", "[name [command...]]: define or list aliases (`;` separates commands inside quotes)"),
+    ("unalias", "<name>"),
+    ("run", "<alias>: run an alias"),
+    ("more", "<command...>: page long output (interactive sessions)"),
+    ("cmp", "<nsid> <lba> <n> <hexbyte|inc|zero>: read and compare with the pattern `write` stores; first mismatch"),
+    ("nand", "the media backend (FTL or RAM disk) and the NAND driver under it, the geometry, and the flash controller's counters (reads, programs, erases, ECC, read retries, failures)"),
+    ("heap", "[mark | reset]: heap allocations, live and peak bytes (needs the counting allocator), allocations since `heap mark`"),
+    ("cut", "now | after <n> writes | in <ms> | cancel | status: request a power cut (the owner of the drive power-cycles it)"),
+    ("fault", "read <die> [n] | prog <die> [n]: make programs fail / pages unreadable on a die"),
+    ("ctl", "every controller of the subsystem: kind, attached namespaces, ANA states"),
+    ("events", "asynchronous events queued, requests waiting, masked types"),
+    ("export", "[file]: counters, snapshot difference and namespaces as JSON"),
+    ("expect", "[!]<text> : <command>: PASS when the output has (lacks) the text; `expect` shows the tally, `expect reset`"),
+    ("lba", "<nsid> <lba>: where a block lives (die, channel, block, page) and its flash block's valid pages and erase count; unmapped or uncorrectable"),
+    ("blocks", "[die] | bad: map of block states (F free, O open, U full, B bad) with valid pages and wear; `bad` lists the bad blocks"),
+    #[cfg(feature = "otp")]
+    ("otp", "fuse array: lifecycle, configuration, locks, ROTPK hashes, security version"),
+    #[cfg(feature = "rot")]
+    ("rot", "root of trust: boot record (slot, SVN, golden image), counters"),
+    #[cfg(feature = "zns")]
+    ("zrwa", "zones with a random write area: write pointer and window fill"),
+    #[cfg(feature = "directives")]
+    ("streams", "Streams directive: enabled controllers, per-namespace streams and write counts"),
+    #[cfg(feature = "tcg")]
+    ("opal", "[locks|block-sid confirm|psid-revert <psid> confirm]: Opal active, session, SID block state, locking ranges; `locks` lists every row, the namespace it guards and an open transaction; `block-sid` blocks SID authentication until a power cycle; `psid-revert` reverts the drive with the PSID"),
+    #[cfg(feature = "pi")]
+    ("pi", "protection information and metadata format per namespace"),
+    #[cfg(feature = "virt")]
+    ("virt", "SR-IOV: primary and secondary controllers, resource assignment"),
+    #[cfg(feature = "pmr")]
+    ("pmr", "Persistent Memory Region: state; `pmr flush`, `pmr lossy on|off`"),
+    ("snap", "[a|b|c|clear]: take a counter snapshot (into slot a, b or c if given); `diff` shows what changed since"),
+    ("diff", "[x y]: counters changed since `snap`, or between two of snap / a / b / c / now"),
+    ("watch", "<n> <ms> <command...>: run a command n times, ms apart (n <= 20, ms <= 10000)"),
 ];
 
 /// A command line cut into words, in a fixed buffer (quotes removed in place).
@@ -3659,10 +3539,6 @@ fn category_of(name: &str) -> Option<&'static str> {
     CATEGORIES.iter().find(|c| c.2.contains(&name)).map(|c| c.0)
 }
 
-fn ext_cmds() -> &'static [(&'static str, &'static str)] {
-    EXT_CMDS
-}
-
 
 /// A firmware revision as text.
 fn rev_str(rev: &[u8; 8]) -> &str {
@@ -3693,7 +3569,7 @@ impl Ssd {
 
     /// Run one command line, appending its output to `o`.  Aliases, `;` lists, `repeat`, `run` and `-h` apply.
     pub async fn shell_exec_into(&self, line: &str, o: &mut ShellOut) {
-        self.shell_exec_ext(line, o).await;
+        self.exec_line(line, o).await;
     }
 
     /// One plain command (no aliases or lists).
@@ -3735,7 +3611,7 @@ impl Ssd {
                 None => self.ns_summary_to(o),
                 #[cfg(feature = "nswp")]
                 Some("wp") => self.sh_nswp(o),
-                Some(_) => self.sh_ns_ext(args, o).await,
+                Some(_) => self.sh_ns_manage(args, o).await,
             },
             "topology" => self.sh_topology(o),
             "ana" => self.sh_ana(args, o),
@@ -3771,15 +3647,15 @@ impl Ssd {
             "aer" => self.sh_aer(o),
             #[cfg(feature = "zns")]
             "zones" => self.sh_zones(args, o),
-            // `kv` alone prints the counters; with arguments (put, get, ...) it is the extended command
+            // `kv` alone prints the counters; put, get, ... change the store (host builds)
             #[cfg(all(feature = "kv", feature = "host"))]
-            "kv" if args.is_empty() => self.sh_kv(o),
-            #[cfg(all(feature = "kv", not(feature = "host")))]
+            "kv" if !args.is_empty() => self.sh_kv_cmd(args, o).await,
+            #[cfg(feature = "kv")]
             "kv" => self.sh_kv(o),
-            // `compute` and `compute queue` print the state; the other forms are the extended command
+            // `compute` and `compute queue` print the state; the other forms load and run programs (host builds)
             #[cfg(all(feature = "cs", feature = "host"))]
-            "compute" if !args.first().is_some_and(|f| *f != "queue") => self.sh_compute(args, o),
-            #[cfg(all(feature = "cs", not(feature = "host")))]
+            "compute" if args.first().is_some_and(|f| *f != "queue") => self.sh_compute_cmd(args, o).await,
+            #[cfg(feature = "cs")]
             "compute" => self.sh_compute(args, o),
             "dma" => self.sh_dma(o),
             #[cfg(feature = "sanitize")]
@@ -3792,17 +3668,120 @@ impl Ssd {
                 let s = self.watchdog_stats();
                 w!(o, "fed {} times, withheld {}  commands in progress {}  stuck {:?}  watchdog resets {}\n", s.feeds, s.withheld, s.busy, s.stuck, s.resets);
             }
-            other => {
-                if self.shell_ext_cmd(other, args, o).await {
-                    return;
+            "regs" => self.sh_regs(o),
+            "identify" => self.sh_identify(args, o).await,
+            "getfeat" => self.sh_getfeat(args, o).await,
+            "setfeat" => self.sh_setfeat(args, o).await,
+            "cmds" => self.sh_cmds(o),
+            "lastcmd" => self.sh_lastcmd(args, o),
+            "trace" => self.sh_trace(args, o),
+            "read" => self.sh_read(args, o).await,
+            "write" => self.sh_write(args, o).await,
+            #[cfg(all(feature = "tcp", feature = "host"))]
+            "tcp" => self.sh_tcp(args, o).await,
+            #[cfg(feature = "tcp")]
+            "fabrics" => self.sh_fabrics(args, o),
+            "hexdump" => self.sh_hexdump(args, o),
+            "verify" => self.sh_verify(args, o).await,
+            "fill" => self.sh_fill(args, o).await,
+            "trim" => self.sh_trim(args, o).await,
+            "bench" => self.sh_bench(args, o).await,
+            "lat" => self.sh_lat(args, o),
+            "wear" => self.sh_wear(o),
+            "scrub" => self.sh_scrub(args, o).await,
+            "selftest" => self.sh_selftest(args, o).await,
+            "pf" => {
+                if args.last() != Some(&"confirm") {
+                    o.push_str("usage: pf confirm   (subsystem reset with no shutdown notification: not args real power loss)\n");
+                } else {
+                    w!(o, "abrupt NVM subsystem reset: {:?}\n", self.ctrl_subsystem_reset().await);
                 }
-                w!(o, "{other}: command not found (try `help`)\n");
             }
+            "flr" => {
+                #[cfg(feature = "pcie")]
+                {
+                    self.pcie_flr();
+                    o.push_str("function level reset done\n");
+                }
+                #[cfg(not(feature = "pcie"))]
+                o.push_str("flr: needs the pcie feature\n");
+            }
+            "save" => self.sh_save(o).await,
+            "ratelimit" => self.sh_ratelimit(args, o).await,
+            "time" => self.sh_time(o).await,
+            "dumpstate" => self.sh_dumpstate(o),
+            "echo" => {
+                for (i, x) in args.iter().enumerate() {
+                    w!(o, "{}{x}", if i > 0 { " " } else { "" });
+                }
+                o.push_str("\n");
+            }
+            "alias" => self.sh_alias(args, o),
+            "unalias" => match args.first() {
+                Some(n) => {
+                    let mut t = self.shell.alias.borrow_mut();
+                    match t.iter_mut().find(|x| x.nl > 0 && x.name() == *n) {
+                        Some(x) => *x = Alias::EMPTY,
+                        None => w!(o, "unalias: no alias {n}\n"),
+                    }
+                }
+                None => o.push_str("usage: unalias <name>\n"),
+            },
+            "run" => o.push_str("usage: run <alias>   (no such alias)\n"), // args defined alias is run by the line executor
+            "more" => o.push_str("usage: more <command...>\n"),
+            "repeat" => o.push_str("usage: repeat <n> <command...>\n"),
+            "lba" => self.sh_lba(args, o),
+            "blocks" => self.sh_blocks(args, o),
+            #[cfg(feature = "otp")]
+            "otp" => self.sh_otp(o),
+            #[cfg(feature = "rot")]
+            "rot" => self.sh_rot(o),
+            #[cfg(feature = "zns")]
+            "zrwa" => self.sh_zrwa(o),
+            #[cfg(feature = "directives")]
+            "streams" => self.sh_streams(o),
+            #[cfg(all(feature = "tcg", feature = "host"))]
+            "opal" if args.first() == Some(&"block-sid") => match args {
+                [_, "confirm"] => {
+                    let st = self.opal_block_sid().await;
+                    if st.is_success() { o.push_str("SID authentication blocked until the next power cycle\n") } else { w!(o, "Block SID failed: {st}\n") }
+                }
+                _ => o.push_str("usage: opal block-sid confirm   (refuses SID authentication until the next power cycle)\n"),
+            },
+            #[cfg(all(feature = "tcg", feature = "host"))]
+            "opal" if args.first() == Some(&"psid-revert") => match args {
+                [_, psid, "confirm"] => match self.opal_psid_revert(psid.as_bytes()).await {
+                    Ok(()) => o.push_str("reverted: all data erased, SID password is MSID, Locking SP inactive\n"),
+                    Err(st) => w!(o, "PSID revert failed: TCG status {st:#04x}\n"),
+                },
+                _ => o.push_str("usage: opal psid-revert <psid> confirm   (erases every namespace; the PSID is the label value)\n"),
+            },
+            #[cfg(feature = "tcg")]
+            "opal" => self.sh_opal(args, o),
+            #[cfg(feature = "pi")]
+            "pi" => self.sh_pi(o),
+            #[cfg(feature = "virt")]
+            "virt" => self.sh_virt(o),
+            #[cfg(feature = "pmr")]
+            "pmr" => self.sh_pmr(args, o),
+            "snap" => self.sh_snap(args, o),
+            "diff" => self.sh_diff(args, o),
+            "watch" => o.push_str("usage: watch <n> <ms> <command...>\n"),
+            "cmp" => self.sh_cmp(args, o).await,
+            "nand" => self.sh_nand(o),
+            "heap" => self.sh_heap(args, o),
+            "cut" => self.sh_cut(args, o),
+            "fault" => self.sh_fault(args, o),
+            "ctl" => self.sh_ctl(o),
+            "events" => self.sh_events(o),
+            "export" => self.sh_export(args, o),
+            "expect" => self.sh_expect_tally(args, o),
+            other => w!(o, "{other}: command not found (try `help`)\n"),
         }
     }
 
     /// `help`: the commands by category; `help <category>` lists one with descriptions, `help all` every command in name order,
-    /// `help ext` the extended ones, `help <name>` one.  No heap: names are looked up in the tables.
+    /// `help <name>` one.  No heap: names are looked up in the tables.
     fn sh_help(&self, args: &[&str], o: &mut ShellOut) {
         match args.first().copied() {
             None => {
@@ -3818,7 +3797,7 @@ impl Ssd {
                         // every command outside the categories (registered ones, and any built-in missing from `CATEGORIES`),
                         // so the overview never hides a command that `help other` and `help all` list
                         let reg = self.shell.cmds.borrow();
-                        let names = || BUILTINS.iter().chain(ext_cmds()).map(|e| e.0).chain(reg.iter().flatten().map(|e| e.0));
+                        let names = || COMMANDS.iter().map(|e| e.0).chain(reg.iter().flatten().map(|e| e.0));
                         let mut prev: Option<&str> = None;
                         while let Some(n) = names().filter(|n| category_of(n).is_none() && prev.map_or(true, |p| *n > p)).min() {
                             prev = Some(n);
@@ -3846,7 +3825,6 @@ impl Ssd {
                 let page = args.get(1).and_then(|p| p.parse::<usize>().ok()).unwrap_or(1).max(1);
                 self.help_list(o, "commands:\n", |_| true, (page - 1) * HELP_PAGE, HELP_PAGE);
             }
-            Some("ext") => self.help_list(o, "extended commands:\n", |n| ext_cmds().iter().any(|e| e.0 == n), 0, usize::MAX),
             Some("other") => self.help_list(o, "other commands:\n", |n| category_of(n).is_none(), 0, usize::MAX),
             Some(x) => match CATEGORIES.iter().find(|c| c.0 == x) {
                 Some((_, title, _)) => self.help_list(o, title, |n| category_of(n) == Some(x), 0, usize::MAX),
@@ -3869,7 +3847,7 @@ impl Ssd {
         let mut last: Option<&str> = None;
         loop {
             let mut best: Option<(&str, &str)> = None;
-            let all = BUILTINS.iter().copied().chain(ext_cmds().iter().copied()).chain(reg.iter().flatten().map(|e| (e.0, e.1)));
+            let all = COMMANDS.iter().copied().chain(reg.iter().flatten().map(|e| (e.0, e.1)));
             for (n, h) in all {
                 if last.is_some_and(|l| n <= l) || !keep(n) {
                     continue;
@@ -3891,12 +3869,12 @@ impl Ssd {
         }
     }
 
-    /// One-line help of a command (built-in, extended or registered).
+    /// One-line help of a command (built-in or registered).
     pub(crate) fn help_of(&self, name: &str) -> Option<&'static str> {
         if let Some(e) = self.shell.cmds.borrow().iter().flatten().find(|e| e.0 == name) {
             return Some(e.1);
         }
-        BUILTINS.iter().chain(ext_cmds()).find(|e| e.0 == name).map(|e| e.1)
+        COMMANDS.iter().find(|e| e.0 == name).map(|e| e.1)
     }
 
     /// (active slot, its revision)
@@ -4557,7 +4535,7 @@ impl Ssd {
     }
 
     fn sh_inject(&self, a: &[&str], o: &mut ShellOut) {
-        if self.inject_ext(a, o) {
+        if self.inject_more(a, o) {
             return;
         }
         let n = |i: usize| a.get(i).and_then(|x| x.parse::<u32>().ok());
@@ -4891,7 +4869,7 @@ impl Ssd {
                             Some(_) => continue,
                         };
                         let (mut common, mut list) = ([0u8; 24], ShellOut::new());
-                        let (clen, count) = if start == 0 { self.ext_complete(word, &mut common, &mut list) } else { self.ext_complete_arg(cmd, &word[start..], &mut common, &mut list) };
+                        let (clen, count) = if start == 0 { self.complete_cmd(word, &mut common, &mut list) } else { self.complete_arg(cmd, &word[start..], &mut common, &mut list) };
                         let clen = clen + start; // `common` holds the word being completed; positions in `line` start at `start`
                         if count == 0 {
                             io.write_all(b"\x07").await?;

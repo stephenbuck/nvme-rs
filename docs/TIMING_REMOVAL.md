@@ -36,7 +36,7 @@ the model says the drive does) and the wall-clock speed (what the emulator itsel
 | sum of in-binary test time | 49.1 s |
 
 Slowest suites (seconds inside the test binary): `atomicity_tests` 8.24, `zns_persist_tests` 5.79, `identify_heap_tests` 5.32,
-`kv_persist_tests` 3.95, `shell_ext_tests` 2.76, `ssd_tests` 2.12, `led_tests` 1.93 (since removed), `powersafe_tests` 1.78, `watchdog_tests` 1.26,
+`kv_persist_tests` 3.95, `shell_ext_tests` 2.76 (since renamed `shell_command_tests`), `ssd_tests` 2.12, `led_tests` 1.93 (since removed), `powersafe_tests` 1.78, `watchdog_tests` 1.26,
 `rot_tests` 1.19, `parallel_tests` 1.18, `nandctl_tests` 1.13.
 
 ### Simulated workloads

@@ -446,8 +446,8 @@ path = "tests/logring_tests.rs"
 required-features = ["sim", "log-text", "shell"]
 
 [[test]]
-name = "shell_ext_tests"
-path = "tests/shell_ext_tests.rs"
+name = "shell_command_tests"
+path = "tests/shell_command_tests.rs"
 required-features = ["sim", "full"]
 
 [[test]]

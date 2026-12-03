@@ -90,11 +90,11 @@ and the command table is a fixed array.  Commands that read other modules use bo
 
 `help` lists the commands by category, the categories in name order (controller, data, firmware, hardware, health, other, shell, system, test, trace; `other` holds registered commands outside every category) and the commands of each in name order (`help <category>` too); a command that is
 not compiled in is left out.  `help <category>` lists one with descriptions, `help all [n]` every command in name order, 30 per page (the output buffer is 3 KiB),
-`help ext` the extended ones, `help <name>` or `<name> -h` one line.
+`help <name>` or `<name> -h` one line.
 
-## Extended commands (part of the `shell` feature)
+## More commands (part of the `shell` feature)
 
-the extended commands in `src/console/shell.rs`, tests `tests/shell_ext_tests.rs`.  Destructive commands need the word `confirm` last.
+One table (`COMMANDS`) and one dispatcher in `src/console/shell.rs` hold every built-in command; these are the ones with their own tests in `tests/shell_command_tests.rs`.  Destructive commands need the word `confirm` last.
 
 | Command | |
 |---|---|
