@@ -28,6 +28,55 @@ pub mod bytes {
     pub fn get_u128(b: &[u8], off: usize) -> u128 {
         u128::from_le_bytes(get_array(b, off))
     }
+    /// Reads fields one after another out of a byte string; every read is bounds-checked (`None` past the end).
+    pub struct Reader<'a> {
+        b: &'a [u8],
+        at: usize,
+    }
+
+    impl<'a> Reader<'a> {
+        pub fn new(b: &'a [u8], at: usize) -> Self {
+            Reader { b, at }
+        }
+        /// Where the next read starts.
+        pub fn pos(&self) -> usize {
+            self.at
+        }
+        /// Everything has been read.
+        pub fn is_done(&self) -> bool {
+            self.at == self.b.len()
+        }
+        pub fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+            let s = self.b.get(self.at..self.at.checked_add(n)?)?;
+            self.at += n;
+            Some(s)
+        }
+        pub fn u8(&mut self) -> Option<u8> {
+            Some(self.take(1)?[0])
+        }
+        pub fn u16(&mut self) -> Option<u16> {
+            Some(u16::from_le_bytes(self.take(2)?.try_into().ok()?))
+        }
+        pub fn u32(&mut self) -> Option<u32> {
+            Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+        }
+        pub fn u64(&mut self) -> Option<u64> {
+            Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
+        }
+        /// An unsigned LEB128 value of at most 64 bits.
+        pub fn var(&mut self) -> Option<u64> {
+            let mut x = 0u64;
+            for sh in (0..64).step_by(7) {
+                let b = self.u8()?;
+                x |= ((b & 0x7F) as u64) << sh;
+                if b & 0x80 == 0 {
+                    return Some(x);
+                }
+            }
+            None
+        }
+    }
+
     /// `N` bytes at `off` as an array (slice bounds panic on a short buffer, like the other accessors).
     pub fn get_array<const N: usize>(b: &[u8], off: usize) -> [u8; N] {
         let mut a = [0u8; N];

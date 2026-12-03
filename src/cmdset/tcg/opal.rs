@@ -14,13 +14,14 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell, RefMut};
 
 use crate::admin::PageW;
 use crate::config::*;
 use crate::nvme::*;
 use crate::system::Ssd;
 use crate::types::*;
+use crate::util::bytes::Reader;
 
 /// Largest Security Send / Receive transfer (staged in adjacent PRP pool pages); also the advertised MaxComPacketSize.
 pub const SEC_XFER_MAX: usize = ADMIN_XFER_MAX;
@@ -601,6 +602,8 @@ impl Drop for Opal {
 
 pub struct OpalState {
     inner: RefCell<Opal>,
+    /// Bumped by every mutable access ([`OpalState::edit`]): when it has not moved, the durable record has not changed either.
+    gen: Cell<u32>,
     /// Cryptographic erases decided by a method call, carried out (trimmed on the media) once the command's data callback has returned.
     erase_q: RefCell<Vec<(u32, u64, u64)>>,
 }
@@ -621,7 +624,16 @@ impl OpalState {
         self.inner.borrow().txn.is_some()
     }
     pub fn new() -> Self {
-        OpalState { inner: RefCell::new(Opal::new()), erase_q: RefCell::new(Vec::new()) }
+        OpalState { inner: RefCell::new(Opal::new()), gen: Cell::new(0), erase_q: RefCell::new(Vec::new()) }
+    }
+    /// The state, to change it: counted, so that the NOR flush knows the durable record may have changed.
+    fn edit(&self) -> RefMut<'_, Opal> {
+        self.gen.set(self.gen.get().wrapping_add(1));
+        self.inner.borrow_mut()
+    }
+    /// Changes so far (see `edit`).
+    pub(crate) fn gen(&self) -> u32 {
+        self.gen.get()
     }
 }
 
@@ -640,7 +652,7 @@ impl OpalState {
         self.inner.borrow().block_sid
     }
     pub(crate) fn persist(&self) -> OpalPersist {
-        OpalPersist(self.inner.replace(Opal::new()))
+        OpalPersist(core::mem::replace(&mut *self.edit(), Opal::new()))
     }
     /// Restore after a power cycle: sessions and tries are gone, ranges with LockOnReset lock.
     pub(crate) fn restore(&self, p: OpalPersist) {
@@ -655,7 +667,7 @@ impl OpalState {
                 r.wl = r.wle;
             }
         }
-        *self.inner.borrow_mut() = o;
+        *self.edit() = o;
     }
 }
 
@@ -675,6 +687,10 @@ impl OpalState {
 
 const DUR_MAGIC: &[u8; 2] = b"OP";
 const DUR_VERSION: u8 = 1;
+
+/// The largest record: every PIN set (a 32-byte hash), every row away from its default and with an ACE, every LEB128 value at its widest.
+pub(crate) const DURABLE_MAX: usize = 3 + 1 + 3 * PIN_REC + 2 + USERS * PIN_REC + 1 + ROWS * (1 + 10 + 10 + 1 + 5 + 5) + 1 + ROWS * (1 + 3 + 3);
+const PIN_REC: usize = 2 + 32;
 
 fn put_var(v: &mut Vec<u8>, mut x: u64) {
     loop {
@@ -698,42 +714,15 @@ fn put_pin(v: &mut Vec<u8>, pin: &[u8], factory: &[u8]) {
     }
 }
 
-struct Rd<'a> {
-    b: &'a [u8],
-    i: usize,
-}
-
-impl Rd<'_> {
-    fn u8(&mut self) -> Option<u8> {
-        let x = *self.b.get(self.i)?;
-        self.i += 1;
-        Some(x)
-    }
-    fn var(&mut self) -> Option<u64> {
-        let mut x = 0u64;
-        for sh in (0..64).step_by(7) {
-            let b = self.u8()?;
-            x |= ((b & 0x7F) as u64) << sh;
-            if b & 0x80 == 0 {
-                return Some(x);
-            }
+/// A stored PIN: the factory value, or its hash (see `put_pin`).
+fn get_pin(r: &mut Reader<'_>, factory: &[u8]) -> Option<Vec<u8>> {
+    match r.u8()? {
+        0 => Some(factory.to_vec()),
+        1 => {
+            let n = r.u8()? as usize;
+            Some(r.take(n)?.to_vec())
         }
-        None
-    }
-    fn bytes(&mut self, n: usize) -> Option<&[u8]> {
-        let s = self.b.get(self.i..self.i + n)?;
-        self.i += n;
-        Some(s)
-    }
-    fn pin(&mut self, factory: &[u8]) -> Option<Vec<u8>> {
-        match self.u8()? {
-            0 => Some(factory.to_vec()),
-            1 => {
-                let n = self.u8()? as usize;
-                Some(self.bytes(n)?.to_vec())
-            }
-            _ => None,
-        }
+        _ => None,
     }
 }
 
@@ -756,47 +745,53 @@ fn lock_bits(r: &Range) -> u8 {
 }
 
 impl Dur<'_> {
-    fn encode(&self) -> Vec<u8> {
+    /// Append the record to `v`.
+    fn encode_into(&self, v: &mut Vec<u8>) {
+        let start = v.len();
+        self.encode_body(v);
+        debug_assert!(v.len() - start <= DURABLE_MAX, "Opal record of {} bytes", v.len() - start);
+    }
+
+    fn encode_body(&self, v: &mut Vec<u8>) {
         let msid: &[u8] = self.msid_hash;
-        let mut v = Vec::with_capacity(256);
         v.extend_from_slice(DUR_MAGIC);
         v.push(DUR_VERSION);
         v.push(self.admin1_a_enabled as u8 | (self.active as u8) << 1);
-        put_pin(&mut v, self.sid_pin, msid);
-        put_pin(&mut v, self.admin1_a_pin, msid);
-        put_pin(&mut v, self.admin1_pin, &[]);
+        put_pin(v, self.sid_pin, msid);
+        put_pin(v, self.admin1_a_pin, msid);
+        put_pin(v, self.admin1_pin, &[]);
         let en = self.users.iter().enumerate().fold(0u16, |a, (i, u)| a | (u.enabled as u16) << i);
         v.extend_from_slice(&en.to_le_bytes());
         for u in self.users.iter() {
-            put_pin(&mut v, &u.pin, &[]);
+            put_pin(v, &u.pin, &[]);
         }
         let dflt = |n: usize, r: &Range| {
             r.start == 0 && r.len == 0 && lock_bits(r) == 1 << 4 && r.key_gen == 0 && r.nsid == row_default_ns(n)
         };
-        let rows: Vec<usize> = (0..ROWS).filter(|&n| !dflt(n, &self.ranges[n])).collect();
-        v.push(rows.len() as u8);
-        for n in rows {
-            let r = &self.ranges[n];
+        let count = v.len();
+        v.push(0);
+        for (n, r) in self.ranges.iter().enumerate().filter(|&(n, r)| !dflt(n, r)) {
+            v[count] += 1;
             v.push(n as u8);
-            put_var(&mut v, r.start);
-            put_var(&mut v, r.len);
+            put_var(v, r.start);
+            put_var(v, r.len);
             v.push(lock_bits(r));
-            put_var(&mut v, r.key_gen as u64);
-            put_var(&mut v, r.nsid as u64);
+            put_var(v, r.key_gen as u64);
+            put_var(v, r.nsid as u64);
         }
-        let aces: Vec<usize> = (0..ROWS).filter(|&n| self.ace_rd[n] != 0 || self.ace_wr[n] != 0).collect();
-        v.push(aces.len() as u8);
-        for n in aces {
+        let count = v.len();
+        v.push(0);
+        for n in (0..ROWS).filter(|&n| self.ace_rd[n] != 0 || self.ace_wr[n] != 0) {
+            v[count] += 1;
             v.push(n as u8);
-            put_var(&mut v, self.ace_rd[n] as u64);
-            put_var(&mut v, self.ace_wr[n] as u64);
+            put_var(v, self.ace_rd[n] as u64);
+            put_var(v, self.ace_wr[n] as u64);
         }
-        v
     }
 }
 
 impl Opal {
-    fn durable(&self) -> Vec<u8> {
+    fn durable_into(&self, v: &mut Vec<u8>) {
         match self.txn.as_deref() {
             Some(s) => Dur {
                 msid_hash: &self.msid_hash,
@@ -823,13 +818,13 @@ impl Opal {
                 ace_wr: &self.ace_wr,
             },
         }
-        .encode()
+        .encode_into(v)
     }
 
     /// The TPer a durable record describes (factory state for what it leaves out); `None` if the record is not one this build reads.
     fn from_durable(b: &[u8]) -> Option<Opal> {
-        let mut r = Rd { b, i: 0 };
-        if r.bytes(2)? != DUR_MAGIC || r.u8()? != DUR_VERSION {
+        let mut r = Reader::new(b, 0);
+        if r.take(2)? != DUR_MAGIC || r.u8()? != DUR_VERSION {
             return None;
         }
         let mut o = Opal::new();
@@ -837,13 +832,13 @@ impl Opal {
         let f = r.u8()?;
         o.admin1_a_enabled = f & 1 != 0;
         o.active = f & 2 != 0;
-        o.sid_pin = r.pin(&msid)?;
-        o.admin1_a_pin = r.pin(&msid)?;
-        o.admin1_pin = r.pin(&[])?;
-        let en = u16::from_le_bytes([r.u8()?, r.u8()?]);
+        o.sid_pin = get_pin(&mut r, &msid)?;
+        o.admin1_a_pin = get_pin(&mut r, &msid)?;
+        o.admin1_pin = get_pin(&mut r, &[])?;
+        let en = r.u16()?;
         for (i, u) in o.users.iter_mut().enumerate() {
             u.enabled = en >> i & 1 != 0;
-            u.pin = r.pin(&[])?;
+            u.pin = get_pin(&mut r, &[])?;
         }
         for _ in 0..r.u8()? {
             let n = r.u8()? as usize;
@@ -863,14 +858,20 @@ impl Opal {
             o.ace_rd[n] = u16::try_from(r.var()?).ok()?;
             o.ace_wr[n] = u16::try_from(r.var()?).ok()?;
         }
-        (r.i == b.len()).then_some(o)
+        r.is_done().then_some(o)
     }
 }
 
 impl OpalState {
     /// The record the NOR log keeps (`nor::KEY_OPAL`).
     pub(crate) fn durable(&self) -> Vec<u8> {
-        self.inner.borrow().durable()
+        let mut v = Vec::with_capacity(DURABLE_MAX);
+        self.durable_into(&mut v);
+        v
+    }
+    /// The record, appended to `v` (no allocation when `v` has [`DURABLE_MAX`] bytes to spare).
+    pub(crate) fn durable_into(&self, v: &mut Vec<u8>) {
+        self.inner.borrow().durable_into(v)
     }
     /// Take the state from a record read at boot, as after a power cycle.  `false` (and nothing changes) if the record cannot be read.
     pub(crate) fn restore_durable(&self, b: &[u8]) -> bool {
@@ -1014,7 +1015,7 @@ impl Ssd {
             return match self.admin_data_in_secret(cmd.prp1, cmd.prp2, tl, |d| d.first().copied()).await {
                 Ok(first) => {
                     if first.is_some_and(|b| b & 1 != 0) {
-                        self.opal.inner.borrow_mut().block_sid = true;
+                        self.opal.edit().block_sid = true;
                     }
                     (NvmeStatus::SUCCESS, 0)
                 }
@@ -1026,7 +1027,8 @@ impl Ssd {
         }
         // the ComPacket is parsed and executed straight out of the pool page (the TPer state does not touch `mem`);
         // the page is zeroed afterwards (it held passwords), and so are the heap copies the TPer made of them
-        let before = self.opal.durable();
+        let before = Wiped(self.opal.durable()); // holds password hashes
+        let gen = self.opal.gen();
         let resp = match self
             .admin_data_in_secret(cmd.prp1, cmd.prp2, tl, |data| match unwrap_compacket_ref(data) {
                 Some((comid, tsn, hsn, payload)) if comid == COMID_BASE => self.opal_process(tsn, hsn, payload),
@@ -1043,6 +1045,7 @@ impl Ssd {
         }
         // a malformed ComPacket produces no response (the host reads an empty ComPacket)
         {
+            // the response is not part of the durable record: not counted as a change
             let mut o = self.opal.inner.borrow_mut();
             if let Some(old) = o.response.as_mut() {
                 old.wipe(); // an unread response is replaced
@@ -1050,7 +1053,7 @@ impl Ssd {
             o.response = resp;
         }
         // a change of passwords, users, ranges, locks or activation is durable (in the NOR log) before the command completes
-        if self.opal.durable() != before && (self.nor_sync().await.is_err() || self.nor_opal_unsaved()) {
+        if self.opal.gen() != gen && *Wiped(self.opal.durable()) != *before && (self.nor_sync().await.is_err() || self.nor_opal_unsaved()) {
             return (NvmeStatus::INTERNAL_ERROR, 0);
         }
         (NvmeStatus::SUCCESS, 0)
@@ -1099,7 +1102,7 @@ impl Ssd {
 
     /// A controller reset aborts the session and drops a pending response.
     pub(crate) fn opal_stack_reset(&self) {
-        let mut o = self.opal.inner.borrow_mut();
+        let mut o = self.opal.edit();
         o.end_session(); // an open transaction is aborted
         if let Some(r) = o.response.as_mut() {
             r.wipe();
@@ -1117,7 +1120,7 @@ impl Ssd {
         }
         let mut erase: Erase = Erase::new();
         let (rtsn, rhsn, body) = {
-            let mut o = self.opal.inner.borrow_mut();
+            let mut o = self.opal.edit();
             if tsn == 0 && hsn == 0 {
                 let (inv, method, args) = call_parts(&top)?;
                 let args = Wiped(args);
@@ -1201,7 +1204,7 @@ impl Ssd {
 
     /// A namespace was deleted: its rows lose their ranges and locks, and their keys change.
     pub(crate) fn opal_ns_removed(&self, nsid: u32) {
-        let mut o = self.opal.inner.borrow_mut();
+        let mut o = self.opal.edit();
         for n in 0..ROWS {
             if o.ranges[n].nsid != nsid {
                 continue;

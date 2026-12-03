@@ -157,26 +157,7 @@ impl Default for MigState {
 
 // ---- state blob -----------------------------------------------------------------------------------------
 
-struct R<'a>(&'a [u8], usize);
-impl R<'_> {
-    fn take(&mut self, n: usize) -> Option<&[u8]> {
-        let s = self.0.get(self.1..self.1.checked_add(n)?)?;
-        self.1 += n;
-        Some(s)
-    }
-    fn u8(&mut self) -> Option<u8> {
-        Some(self.take(1)?[0])
-    }
-    fn u16(&mut self) -> Option<u16> {
-        Some(u16::from_le_bytes(self.take(2)?.try_into().ok()?))
-    }
-    fn u32(&mut self) -> Option<u32> {
-        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
-    }
-    fn u64(&mut self) -> Option<u64> {
-        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
-    }
-}
+use crate::util::bytes::Reader as R;
 
 /// Everything parsed out of a blob, not yet applied.
 /// Most queues / namespaces a state blob may list (the controller has far fewer; more is refused).
@@ -199,12 +180,12 @@ fn parse(b: &[u8], vs: u32) -> Option<Parsed> {
     if b.len() < 24 || &b[..8] != MIG_MAGIC {
         return None;
     }
-    let mut h = R(b, 8);
+    let mut h = R::new(b, 8);
     let (ver, _rsvd, hvs, len, crc) = (h.u16()?, h.u16()?, h.u32()?, h.u32()? as usize, h.u32()?);
     if ver != MIG_VERSION || hvs != vs || b.len() != 24 + len || crate::util::crc::crc32c(&b[24..]) != crc {
         return None;
     }
-    let mut r = R(b, 24);
+    let mut r = R::new(b, 24);
     let mut f = crate::admin::FeatState { arbitration: r.u32()?, power_state: r.u32()?, ..Default::default() };
     for i in 0..2 {
         f.temp_over[i] = r.u16()?;
@@ -244,7 +225,7 @@ fn parse(b: &[u8], vs: u32) -> Option<Parsed> {
             return None;
         }
     }
-    if r.1 != b.len() {
+    if !r.is_done() {
         return None;
     }
     Some(Parsed { f, kato_ms, apste, apst, op_ps, ts_ms, ts_host, cqs, sqs, nss })

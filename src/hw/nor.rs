@@ -782,6 +782,12 @@ pub struct NorState {
     stats: Cell<NorStats>,
     /// The last flush could not fit the Opal record into the log (the rest was written).
     opal_unsaved: Cell<bool>,
+    #[cfg(feature = "tcg")]
+    /// The Opal change count (`OpalState::gen`) the log's record was last written at: an unchanged TPer is not encoded again.
+    opal_saved: Cell<Option<u32>>,
+    /// Where the Opal record is encoded for the log, reserved at mount to its largest size so that a flush does not allocate.
+    #[cfg(feature = "tcg")]
+    opal_buf: RefCell<Vec<u8>>,
     /// The panic record (`features/panicrec.rs`).
     pub(crate) panic: crate::panicrec::PanicState,
 }
@@ -809,6 +815,10 @@ impl NorState {
             power_lost: Cell::new(false),
             stats: Cell::new(NorStats::default()),
             opal_unsaved: Cell::new(false),
+            #[cfg(feature = "tcg")]
+            opal_saved: Cell::new(None),
+            #[cfg(feature = "tcg")]
+            opal_buf: RefCell::new(Vec::new()),
             panic: Default::default(),
         }
     }
@@ -1012,11 +1022,20 @@ impl Ssd {
         #[cfg(feature = "tcg")]
         {
             // last, and on its own: a record too large for the log leaves everything else saved and is reported, not retried forever
-            let v = self.opal.durable();
-            match st.put(KEY_OPAL, &v).await {
-                Ok(_) => self.nor.opal_unsaved.set(false),
-                Err(StoreError::TooLarge) => self.nor.opal_unsaved.set(true),
-                Err(_) => return false,
+            let gen = self.opal.gen();
+            if self.nor.opal_saved.get() != Some(gen) {
+                let mut v = core::mem::take(&mut *self.nor.opal_buf.borrow_mut());
+                v.clear();
+                self.opal.durable_into(&mut v);
+                let r = st.put(KEY_OPAL, &v).await;
+                crate::types::wipe(&mut v); // it holds password hashes
+                *self.nor.opal_buf.borrow_mut() = v;
+                match r {
+                    Ok(_) => self.nor.opal_unsaved.set(false),
+                    Err(StoreError::TooLarge) => self.nor.opal_unsaved.set(true),
+                    Err(_) => return false,
+                }
+                self.nor.opal_saved.set(Some(gen));
             }
         }
         true
@@ -1062,9 +1081,12 @@ impl Ssd {
             self.sub.ana.restore(p);
         }
         #[cfg(feature = "tcg")]
-        if let Some(b) = st.get(KEY_OPAL) {
-            // the record is the TPer's state: passwords, ranges and locks as they were (LockOnReset ranges lock again)
-            let _ = self.opal.restore_durable(b);
+        {
+            // the record is the TPer's state: passwords, ranges and locks as they were (LockOnReset ranges lock again); the log holds
+            // what the TPer now is (or nothing, for a factory TPer), unless the record could not be read
+            self.nor.opal_buf.borrow_mut().reserve(crate::opal::DURABLE_MAX);
+            let restored = st.get(KEY_OPAL).map_or(true, |b| self.opal.restore_durable(b));
+            self.nor.opal_saved.set(restored.then(|| self.opal.gen()));
         }
         self.nor_restore_fw(&mut st).await;
         self.panic_boot(&mut st).await;
