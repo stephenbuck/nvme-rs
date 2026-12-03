@@ -8,7 +8,7 @@
 
 
 use embassy_futures::join::join;
-use nvme_rs::compute::{RangeSel, DP_SUM32};
+use nvme_rs::compute::DP_SUM32;
 use nvme_rs::config::*;
 use nvme_rs::kv::*;
 use nvme_rs::nvme::*;
@@ -440,7 +440,6 @@ fn power_cycle_keeps_the_store() {
         assert_eq!(ssd.kv_list(b"").await.unwrap().len(), 2);
         assert!(ssd.kv_get_ednek().await.unwrap(), "feature 20h survives a power cycle");
         assert!(ssd.cp_program_list().await.unwrap().iter().all(|p| !p.act), "activation does not");
-        let _ = RangeSel::Set(0);
     });
 }
 
