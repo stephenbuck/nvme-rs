@@ -492,39 +492,6 @@ fn format_and_sanitize_erase_keys() {
     });
 }
 
-// ---- timing -------------------------------------------------------------------------------------------------------------------
-
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
-#[test]
-fn timing() {
-    let ssd = Ssd::new();
-    let hb = ssd.host_alloc(KV_MAX_VALUE + 4096);
-    run(&ssd, async {
-        let val = pattern(KV_MAX_VALUE, 1);
-        ssd.host_copy_in(hb, &val);
-        // Store costs the setup and the transfer of key + value (the backend's own work is not modelled)
-        let st = ssd.kv_command(Op::KvStore, kv_cdw(b"big", KV_MAX_VALUE as u32, 0), hb).await.unwrap();
-        assert_eq!(st.status, Status::Success);
-        let xfer = KV_MAX_VALUE as u64 * 1000 / KV_BYTES_PER_US;
-        assert!(st.latency_ns >= KV_SETUP_NS + xfer, "store {}", st.latency_ns);
-        let ex = ssd.kv_command(Op::KvExist, kv_cdw(b"big", 0, 0), 0).await.unwrap();
-        assert!(ex.latency_ns < 20_000, "exist right after a store: {}", ex.latency_ns);
-        // idle again: a metadata command costs about the setup time
-        embassy_time::Timer::after_millis(20).await;
-        let ex = ssd.kv_command(Op::KvExist, kv_cdw(b"big", 0, 0), 0).await.unwrap();
-        assert!(ex.latency_ns < 20_000, "idle exist {}", ex.latency_ns);
-        // Retrieve pays the transfer of what it returns
-        let small = ssd.kv_command(Op::KvStore, kv_cdw(b"s", 4, 0), hb).await.unwrap();
-        let _ = small;
-        embassy_time::Timer::after_millis(20).await;
-        let r1 = ssd.kv_command(Op::KvRetrieve, kv_cdw(b"s", 16, 0), hb).await.unwrap();
-        assert!(r1.latency_ns >= KV_SETUP_NS, "small retrieve {}", r1.latency_ns);
-        embassy_time::Timer::after_millis(20).await;
-        let r2 = ssd.kv_command(Op::KvRetrieve, kv_cdw(b"big", KV_MAX_VALUE as u32, 0), hb).await.unwrap();
-        assert!(r2.latency_ns > r1.latency_ns + 20_000, "{} vs {}", r2.latency_ns, r1.latency_ns);
-    });
-}
-
 // ---- concurrency ------------------------------------------------------------------------------------------------------------------
 
 #[test]

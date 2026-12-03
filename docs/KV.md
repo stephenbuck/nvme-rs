@@ -72,15 +72,14 @@ persistent across power cycles.  Status codes (SCT 0): 81h Capacity Exceeded, 85
 86h Invalid Key Size, 87h Key Does Not Exist, 89h Key Exists, 0Bh invalid namespace, 02h invalid field
 (KL > 16, reserved bits).  Commands Supported and Effects for CSI 01h lists the five opcodes.
 
-## Persistence and timing
+## Persistence
 Whether keys survive a power cycle is the backend's: the redb file does (the `Ssd` hands the directory to the next one, which reopens
 the generation's database; the EDNEK setting is kept in it), RAM does not.  The store is opened by a firmware task when the controller
 starts and again, as a no-op, before any KV command; `Ssd::kv_mounted()` tells whether it has been.  Format NVM of NSID 4 or
 FFFFFFFFh and Sanitize delete every key (Format of NSID 1 does not touch them); Sanitize refuses KV commands while it runs.
 
-One KV engine timeline: each command costs `KV_SETUP_NS` (5 us); Store and Retrieve add the host transfer of key + value at
-`KV_BYTES_PER_US`, List a cost per key.  The backend's own work (redb's B-tree and file I/O) is not modelled, and none of it goes
-through the FTL.  `KV_CAPACITY` shrinks for `size-psram` (256 KiB) and `size-tiny` (16 KiB).
+No time is modelled: a command completes when the backend has done its work (a Store or Delete is durable by then).  None of the
+backend's work goes through the FTL.  `KV_CAPACITY` shrinks for `size-psram` (256 KiB) and `size-tiny` (16 KiB).
 
 ## Assumptions (spec silent or unclear)
 1. List returns the keys **after** the given key (exclusive), ascending byte order; KL = 0 starts at the beginning.

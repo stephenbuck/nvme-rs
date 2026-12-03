@@ -59,15 +59,15 @@ pub trait KvBackend: Sized {
     /// Format NVM / Sanitize: delete every key.
     async fn clear(&self, ssd: &Ssd) -> Result<(), NvmeStatus>;
     /// Make `ssd.nvme.kv.ednek` durable.  Returns when it is.
-    async fn save_config(&self, ssd: &Ssd) -> Result<u64, NvmeStatus>;
+    async fn save_config(&self, ssd: &Ssd) -> Result<(), NvmeStatus>;
 
     /// Store the value in `val` under `key`.  `so` = the Store's option bits (`SO_ONLY_IF_EXISTS`, `SO_ONLY_IF_NEW`; both set was refused
     /// already).  Keys + values may not exceed `cap` bytes, nor the keys `kv::KV_LIMITS.max_keys`.  Returns when the value is durable.
-    async fn put(&self, ssd: &Ssd, key: &[u8], val: Stage, so: u32, cap: u64) -> Result<u64, NvmeStatus>;
-    /// Copy at most `dst.len` bytes of `key`'s value into `dst`.  Returns the value's full length and when the read is done.
-    async fn get(&self, ssd: &Ssd, key: &[u8], dst: Stage) -> Result<(usize, u64), NvmeStatus>;
-    /// Delete `key`: `Ok(None)` = it was not there, `Ok(Some(t))` = deleted, durable at `t`.
-    async fn delete(&self, ssd: &Ssd, key: &[u8]) -> Result<Option<u64>, NvmeStatus>;
+    async fn put(&self, ssd: &Ssd, key: &[u8], val: Stage, so: u32, cap: u64) -> Result<(), NvmeStatus>;
+    /// Copy at most `dst.len` bytes of `key`'s value into `dst`.  Returns the value's full length.
+    async fn get(&self, ssd: &Ssd, key: &[u8], dst: Stage) -> Result<usize, NvmeStatus>;
+    /// Delete `key`: `Ok(false)` = it was not there, `Ok(true)` = deleted (durable when it returns).
+    async fn delete(&self, ssd: &Ssd, key: &[u8]) -> Result<bool, NvmeStatus>;
     async fn exists(&self, ssd: &Ssd, key: &[u8]) -> Result<bool, NvmeStatus>;
     /// The keys after `after` (all, when it is empty) in ascending byte-string order, until `each` returns `false`.
     async fn list(&self, ssd: &Ssd, after: &[u8], each: &mut dyn FnMut(&[u8]) -> bool) -> Result<(), NvmeStatus>;

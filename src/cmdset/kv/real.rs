@@ -14,8 +14,7 @@
 //! worker's staging buffer, and answers Identify and Feature 20h.  Format NVM of NSID 4 (or FFFFFFFFh) and
 //! Sanitize delete every key; whether keys survive a power cycle is the backend's (the file does, RAM does not).
 //!
-//! Timing: one KV engine timeline.  Every command costs `KV_SETUP_NS`; Store and Retrieve add the host transfer
-//! of key + value at `KV_BYTES_PER_US`, List a cost per key.  The backend's own work is not modelled.
+//! No time is modelled: a command completes when the backend has done its work (a Store or Delete is durable then).
 
 #[path = "backend.rs"]
 pub mod backend;
@@ -34,7 +33,6 @@ use core::cell::Cell;
 use crate::config::*;
 use crate::nvme::*;
 use crate::system::Ssd;
-use crate::time::{now_ns, sleep_until_ns};
 use crate::types::*;
 
 /// The store behind the namespace (the shell's `kv`): the backend this build was made with.
@@ -63,7 +61,6 @@ pub struct KvState {
     be: Backend,
     /// Feature 20h bit 0: Error on Delete of Non-Existent Key.
     ednek: Cell<bool>,
-    busy: Cell<u64>,
     #[cfg_attr(not(feature = "host"), allow(dead_code))]
     host_buf: Cell<Option<u64>>,
 }
@@ -76,7 +73,7 @@ impl Default for KvState {
 
 impl KvState {
     pub fn new() -> Self {
-        KvState { be: Backend::new(), ednek: Cell::new(false), busy: Cell::new(0), host_buf: Cell::new(None) }
+        KvState { be: Backend::new(), ednek: Cell::new(false), host_buf: Cell::new(None) }
     }
     pub fn into_persist(self) -> KvPersist {
         KvPersist(self.be.into_persist())
@@ -281,11 +278,7 @@ impl Ssd {
     /// Persist the EDNEK setting (after Set Features); the command completes when it is durable.
     pub(crate) async fn kv_persist_cfg(&self) -> Result<(), NvmeStatus> {
         self.kv_mount().await;
-        let kv = &self.nvme.kv;
-        let t = kv.be.save_config(self).await?;
-        kv.busy.set(kv.busy.get().max(t));
-        sleep_until_ns(t).await;
-        Ok(())
+        self.nvme.kv.be.save_config(self).await
     }
 
     /// Firmware task: get the store ready when the controller starts, so the namespace is ready before the host looks.
@@ -294,19 +287,6 @@ impl Ssd {
         core::future::pending().await
     }
 
-    /// Reserve the KV engine: returns when the command may finish.  `ack_ns` is
-    /// the time after the setup until the command can complete, `occupy_ns`
-    /// how long the engine stays busy after the setup (>= ack_ns for writes).
-    fn kv_slot(&self, ack_ns: u64, occupy_ns: u64) -> u64 {
-        let kv = &self.nvme.kv;
-        let start = now_ns().max(kv.busy.get()) + KV_SETUP_NS;
-        kv.busy.set(start + occupy_ns.max(ack_ns));
-        start + ack_ns
-    }
-
-    fn kv_xfer_ns(bytes: usize) -> u64 {
-        crate::config::model(bytes as u64 * 1000 / KV_BYTES_PER_US)
-    }
 
     /// Entry point for the KV opcodes (namespace already known to be NSID 4).
     pub(crate) async fn do_kv(&self, id: usize, sqe: &Sqe) -> IoRes {
@@ -370,13 +350,10 @@ impl Ssd {
         }
         let kv = &self.nvme.kv;
         let cap = self.ns.kv().map_or(0, |g| g.cap);
-        let done = match kv.be.put(self, key, Stage { off: self.buf_off(id), len: vs }, so, cap).await {
-            Ok(t) => t,
-            Err(s) => return fail(s),
-        };
-        kv.busy.set(kv.busy.get().max(done));
-        let t = self.kv_slot(Self::kv_xfer_ns(key.len() + vs), 0).max(done);
-        (Status::Success, t, 0)
+        if let Err(s) = kv.be.put(self, key, Stage { off: self.buf_off(id), len: vs }, so, cap).await {
+            return fail(s);
+        }
+        (Status::Success, 0, 0)
     }
 
     async fn fw_kv_retrieve(&self, id: usize, sqe: &Sqe, key: &[u8]) -> IoRes {
@@ -384,15 +361,11 @@ impl Ssd {
         if key.is_empty() {
             return fail(NvmeStatus::KV_INVALID_KEY_SIZE);
         }
-        let kv = &self.nvme.kv;
-        let (vlen, read) = match kv.be.get(self, key, Stage { off: self.buf_off(id), len: hbs }).await {
-            Ok(r) => r,
+        let vlen = match self.nvme.kv.be.get(self, key, Stage { off: self.buf_off(id), len: hbs }).await {
+            Ok(v) => v,
             Err(s) => return fail(s),
         };
         let n = hbs.min(vlen);
-        kv.busy.set(kv.busy.get().max(read));
-        let t = self.kv_slot(Self::kv_xfer_ns(n), 0).max(read);
-        sleep_until_ns(t).await;
         if let Err(s) = self.dma_out(id, sqe, n).await {
             return (s, 0, 0);
         }
@@ -404,19 +377,16 @@ impl Ssd {
         let kv = &self.nvme.kv;
         if op == Op::KvExist {
             return match kv.be.exists(self, key).await {
-                Ok(true) => (Status::Success, self.kv_slot(0, 0), 0),
+                Ok(true) => (Status::Success, 0, 0),
                 Ok(false) => fail(NvmeStatus::KV_KEY_DOES_NOT_EXIST),
                 Err(s) => fail(s),
             };
         }
         match kv.be.delete(self, key).await {
-            Ok(Some(done)) => {
-                kv.busy.set(kv.busy.get().max(done));
-                (Status::Success, self.kv_slot(0, 0).max(done), 0)
-            }
+            Ok(true) => (Status::Success, 0, 0),
             // EDNEK = 0: deleting a missing key succeeds as if it had been there
-            Ok(None) if kv.ednek.get() => fail(NvmeStatus::KV_KEY_DOES_NOT_EXIST),
-            Ok(None) => (Status::Success, self.kv_slot(0, 0), 0),
+            Ok(false) if kv.ednek.get() => fail(NvmeStatus::KV_KEY_DOES_NOT_EXIST),
+            Ok(false) => (Status::Success, 0, 0),
             Err(s) => fail(s),
         }
     }
@@ -455,10 +425,7 @@ impl Ssd {
             return fail(s);
         }
         self.mem.borrow_mut().dev[o..o + 4].copy_from_slice(&n.to_le_bytes());
-        let (nrk, dlen) = (n as u64, size);
-        let t = self.kv_slot(nrk * KV_LIST_PER_KEY_NS + Self::kv_xfer_ns(dlen), 0);
-        sleep_until_ns(t).await;
-        if let Err(s) = self.dma_out(id, sqe, dlen).await {
+        if let Err(s) = self.dma_out(id, sqe, size).await {
                 return (s, 0, 0);
         }
         (Status::Success, 0, 0)

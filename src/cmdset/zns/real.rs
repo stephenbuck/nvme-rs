@@ -37,7 +37,7 @@ use crate::config::*;
 use crate::nvme::*;
 use crate::subsystem::MAX_CONTROLLERS;
 use crate::system::Ssd;
-use crate::time::{now_ns, sleep_ns, sleep_until_ns};
+use crate::time::sleep_ns;
 use crate::types::*;
 
 pub const NSZE_BLOCKS: u64 = ZNS_ZONES as u64 * ZNS_ZONE_SIZE;
@@ -128,7 +128,6 @@ pub struct ZnsPersist;
 pub struct ZnsState {
     zones: RefCell<[Zone; ZNS_ZONES]>,
     store: persist::Store,
-    busy: Cell<u64>,
     host_buf: Cell<Option<u64>>,
     /// Zone random write areas (volatile: lost with power, committed blocks are on the flash).
     zrwa: RefCell<[Option<Zrwa>; ZNS_ZONES]>,
@@ -169,7 +168,6 @@ impl ZnsState {
         ZnsState {
             zones: RefCell::new([Zone { state: ZoneState::Empty, wp: 0, written: 0 }; ZNS_ZONES]),
             store: persist::Store::new(),
-            busy: Cell::new(0),
             host_buf: Cell::new(None),
             zrwa: RefCell::new(core::array::from_fn(|_| None)),
             zcl: core::array::from_fn(|_| Cell::new(0)),
@@ -248,20 +246,14 @@ impl ZnsState {
     pub fn blocks_written(&self) -> u64 {
         self.zones.borrow().iter().map(|z| z.wp).sum()
     }
-
-    fn slot(&self, ack_ns: u64, occupy_ns: u64) -> u64 {
-        let start = now_ns().max(self.busy.get()) + ZNS_SETUP_NS;
-        self.busy.set(start + occupy_ns.max(ack_ns));
-        start + ack_ns
-    }
 }
 
 /// Write block `p` of zone `z`: to the zone's die with the zone-to-die mapping, anywhere (striped) without it.
-async fn zone_write(g: &mut crate::media::AnyMedia, z: usize, p: u64, data: &[u8], t: u64) -> Result<u64, crate::ftl::FtlError> {
+async fn zone_write(g: &mut crate::media::AnyMedia, z: usize, p: u64, data: &[u8]) -> Result<(), crate::ftl::FtlError> {
     if ZNS_DIE_MAP {
-        g.write_die(data_lba(z, p), data, zns_zone_die(z)).await.map(|()| t)
+        g.write_die(data_lba(z, p), data, zns_zone_die(z)).await
     } else {
-        g.write(data_lba(z, p), data).await.map(|()| t)
+        g.write(data_lba(z, p), data).await
     }
 }
 
@@ -601,7 +593,7 @@ impl Ssd {
 
     async fn do_zns_cmd(&self, id: usize, sqe: &Sqe) -> IoRes {
         match sqe.op {
-            Op::Flush => (Status::Success, self.nvme.zns.slot(0, 0), 0),
+            Op::Flush => (Status::Success, 0, 0),
             Op::Read => self.fw_zns_read(id, sqe).await,
             Op::Write => self.fw_zns_write(id, sqe, false).await,
             Op::ZoneAppend => self.fw_zns_write(id, sqe, true).await,
@@ -633,11 +625,9 @@ impl Ssd {
         let zns = &self.nvme.zns;
         let _w = zns.store.lock.lock().await;
         let written = zns.zones.borrow()[z0].written;
-        let done = {
-            // blocks at or beyond the end of the data were never written: they read as zeros; the others come from the flash (issued together)
+        {
+            // blocks at or beyond the end of the data were never written: they read as zeros; the others come from the flash
             let mut g = self.ftl.lock().await;
-            let t0 = now_ns().max(zns.busy.get()) + ZNS_SETUP_NS;
-            let done = t0 + len as u64 * 1000 / KV_BYTES_PER_US;
             let o = self.buf_off(id);
             for i in 0..n {
                 let p = slba + i - z0 as u64 * ZNS_ZONE_SIZE;
@@ -664,10 +654,7 @@ impl Ssd {
                     }
                 }
             }
-            done
-        };
-        zns.busy.set(zns.busy.get().max(done));
-        sleep_until_ns(done).await;
+        }
         if let Err(s) = self.dma_out(id, sqe, len).await {
                 return (s, 0, 0);
         }
@@ -740,20 +727,18 @@ impl Ssd {
             zs[z].state = ZoneState::Full;
         }
         drop(zs);
-        // the blocks go from the worker's staging buffer to the flash, all issued at the same time (they land on different dies)
+        // the blocks go from the worker's staging buffer to the flash
         let mut g = self.ftl.lock().await;
-        let t0 = now_ns().max(zns.busy.get()) + ZNS_SETUP_NS;
-        let mut done = t0 + len as u64 * 1000 / KV_BYTES_PER_US;
         let mut failed_at = None;
         for i in 0..n {
             let r = {
                 let mut b = zns.store.bounce.borrow_mut();
                 let o = self.buf_off(id) + i as usize * PAGE_SIZE;
                 b.copy_from_slice(&self.mem.borrow().dev[o..o + PAGE_SIZE]);
-                zone_write(&mut g, z, at + i, &b, t0).await
+                zone_write(&mut g, z, at + i, &b).await
             };
             match r {
-                Ok(d) => done = done.max(d),
+                Ok(()) => {}
                 Err(_) => {
                     failed_at = Some(i);
                     break;
@@ -765,19 +750,17 @@ impl Ssd {
             let mut zs = zns.zones.borrow_mut();
             zs[z] = Zone { state: ZoneState::ReadOnly, wp: at + i, written: at + i };
             drop(zs);
-            let _ = self.zns_sync_table(&mut g, t0).await;
+            let _ = self.zns_sync_table(&mut g).await;
             return fail(NvmeStatus::WRITE_FAULT);
         }
         zns.zones.borrow_mut()[z].written = at + n;
         let _ = was;
         // a zone that filled up on this write changes no sticky state; the table is only written when one does
-        let done = match self.zns_sync_table(&mut g, done).await {
-            Ok(d) => d,
-            Err(_) => return fail(NvmeStatus::WRITE_FAULT),
-        };
+        if self.zns_sync_table(&mut g).await.is_err() {
+            return fail(NvmeStatus::WRITE_FAULT);
+        }
         drop(g);
-        zns.busy.set(zns.busy.get().max(done));
-        (Status::Success, done, if append { zslba + at } else { 0 })
+        (Status::Success, 0, if append { zslba + at } else { 0 })
     }
 
     /// Write into the ZRWA of zone `z` (the store lock is held by the caller): blocks land in the RAM window; a write past the window flushes the oldest
@@ -806,20 +789,17 @@ impl Ssd {
                 w.mask |= 1 << ix;
             }
         }
-        let mut done = now_ns().max(zns.busy.get()) + ZNS_SETUP_NS + n * PAGE_SIZE as u64 * 1000 / KV_BYTES_PER_US;
         if k > 0 {
-            match self.zrwa_commit(z, k, done).await {
-                Ok(d) => done = done.max(d),
-                Err(e) => return fail(e),
+            if let Err(e) = self.zrwa_commit(z, k).await {
+                return fail(e);
             }
         }
-        zns.busy.set(zns.busy.get().max(done));
-        (Status::Success, done, 0)
+        (Status::Success, 0, 0)
     }
 
     /// Move the first `k` blocks of the ZRWA of zone `z` to the flash and advance the write pointer (unwritten blocks of the range become zeros).
     /// The store lock is held by the caller.
-    async fn zrwa_commit(&self, z: usize, k: u64, t: u64) -> Result<u64, NvmeStatus> {
+    async fn zrwa_commit(&self, z: usize, k: u64) -> Result<(), NvmeStatus> {
         let zns = &self.nvme.zns;
         let wp0 = zns.zones.borrow()[z].wp;
         {
@@ -830,7 +810,6 @@ impl Ssd {
             }
         }
         let mut g = self.ftl.lock().await;
-        let mut done = t;
         for i in 0..k {
             let mut b = zns.store.bounce.borrow_mut();
             {
@@ -843,15 +822,12 @@ impl Ssd {
                     b.fill(0);
                 }
             }
-            match zone_write(&mut g, z, wp0 + i, &b, t).await {
-                Ok(d) => done = done.max(d),
-                Err(_) => {
-                    drop(b);
-                    zns.zones.borrow_mut()[z] = Zone { state: ZoneState::ReadOnly, wp: wp0 + i, written: wp0 + i };
-                    zns.zrwa.borrow_mut()[z] = None;
-                    let _ = self.zns_sync_table(&mut g, t).await;
-                    return Err(NvmeStatus::WRITE_FAULT);
-                }
+            if zone_write(&mut g, z, wp0 + i, &b).await.is_err() {
+                drop(b);
+                zns.zones.borrow_mut()[z] = Zone { state: ZoneState::ReadOnly, wp: wp0 + i, written: wp0 + i };
+                zns.zrwa.borrow_mut()[z] = None;
+                let _ = self.zns_sync_table(&mut g).await;
+                return Err(NvmeStatus::WRITE_FAULT);
             }
         }
         {
@@ -865,7 +841,7 @@ impl Ssd {
                 w.advance(k);
             }
         }
-        self.zns_sync_table(&mut g, done).await.map_err(|_| NvmeStatus::WRITE_FAULT)
+        self.zns_sync_table(&mut g).await.map_err(|_| NvmeStatus::WRITE_FAULT)
     }
 
     /// Zone Management Send.
@@ -907,12 +883,8 @@ impl Ssd {
             if to <= wp || to - wp > ZNS_ZRWAS || to > ZNS_ZONE_CAP || ((to - wp) % ZNS_ZRWAFG != 0 && to != ZNS_ZONE_CAP) {
                 return fail(NvmeStatus::INVALID_FIELD);
             }
-            let t0 = now_ns().max(zns.busy.get()) + ZNS_SETUP_NS;
-            return match self.zrwa_commit(zone0, to - wp, t0).await {
-                Ok(d) => {
-                    zns.busy.set(zns.busy.get().max(d));
-                    (Status::Success, d, 0)
-                }
+            return match self.zrwa_commit(zone0, to - wp).await {
+                Ok(()) => (Status::Success, 0, 0),
                 Err(e) => fail(e),
             };
         }
@@ -933,7 +905,6 @@ impl Ssd {
             }
         }
         if matches!(zsa, ZSA_CLOSE | ZSA_FINISH | ZSA_RESET | ZSA_OFFLINE) {
-            let mut t = now_ns().max(zns.busy.get()) + ZNS_SETUP_NS;
             for zz in 0..ZNS_ZONES {
                 if (!all && zz != zone0) || zns.zrwa.borrow()[zz].is_none() {
                     continue;
@@ -946,9 +917,8 @@ impl Ssd {
                 if st == ZoneState::ExpOpen && matches!(zsa, ZSA_CLOSE | ZSA_FINISH) && top > 0 {
                     // Close and Finish commit what was written (rounded up to the flush granularity)
                     let k = (top.div_ceil(ZNS_ZRWAFG) * ZNS_ZRWAFG).min(ZNS_ZONE_CAP - wp);
-                    match self.zrwa_commit(zz, k, t).await {
-                        Ok(d) => t = t.max(d),
-                        Err(e) => return fail(e),
+                    if let Err(e) = self.zrwa_commit(zz, k).await {
+                        return fail(e);
                     }
                 }
                 if st != ZoneState::ExpOpen || matches!(zsa, ZSA_CLOSE | ZSA_FINISH | ZSA_RESET | ZSA_OFFLINE) {
@@ -990,8 +960,6 @@ impl Ssd {
         }
         // Reset trims the zone and the trims are durable before the command completes; sticky states (Finish, Offline) go into the zone table
         let mut g = self.ftl.lock().await;
-        let t0 = now_ns().max(zns.busy.get()) + ZNS_SETUP_NS;
-        let mut done = t0;
         if erase != 0 {
             for z in 0..ZNS_ZONES {
                 if erase >> z & 1 != 0 {
@@ -1002,13 +970,11 @@ impl Ssd {
                 return fail(NvmeStatus::WRITE_FAULT);
             }
         }
-        match self.zns_sync_table(&mut g, done).await {
-            Ok(d) => done = done.max(d),
-            Err(_) => return fail(NvmeStatus::WRITE_FAULT),
+        if self.zns_sync_table(&mut g).await.is_err() {
+            return fail(NvmeStatus::WRITE_FAULT);
         }
         drop(g);
-        zns.busy.set(zns.busy.get().max(done));
-        (Status::Success, done, 0)
+        (Status::Success, 0, 0)
     }
 
     /// Zone Management Receive: Report Zones.
@@ -1053,8 +1019,6 @@ impl Ssd {
             }
             len
         };
-        let t = self.nvme.zns.slot(dlen as u64 * 1000 / KV_BYTES_PER_US, 0);
-        sleep_until_ns(t).await;
         if let Err(s) = self.dma_out(id, sqe, dlen).await {
                 return (s, 0, 0);
         }
@@ -1269,9 +1233,6 @@ impl Ssd {
         let zns = &self.nvme.zns;
         let _w = zns.store.lock.lock().await;
         let mut g = self.ftl.lock().await;
-        if let Ok(d) = self.zns_sync_table(&mut g, now_ns()).await {
-            drop(g);
-            sleep_until_ns(d).await;
-        }
+        let _ = self.zns_sync_table(&mut g).await;
     }
 }

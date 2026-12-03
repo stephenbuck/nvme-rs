@@ -28,7 +28,6 @@ use crate::ftl::FtlError;
 use crate::media::AnyMedia;
 use crate::nvme::*;
 use crate::system::Ssd;
-use crate::time::{now_ns, sleep_until_ns};
 use crate::util::crc::crc32c;
 
 use super::{Zone, ZoneState};
@@ -92,8 +91,6 @@ impl Ssd {
         if zns.store.mounted.get() {
             return;
         }
-        let t0 = now_ns();
-        let t = t0;
         let mut m = self.ftl.lock().await;
         // the zone table: the newer valid page of the two
         let mut best: Option<(u64, [u32; ZNS_ZONES])> = None;
@@ -146,22 +143,21 @@ impl Ssd {
         *zns.store.on_flash.borrow_mut() = words;
         zns.store.seq.set(seq);
         drop(m);
-        zns.busy.set(zns.busy.get().max(t)); // the first command waits for the mount
         zns.store.mounted.set(true);
     }
 
     /// Write the zone table if a sticky state differs from what is on the flash.  Returns when it is durable.
-    pub(super) async fn zns_sync_table(&self, m: &mut AnyMedia, t: u64) -> Result<u64, FtlError> {
+    pub(super) async fn zns_sync_table(&self, m: &mut AnyMedia) -> Result<(), FtlError> {
         let zns = &self.nvme.zns;
         let now: [u32; ZNS_ZONES] = {
             let zs = zns.zones.borrow();
             core::array::from_fn(|i| sticky(&zs[i]))
         };
         if now == *zns.store.on_flash.borrow() {
-            return Ok(t);
+            return Ok(());
         }
         let seq = zns.store.seq.get() + 1;
-        let done = {
+        {
             let mut b = zns.store.bounce.borrow_mut();
             b.fill(0);
             b[0..4].copy_from_slice(&MAGIC.to_le_bytes());
@@ -172,11 +168,10 @@ impl Ssd {
             let c = crc32c(&b[8..PAGE_SIZE]);
             b[4..8].copy_from_slice(&c.to_le_bytes());
             m.write(meta_lba((seq % 2) as usize), &b).await?;
-            t
-        };
+        }
         zns.store.seq.set(seq);
         *zns.store.on_flash.borrow_mut() = now;
-        Ok(done)
+        Ok(())
     }
 
     /// Trim every block of zone `z` (Reset, Format).
@@ -194,7 +189,6 @@ impl Ssd {
         let zns = &self.nvme.zns;
         let _g = zns.store.lock.lock().await;
         let mut m = self.ftl.lock().await;
-        let t = now_ns().max(zns.busy.get());
         for z in 0..ZNS_ZONES {
             let st = zns.zones.borrow()[z].state;
             if st != ZoneState::Offline {
@@ -205,18 +199,11 @@ impl Ssd {
         }
         let r = async {
             m.flush_meta().await?;
-            self.zns_sync_table(&mut m, t).await
+            self.zns_sync_table(&mut m).await
         }
         .await;
         drop(m);
-        match r {
-            Ok(d) => {
-                zns.busy.set(zns.busy.get().max(d));
-                sleep_until_ns(d).await;
-                Ok(())
-            }
-            Err(_) => Err(NvmeStatus::INTERNAL_ERROR),
-        }
+        r.map_err(|_| NvmeStatus::INTERNAL_ERROR)
     }
 
     /// Firmware task: recover the zones when the controller starts.

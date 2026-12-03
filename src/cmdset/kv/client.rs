@@ -13,7 +13,6 @@ use core::cell::Cell;
 
 use crate::nvme::NvmeStatus;
 use crate::system::Ssd;
-use crate::time::now_ns;
 
 use super::backend::{KvBackend, KvLimits, Stage};
 use super::KV_LIMITS;
@@ -178,13 +177,12 @@ impl<C: KvClient> KvBackend for ClientKv<C> {
         Ok(())
     }
 
-    async fn save_config(&self, ssd: &Ssd) -> Result<u64, NvmeStatus> {
+    async fn save_config(&self, ssd: &Ssd) -> Result<(), NvmeStatus> {
         self.ready()?;
-        self.c.set_config(ssd.nvme.kv.ednek.get() as u8)?;
-        Ok(now_ns())
+        Ok(self.c.set_config(ssd.nvme.kv.ednek.get() as u8)?)
     }
 
-    async fn put(&self, ssd: &Ssd, key: &[u8], val: Stage, so: u32, cap: u64) -> Result<u64, NvmeStatus> {
+    async fn put(&self, ssd: &Ssd, key: &[u8], val: Stage, so: u32, cap: u64) -> Result<(), NvmeStatus> {
         self.ready()?;
         let old = self.c.value_len(key)?;
         match old {
@@ -205,28 +203,28 @@ impl<C: KvClient> KvBackend for ClientKv<C> {
         if old.is_none() {
             self.n.set(self.n.get() + 1);
         }
-        Ok(now_ns())
+        Ok(())
     }
 
-    async fn get(&self, ssd: &Ssd, key: &[u8], dst: Stage) -> Result<(usize, u64), NvmeStatus> {
+    async fn get(&self, ssd: &Ssd, key: &[u8], dst: Stage) -> Result<usize, NvmeStatus> {
         self.ready()?;
         let r = {
             let mut m = ssd.mem.borrow_mut();
             self.c.get(key, &mut m.dev[dst.off..dst.off + dst.len])?
         };
         match r {
-            Some(vlen) => Ok((vlen, now_ns())),
+            Some(vlen) => Ok(vlen),
             None => Err(NvmeStatus::KV_KEY_DOES_NOT_EXIST),
         }
     }
 
-    async fn delete(&self, _ssd: &Ssd, key: &[u8]) -> Result<Option<u64>, NvmeStatus> {
+    async fn delete(&self, _ssd: &Ssd, key: &[u8]) -> Result<bool, NvmeStatus> {
         self.ready()?;
-        let Some(vl) = self.c.value_len(key)? else { return Ok(None) };
+        let Some(vl) = self.c.value_len(key)? else { return Ok(false) };
         self.c.delete(key)?;
         self.used.set(self.used.get() - (key.len() + vl) as u64);
         self.n.set(self.n.get() - 1);
-        Ok(Some(now_ns()))
+        Ok(true)
     }
 
     async fn exists(&self, _ssd: &Ssd, key: &[u8]) -> Result<bool, NvmeStatus> {

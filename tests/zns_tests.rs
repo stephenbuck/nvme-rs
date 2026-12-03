@@ -646,44 +646,7 @@ fn format_and_sanitize_reset_zones() {
     });
 }
 
-// ---- timing & interplay with the NVM namespace ---------------------------------------------------------------------------
-
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
-#[test]
-fn timing() {
-    let ssd = Ssd::new();
-    let hb = ssd.host_alloc(16 * PAGE_SIZE);
-    run(&ssd, async {
-        ssd.host_copy_in(hb, &blk(1, 8));
-        // a write completes when its blocks are programmed (write-through to the flash): at least one program, and the 8 blocks go to
-        // different dies at once, so far less than 8 programs
-        let w = ssd.zns_command(Op::Write, 0, 8, [0; 16], hb).await.unwrap();
-        assert_eq!(w.status, Status::Success);
-        assert!(w.latency_ns >= T_PROG_NS, "write {}", w.latency_ns);
-        if cfg!(feature = "zns-die-map") {
-            assert!(w.latency_ns >= 4 * T_PROG_NS, "one zone is one die: its 8 programs queue ({})", w.latency_ns);
-        } else {
-            assert!(w.latency_ns < 4 * T_PROG_NS, "write {}", w.latency_ns);
-        }
-        // idle read: one NAND read (per wave)
-        embassy_time::Timer::after_millis(5).await;
-        let r = ssd.zns_command(Op::Read, 0, 1, [0; 16], hb).await.unwrap();
-        assert!(r.latency_ns > T_READ_NS && r.latency_ns < T_READ_NS * 3, "read {}", r.latency_ns);
-        // blocks past the data are zeros without touching the flash
-        let r = ssd.zns_command(Op::Read, 20, 1, [0; 16], hb).await.unwrap();
-        assert!(r.latency_ns < T_READ_NS, "read of an unwritten block {}", r.latency_ns);
-        // a Reset trims the zone and makes that durable; an Empty zone costs only the setup
-        let mut cdw = [0u32; 16];
-        cdw[13] = ZSA_RESET as u32;
-        embassy_time::Timer::after_millis(5).await;
-        let rs = ssd.zns_command(Op::ZoneSend, 0, 0, cdw, 0).await.unwrap();
-        assert_eq!(rs.status, Status::Success);
-        embassy_time::Timer::after_millis(5).await;
-        let noop = ssd.zns_command(Op::ZoneSend, 0, 0, cdw, 0).await.unwrap();
-        assert!(noop.latency_ns < T_PROG_NS / 4, "reset of an empty zone {}", noop.latency_ns);
-        assert!(rs.latency_ns > noop.latency_ns, "reset {} vs no-op {}", rs.latency_ns, noop.latency_ns);
-    });
-}
+// ---- interplay with the NVM namespace ---------------------------------------------------------------------------
 
 #[test]
 fn other_namespaces_and_commands() {

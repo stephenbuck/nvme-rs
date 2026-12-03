@@ -203,11 +203,6 @@ pub const KV_CAPACITY: u64 = if cfg!(feature = "size-tiny") { 16 * 1024 } else i
 /// (the worker's staging run).  The backend declares its own limits within these (`cmdset/kv/backend.rs`, `kv::KV_LIMITS`).
 pub const KV_MAX_KEY_LEN: usize = 16;
 pub const KV_MAX_VALUE: usize = MAX_XFER_BLOCKS * PAGE_SIZE;
-/// Firmware cost of one KV command (index lookup), host transfer rate (bytes/us).
-pub const KV_SETUP_NS: u64 = model(5_000);
-pub const KV_BYTES_PER_US: u64 = 2_000;
-/// Cost of one key returned by List.
-pub const KV_LIST_PER_KEY_NS: u64 = model(200);
 
 // ---- Zoned Namespace command set (CSI 02h) ------------------------------------------------------
 /// Zones, zone size and zone capacity in logical blocks (capacity < size, as on real devices).
@@ -233,8 +228,6 @@ pub const ZNS_ZRWAS: u64 = 16;
 pub const ZNS_ZRWAFG: u64 = 4;
 pub const ZNS_MAX_ZRWA: usize = 2;
 const _: () = assert!(ZNS_ZRWAS % ZNS_ZRWAFG == 0 && ZNS_ZRWAS + ZNS_ZRWAFG <= 64 && ZNS_ZRWAS + ZNS_ZRWAFG < ZNS_ZONE_CAP);
-/// Firmware cost of one zoned command.
-pub const ZNS_SETUP_NS: u64 = model(3_000);
 
 // ---- ADC temperature sensing (adc.rs) ----
 pub const ADC_SAMPLE_NS: u64 = 100_000_000; // one temperature update per period
