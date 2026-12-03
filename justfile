@@ -58,9 +58,12 @@ test-kv-all:
 kv-server backend="redb-file" listen="127.0.0.1:4420" console="127.0.0.1:2323":
     cargo run --release --features sim,tcp,telnet,kv-{{backend}} --bin nvmf-server -- --listen {{listen}} --telnet {{console}}
 
+# how the vfio-user server is built (`vfio-user` and `qemu`)
+vfio_user_build := "--release --features sim,vfio-user --bin vfio-user-nvme"
+
 # the drive as a PCI NVMe device of a QEMU guest over vfio-user (QEMU 10.1+, guest memory shared: docs/VFIO_USER.md)
 vfio-user socket="/tmp/nvme-rs.sock":
-    cargo run --release --features sim,vfio-user --bin vfio-user-nvme -- --socket {{socket}}
+    cargo run {{vfio_user_build}} -- --socket {{socket}}
 
 # e.g.  just qemu -drive file=guest.qcow2,if=virtio -nographic        (QEMU=..., QEMU_MEM=..., NVME_RS_SOCK=... override the defaults)
 # Starts `just vfio-user`'s server, then QEMU with ARGS (your guest disk, kernel, ...); the server stops when QEMU exits.
@@ -73,7 +76,7 @@ qemu *args:
         echo "$qemu has no vfio-user-pci device: QEMU 10.1 or later is needed ($("$qemu" --version 2>/dev/null | head -1 || echo "$qemu not found")); set QEMU=/path/to/qemu-system-x86_64" >&2
         exit 1
     fi
-    cargo build --release --features sim,vfio-user --bin vfio-user-nvme
+    cargo build {{vfio_user_build}}
     target/release/vfio-user-nvme --socket "$sock" & server=$!
     trap 'kill $server 2>/dev/null || true' EXIT
     for _ in $(seq 100); do [ -S "$sock" ] && break; kill -0 $server 2>/dev/null || exit 1; sleep 0.1; done
