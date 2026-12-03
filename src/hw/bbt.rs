@@ -252,15 +252,15 @@ fn ppn(gb: usize, page: usize) -> u32 {
 }
 
 fn parse(b: &[u8]) -> Option<(u32, Vec<u8>)> {
-    if b.len() < HDR + TOTAL_BLOCKS || crate::util::bytes::get_u32(&b, 0) != MAGIC {
+    if b.len() < HDR + TOTAL_BLOCKS || crate::util::bytes::get_u32(b, 0) != MAGIC {
         return None;
     }
-    let v = crate::util::bytes::get_u32(&b, 4);
-    if crate::util::bytes::get_u32(&b, 8) as usize != TOTAL_BLOCKS {
+    let v = crate::util::bytes::get_u32(b, 4);
+    if crate::util::bytes::get_u32(b, 8) as usize != TOTAL_BLOCKS {
         return None;
     }
     let tab = b[HDR..HDR + TOTAL_BLOCKS].to_vec();
-    (crc(&tab) == crate::util::bytes::get_u32(&b, 12) && tab.iter().all(|&x| x <= RESERVED)).then_some((v, tab))
+    (crc(&tab) == crate::util::bytes::get_u32(b, 12) && tab.iter().all(|&x| x <= RESERVED)).then_some((v, tab))
 }
 
 impl<N: NandDriver> NandDriver for BbtNand<N> {

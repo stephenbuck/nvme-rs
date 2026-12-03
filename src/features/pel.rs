@@ -155,8 +155,8 @@ pub fn parse_pel(b: &[u8]) -> Option<PelLog> {
     if b.len() < PEL_HEADER_LEN || b[0] != LID_PEL {
         return None;
     }
-    let u32at = |o: usize| crate::util::bytes::get_u32(&b, o);
-    let u64at = |o: usize| crate::util::bytes::get_u64(&b, o);
+    let u32at = |o: usize| crate::util::bytes::get_u32(b, o);
+    let u64at = |o: usize| crate::util::bytes::get_u64(b, o);
     let mut l = PelLog { tnev: u32at(4), tll: u64at(8), gen: u16::from_le_bytes([b[372], b[373]]), rce: u32at(374), ts_ms: u64at(20), power_cycles: u64at(44), ..Default::default() };
     l.supported = (0..=255u16).filter(|&n| b[480 + n as usize / 8] >> (n % 8) & 1 != 0).map(|n| n as u8).collect();
     let mut o = PEL_HEADER_LEN;
@@ -170,7 +170,7 @@ pub fn parse_pel(b: &[u8]) -> Option<PelLog> {
         if end > b.len() {
             return None;
         }
-        l.events.push(PelEvent { etype: b[o], ts_ms: crate::util::bytes::get_u64(&b, o + 6), data: b[o + PEL_EVENT_HEADER_LEN + vsil..end].to_vec() });
+        l.events.push(PelEvent { etype: b[o], ts_ms: crate::util::bytes::get_u64(b, o + 6), data: b[o + PEL_EVENT_HEADER_LEN + vsil..end].to_vec() });
         o = end;
     }
     (l.events.len() as u32 == l.tnev && l.tll as usize == b.len()).then_some(l)

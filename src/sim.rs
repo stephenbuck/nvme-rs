@@ -96,7 +96,7 @@ pub fn advance_to_next() -> bool {
             // ticks are microseconds (embassy-time `tick-hz-1_000_000`); cap one sleep so a far alarm cannot stall a socket
             let us = (next - s.now).min(2_000);
             std::thread::sleep(std::time::Duration::from_micros(us));
-            s.now = s.now + us;
+            s.now += us;
             if s.now < next {
                 // woke early to look at the sockets: the alarm stays pending, wake whoever is polling
                 return Some(Vec::from_iter(s.alarms.iter().map(|a| a.waker.clone()).take(1)));

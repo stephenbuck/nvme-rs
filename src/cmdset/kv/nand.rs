@@ -656,7 +656,7 @@ impl core::fmt::Debug for NandKv {
 
 impl KvBackend for NandKv {
     const NAME: &'static str = "log on the drive's NAND";
-    const LIMITS: KvLimits = KvLimits { max_key_len: KV_MAX_KEY_LEN, max_value_len: KV_MAX_VALUE, max_keys: KV_NAND_MAX_KEYS };
+    const LIMITS: KvLimits = KvLimits { max_key_len: KV_MAX_KEY_LEN, max_value_len: KV_MAX_VALUE, max_keys: core::num::NonZeroUsize::new(KV_NAND_MAX_KEYS) };
     /// Nothing: the store is on the flash and is replayed from there.
     type Persist = ();
 

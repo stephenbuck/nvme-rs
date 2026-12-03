@@ -550,7 +550,7 @@ impl Ssd {
         let ranges = (0..n)
             .map(|i| {
                 let e = &d[8 + 16 * i..8 + 16 * i + 16];
-                (crate::util::bytes::get_u32(&e, 0), crate::util::bytes::get_u64(&e, 8), crate::util::bytes::get_u32(&e, 4))
+                (crate::util::bytes::get_u32(e, 0), crate::util::bytes::get_u64(e, 8), crate::util::bytes::get_u32(e, 4))
             })
             .collect();
         Ok(Tracked { overflow: flags & 1 != 0, full_resync: flags & 2 != 0, ranges })

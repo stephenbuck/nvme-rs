@@ -20,13 +20,13 @@
 use crate::nvme::NvmeStatus;
 use crate::system::Ssd;
 
-/// What a backend can hold: the longest key, the longest value, and the most keys (0: no limit of its own).  The command set clamps them
+/// What a backend can hold: the longest key, the longest value, and the most keys (`None`: no limit of its own).  The command set clamps them
 /// to `KV_MAX_KEY_LEN` / `KV_MAX_VALUE` (`kv::KV_LIMITS`) and reports them in the KV format descriptor of Identify Namespace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KvLimits {
     pub max_key_len: usize,
     pub max_value_len: usize,
-    pub max_keys: usize,
+    pub max_keys: Option<core::num::NonZeroUsize>,
 }
 
 /// A value's place in controller DRAM: the worker's staging buffer (`ssd.mem.borrow().dev[off..off + len]`).  Borrowed only for the

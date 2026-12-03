@@ -138,7 +138,7 @@ pub fn write_apst_table(entries: &[ApstEntry], b: &mut [u8]) {
 pub fn parse_apst_array(b: &[u8]) -> [ApstEntry; APST_ENTRIES] {
     let mut t = [ApstEntry::default(); APST_ENTRIES];
     for (i, e) in t.iter_mut().enumerate() {
-        let v = crate::util::bytes::get_u32(&b, i * 8);
+        let v = crate::util::bytes::get_u32(b, i * 8);
         *e = ApstEntry { itps: ((v >> 3) & 0x1F) as u8, itpt_ms: v >> 8 };
     }
     t

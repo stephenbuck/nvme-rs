@@ -2,11 +2,9 @@
 //!
 //! Run:  cargo test --release --features sim,tcp --test nvmf_discovery_tests
 
-use nvme_rs::config::*;
 use nvme_rs::discovery::*;
 use nvme_rs::fabrics::*;
 use nvme_rs::nvme::*;
-use nvme_rs::nvmetcp::*;
 use nvme_rs::regs::*;
 use nvme_rs::Ssd;
 

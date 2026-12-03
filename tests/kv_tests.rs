@@ -55,7 +55,7 @@ fn wire_formats() {
     // KVF0: the backend's limits within the command set's
     assert_eq!(&b[72..74], &(KV_LIMITS.max_key_len as u16).to_le_bytes()); // max key length
     assert_eq!(&b[76..80], &(KV_LIMITS.max_value_len as u32).to_le_bytes()); // max value length
-    assert_eq!(&b[80..84], &(KV_LIMITS.max_keys as u32).to_le_bytes()); // max number of keys (0: none)
+    assert_eq!(&b[80..84], &(KV_LIMITS.max_keys.map_or(0, |m| m.get()) as u32).to_le_bytes()); // max number of keys (0: none)
     let id = parse_kv_identify_namespace(&b);
     assert_eq!((id.nsze, id.nuse, id.nkvf), (KV_CAPACITY, 1234, 0));
     assert_eq!(id.formats, vec![kv_format0()]);
@@ -338,10 +338,8 @@ fn capacity_limits() {
 
         // key count limit, when the backend has one
         ssd.kv_format(NSID_KV).await;
-        if KV_LIMITS.max_keys == 0 {
-            return;
-        }
-        for i in 0..KV_LIMITS.max_keys {
+        let Some(max_keys) = KV_LIMITS.max_keys else { return };
+        for i in 0..max_keys.get() {
             ssd.kv_store(&(i as u16).to_be_bytes(), b"").await.unwrap();
         }
         assert_eq!(ssd.kv_store(b"extra", b"").await.unwrap_err(), NvmeStatus::CAPACITY_EXCEEDED);

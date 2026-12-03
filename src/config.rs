@@ -27,6 +27,7 @@ pub const PAGE_SIZE: usize = 4096; // bytes; also the logical block (LBA) size
 pub const PLANES: usize = if cfg!(feature = "planes-4") { 4 } else if cfg!(feature = "planes-2") { 2 } else { 1 };
 #[cfg(all(feature = "planes-2", feature = "planes-4"))]
 compile_error!("features `planes-2` and `planes-4` are mutually exclusive");
+#[allow(clippy::modulo_one)] // PLANES is 1 unless `planes-2` / `planes-4`
 const _: () = assert!(BLOCKS_PER_DIE % PLANES == 0, "BLOCKS_PER_DIE must be a multiple of PLANES");
 
 pub const NUM_DIES: usize = NUM_CHANNELS * DIES_PER_CHANNEL;

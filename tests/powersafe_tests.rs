@@ -305,7 +305,7 @@ fn an_erase_cut_short_tears_the_block_and_one_after_the_cut_is_undone() {
     // an erase after the cut never happens: the block keeps its page
     let mut n = Nand::new(1, 0);
     n.arm_cut(0);
-    n.program(1 * PAGES_PER_BLOCK as u32, &data, 8, 1); // torn: the cut falls here
+    n.program(PAGES_PER_BLOCK as u32, &data, 8, 1); // torn: the cut falls here
     n.erase(0);
     let rep = n.power_cut();
     assert_eq!((rep.reverted_erases, rep.torn_erases), (1, 0));

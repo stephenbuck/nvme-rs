@@ -313,7 +313,7 @@ fn vnd_otp_program(ssd: &Ssd, c: &VendorReq, _: &mut [u8]) -> VendorDone {
     }
     let mut last = 0;
     for i in 0..n {
-        let m = crate::util::bytes::get_u32(&c.data_in, i * 4);
+        let m = crate::util::bytes::get_u32(c.data_in, i * 4);
         match ssd.nvme.otp.program(first + i, m) {
             Ok(v) => last = v,
             Err(e) => return VendorDone::err(otp_status(e)),
@@ -361,7 +361,7 @@ fn vnd_rot_attest(ssd: &Ssd, c: &VendorReq, out: &mut [u8]) -> VendorDone {
     if c.data_in.len() < 32 {
         return VendorDone::err(NvmeStatus::INVALID_FIELD);
     }
-    let nonce: [u8; 32] = crate::util::bytes::get_array(&c.data_in, 0);
+    let nonce: [u8; 32] = crate::util::bytes::get_array(c.data_in, 0);
     match ssd.rot_attest(&nonce) {
         Ok(r) => {
             let n = out.len().min(r.len());
@@ -432,7 +432,7 @@ pub(crate) fn write_vendor_stats(ssd: &Ssd, b: &mut [u8; 128]) {
 }
 
 pub fn parse_vendor_stats(b: &[u8]) -> VendorStatsPage {
-    let q = |i: usize| crate::util::bytes::get_u64(&b, 8 + i * 8);
+    let q = |i: usize| crate::util::bytes::get_u64(b, 8 + i * 8);
     VendorStatsPage {
         version: get_u32(b, 0),
         reads: q(0),

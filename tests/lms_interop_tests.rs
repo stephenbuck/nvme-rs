@@ -33,7 +33,7 @@ fn theirs_verify(pk: &[u8], msg: &[u8], sig: &[u8]) -> bool {
 #[test]
 fn the_same_seed_gives_the_same_public_key() {
     let ours = LmsKey::new(SEED, ID).public_key();
-    let theirs = encode(SigningKey::<Mode>::new_from_seed(ID.into(), SEED).unwrap().public());
+    let theirs = encode(SigningKey::<Mode>::new_from_seed(ID, SEED).unwrap().public());
     assert_eq!(ours.len(), LMS_PUBKEY_LEN);
     assert_eq!(&ours[..], &theirs[..]);
 }
@@ -60,7 +60,7 @@ fn our_signatures_verify_with_lms_signature() {
 
 #[test]
 fn lms_signature_signatures_verify_with_ours() {
-    let mut sk = SigningKey::<Mode>::new_from_seed(ID.into(), SEED).unwrap();
+    let mut sk = SigningKey::<Mode>::new_from_seed(ID, SEED).unwrap();
     let pk = encode(sk.public());
     let mut rng = getrandom::SysRng;
     for q in 0..3 {

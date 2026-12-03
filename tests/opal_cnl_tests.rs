@@ -404,7 +404,7 @@ fn the_other_command_sets_namespaces_have_locking_rows() {
         // GenKey: each namespace's rows erase its own contents
         lock(&ssd, &s, ZNS, false, false).await.unwrap();
         ssd.opal_method(&s, uid_key(KV), UID_M_GENKEY, Enc::new()).await.unwrap();
-        assert_eq!(ssd.kv_exist(b"key").await.unwrap(), false);
+        assert!(!ssd.kv_exist(b"key").await.unwrap());
         ssd.opal_method(&s, uid_key(SLM), UID_M_GENKEY, Enc::new()).await.unwrap();
         assert_eq!(ssd.slm_read(0, 64).await.unwrap(), vec![0; 64]);
         ssd.opal_method(&s, uid_key(ZNS), UID_M_GENKEY, Enc::new()).await.unwrap();

@@ -224,10 +224,8 @@ impl ZnsState {
             return 4096;
         }
         out[..2].copy_from_slice(&(n as u16).to_le_bytes());
-        let mut k = 0;
-        for z in (0..ZNS_ZONES).filter(|z| m >> z & 1 != 0) {
-            out[8 + k * 8..16 + k * 8].copy_from_slice(&(z as u64 * ZNS_ZONE_SIZE).to_le_bytes());
-            k += 1;
+        for (k, z) in (0..ZNS_ZONES).filter(|z| m >> z & 1 != 0).enumerate() {
+            crate::util::bytes::put_u64(out, 8 + k * 8, z as u64 * ZNS_ZONE_SIZE);
         }
         4096
     }

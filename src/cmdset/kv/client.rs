@@ -192,7 +192,8 @@ impl<C: KvClient> KvBackend for ClientKv<C> {
         }
         let old_bytes = old.map_or(0, |v| (key.len() + v) as u64);
         let nu = self.used.get() - old_bytes + (key.len() + val.len) as u64;
-        if nu > cap || (old.is_none() && KV_LIMITS.max_keys != 0 && self.n.get() >= KV_LIMITS.max_keys) {
+        let too_many = old.is_none() && KV_LIMITS.max_keys.is_some_and(|m| self.n.get() >= m.get());
+        if nu > cap || too_many {
             return Err(NvmeStatus::CAPACITY_EXCEEDED);
         }
         {
@@ -258,7 +259,7 @@ pub struct NullClient;
 impl KvClient for NullClient {
     const NAME: &'static str = "stub (no store connected)";
     const STORES: bool = false;
-    const LIMITS: KvLimits = KvLimits { max_key_len: crate::config::KV_MAX_KEY_LEN, max_value_len: crate::config::KV_MAX_VALUE, max_keys: 0 };
+    const LIMITS: KvLimits = KvLimits { max_key_len: crate::config::KV_MAX_KEY_LEN, max_value_len: crate::config::KV_MAX_VALUE, max_keys: None };
     type Persist = ();
     fn new() -> Self {
         NullClient

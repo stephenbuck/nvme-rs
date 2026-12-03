@@ -521,7 +521,7 @@ impl Ssd {
             for (cid, submitted) in parked {
                 self.admin_post(cid, NvmeStatus::ABORT_REQUESTED, 0, submitted);
             }
-            if self.nvme.arb.len() == 0 && self.fw.inflight.get() == 0 && self.fw.writes_in_flight.get() == 0 && self.nvme.admin_sq.len() == 0 && !self.nvme.admin_busy.get() {
+            if self.nvme.arb.len() == 0 && self.fw.inflight.get() == 0 && self.fw.writes_in_flight.get() == 0 && self.nvme.admin_sq.is_empty() && !self.nvme.admin_busy.get() {
                 quiet += 1;
             } else {
                 quiet = 0;

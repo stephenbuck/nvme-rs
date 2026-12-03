@@ -332,7 +332,7 @@ impl Ssd {
         if b.len() < 12 {
             return (MIS_INVALID_COMMAND_SIZE, [0; 3], Vec::new());
         }
-        let (op, dw0, dw1) = (b[0], crate::util::bytes::get_u32(&b, 4), crate::util::bytes::get_u32(&b, 8));
+        let (op, dw0, dw1) = (b[0], crate::util::bytes::get_u32(b, 4), crate::util::bytes::get_u32(b, 8));
         self.mi_command_parts(op, dw0, dw1, &b[12..])
     }
 
@@ -606,7 +606,7 @@ impl Ssd {
         }
         let op = b[0];
         let ctlid = u16::from_le_bytes([b[2], b[3]]);
-        let w = |o: usize| crate::util::bytes::get_u32(&b, o);
+        let w = |o: usize| crate::util::bytes::get_u32(b, o);
         let (dofst, dlen) = (w(24) as usize, w(28) as usize);
         let _ = dofst;
         let data = &b[64..];

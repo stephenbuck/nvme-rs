@@ -27,7 +27,7 @@ use super::client::{ClientError, KvClient, NsId};
 const CFG: TableDefinition<&str, u8> = TableDefinition::new("cfg");
 const CFG_KEY: &str = "config";
 /// redb itself limits neither the key nor the value length (below a few GiB) nor the number of keys: the command set's ceilings apply.
-const REDB_LIMITS: KvLimits = KvLimits { max_key_len: usize::MAX, max_value_len: usize::MAX, max_keys: 0 };
+const REDB_LIMITS: KvLimits = KvLimits { max_key_len: usize::MAX, max_value_len: usize::MAX, max_keys: None };
 /// redb's page cache, per open database: the store is small and the board's RAM is not.
 const CACHE_BYTES: usize = 256 * 1024;
 

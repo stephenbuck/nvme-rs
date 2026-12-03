@@ -177,8 +177,8 @@ impl Ssd {
         let mut ranges = Vec::new();
         let mut pages = 0u64;
         for d in raw.chunks(16) {
-            let badd = crate::util::bytes::get_u64(&d, 0);
-            let bsize = crate::util::bytes::get_u32(&d, 8) as u64;
+            let badd = crate::util::bytes::get_u64(d, 0);
+            let bsize = crate::util::bytes::get_u32(d, 8) as u64;
             let bytes = bsize * PAGE_SIZE as u64;
             if bsize == 0 || badd % PAGE_SIZE as u64 != 0 || !in_host(badd, bytes) {
                 return (NvmeStatus::INVALID_FIELD, 0);

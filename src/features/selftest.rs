@@ -311,10 +311,9 @@ impl Ssd {
                 let mut n = 0u64;
                 while n < 16 && rel < nsze && rel / stride < count {
                     let lba = (base + rel) as u32;
-                    if self.fw.poison.borrow().contains(lba) || self.ftl.lock().await.is_mapped(lba) {
-                        if self.media_block_dev(lba, now, po).await.is_err() {
-                            return self.st_finish(r, DST_FAILED_SEGMENT, 3, Some(nsid), Some(rel), Some(NvmeStatus::UNRECOVERED_READ));
-                        }
+                    let stored = self.fw.poison.borrow().contains(lba) || self.ftl.lock().await.is_mapped(lba);
+                    if stored && self.media_block_dev(lba, now, po).await.is_err() {
+                        return self.st_finish(r, DST_FAILED_SEGMENT, 3, Some(nsid), Some(rel), Some(NvmeStatus::UNRECOVERED_READ));
                     }
                     rel += stride;
                     n += 1;

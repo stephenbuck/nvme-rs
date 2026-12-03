@@ -348,7 +348,7 @@ impl<'a> FabricsPort<'a> {
                 if pre.len() < 8 {
                     return Ok(());
                 }
-                let plen = crate::util::bytes::get_u32(&pre, 4) as usize;
+                let plen = crate::util::bytes::get_u32(pre, 4) as usize;
                 if !(8..=4096 + 1024 + 256).contains(&plen) {
                     // not a PDU we can frame: the primary rejects it
                     core::mem::take(pre)

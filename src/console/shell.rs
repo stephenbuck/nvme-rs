@@ -2140,7 +2140,7 @@ impl Ssd {
             ("fill", [n]) | ("fill", [n, _]) => {
                 let (Some(n), len) = (num(n), rest.get(1).and_then(|s| num(s)).unwrap_or(64)) else { return o.push_str(USAGE) };
                 let lim = crate::kv::KV_LIMITS;
-                let max_n = if lim.max_keys == 0 { 10_000 } else { lim.max_keys as u64 };
+                let max_n = lim.max_keys.map_or(10_000, |m| m.get() as u64);
                 if n == 0 || n > max_n || len == 0 || len as usize > lim.max_value_len {
                     return w!(o, "n 1..{max_n}, len 1..{}\n", lim.max_value_len);
                 }
@@ -4433,7 +4433,7 @@ impl Ssd {
         let k = &self.nvme.kv;
         let lim = crate::kv::KV_LIMITS;
         w!(o, "backend: {}\n", crate::kv::KV_BACKEND);
-        w!(o, "limits: keys of 1..{} bytes, values of 0..{} bytes, {}\n", lim.max_key_len, lim.max_value_len, if lim.max_keys == 0 { alloc::format!("no key count limit") } else { alloc::format!("at most {} keys", lim.max_keys) });
+        w!(o, "limits: keys of 1..{} bytes, values of 0..{} bytes, {}\n", lim.max_key_len, lim.max_value_len, match lim.max_keys { None => alloc::string::String::from("no key count limit"), Some(m) => alloc::format!("at most {m} keys") });
         w!(o, "{} keys  {} bytes used\n", k.len(), k.bytes_used());
         match self.ns.kv() {
             Some(g) => w!(o, "namespace {}: capacity {} bytes{}\n", crate::nvme::NSID_KV, g.cap, if k.mounted() { "" } else { ", store not opened yet" }),

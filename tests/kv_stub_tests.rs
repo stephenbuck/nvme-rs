@@ -17,7 +17,7 @@ fn every_command_answers_not_ready() {
     let ssd = Ssd::new();
     run(&ssd, async {
         assert!(KV_BACKEND.starts_with("stub"), "{KV_BACKEND}");
-        assert_eq!(KV_LIMITS, KvLimits { max_key_len: KV_MAX_KEY_LEN, max_value_len: KV_MAX_VALUE, max_keys: 0 });
+        assert_eq!(KV_LIMITS, KvLimits { max_key_len: KV_MAX_KEY_LEN, max_value_len: KV_MAX_VALUE, max_keys: None });
         let id = ssd.kv_identify_namespace().await.unwrap();
         assert_eq!((id.nsze, id.nuse), (KV_CAPACITY, 0));
         assert_eq!(id.formats, vec![kv_format0()]);

@@ -149,7 +149,10 @@ pub fn kv_format0() -> KvFormat {
         max_key_len: KV_LIMITS.max_key_len as u16,
         rel_perf: 0,
         max_value_len: KV_LIMITS.max_value_len as u32,
-        max_keys: KV_LIMITS.max_keys as u32,
+        max_keys: match KV_LIMITS.max_keys {
+            Some(m) => m.get() as u32,
+            None => 0, // the descriptor's "no limit"
+        },
     }
 }
 

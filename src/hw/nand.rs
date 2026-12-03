@@ -35,6 +35,7 @@ pub fn gb_to_die(gb: usize) -> usize {
     gb / BLOCKS_PER_DIE
 }
 /// The plane of a block: its number within the die, modulo [`PLANES`].
+#[allow(clippy::modulo_one)] // PLANES is 1 unless `planes-2` / `planes-4`
 pub fn gb_to_plane(gb: usize) -> usize {
     (gb % BLOCKS_PER_DIE) % PLANES
 }

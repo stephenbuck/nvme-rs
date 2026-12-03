@@ -42,6 +42,7 @@ use crate::config::*;
 use crate::fwupdate::parse_fw_image;
 use crate::otp::*;
 use crate::system::Ssd;
+use crate::util::bytes::get_array;
 
 pub use crate::crypto::sha256::{hmac_sha256, sha256, Sha256};
 
@@ -85,12 +86,6 @@ fn chain(id: &[u8; 16], q: u32, i: usize, from: usize, to: usize, start: [u8; 32
     t
 }
 
-/// `N` bytes at `o` as an array (indexing panics only if the slice is too short, as the slicing it replaces did).
-fn arr<const N: usize>(b: &[u8], o: usize) -> [u8; N] {
-    let mut a = [0u8; N];
-    a.copy_from_slice(&b[o..o + N]);
-    a
-}
 
 /// Verify an LMS signature over `msg` with the 56 byte public key.
 pub fn lms_verify(pubkey: &[u8], msg: &[u8], sig: &[u8]) -> bool {
@@ -102,11 +97,11 @@ fn lms_verify_parts(pubkey: &[u8], msg: &[&[u8]], sig: &[u8]) -> bool {
     if pubkey.len() != LMS_PUBKEY_LEN || sig.len() != LMS_SIG_LEN {
         return false;
     }
-    let be = |b: &[u8]| u32::from_be_bytes(arr(b, 0));
+    let be = |b: &[u8]| u32::from_be_bytes(get_array(b, 0));
     if be(&pubkey[0..]) != LMS_TYPE || be(&pubkey[4..]) != LMOTS_TYPE {
         return false;
     }
-    let id: [u8; 16] = arr(pubkey, 8);
+    let id: [u8; 16] = get_array(pubkey, 8);
     let root = &pubkey[24..56];
     let q = be(sig);
     if q >= 1 << LMS_H || be(&sig[4..]) != LMOTS_TYPE {
@@ -129,8 +124,8 @@ fn lms_verify_parts(pubkey: &[u8], msg: &[&[u8]], sig: &[u8]) -> bool {
     kh.update(&id);
     kh.update(&q.to_be_bytes());
     kh.update(&D_PBLC.to_be_bytes());
-    for i in 0..P {
-        let z = chain(&id, q, i, a[i] as usize, 255, arr(y, i * 32));
+    for (i, &ai) in a.iter().enumerate() {
+        let z = chain(&id, q, i, ai as usize, 255, get_array(y, i * 32));
         kh.update(&z);
     }
     let kc = kh.finalize();
@@ -233,7 +228,7 @@ pub mod lms {
             s.extend_from_slice(&q.to_be_bytes());
             s.extend_from_slice(&LMOTS_TYPE.to_be_bytes());
             s.extend_from_slice(&c);
-            for (i, &ai) in a.iter().enumerate().take(P) {
+            for (i, &ai) in a.iter().enumerate() {
                 s.extend_from_slice(&chain(&self.id, q, i, 0, ai as usize, x(&self.seed, &self.id, q, i)));
             }
             s.extend_from_slice(&LMS_TYPE.to_be_bytes());
@@ -674,7 +669,7 @@ pub fn verify_attestation(uds: &[u8; 32], report: &[u8]) -> Option<Attestation> 
     if report.len() != ATTEST_LEN || &report[0..4] != b"RTAT" || report[4..6] != 1u16.to_le_bytes() {
         return None;
     }
-    let a = |o: usize| -> [u8; 32] { arr(report, o) };
+    let a = |o: usize| -> [u8; 32] { get_array(report, o) };
     let (fw_hash, key_hash) = (a(32), a(64));
     let key = alias_key(uds, &fw_hash, report[6], &key_hash);
     let tag = hmac_sha256(&key, &report[..128]);
@@ -701,7 +696,7 @@ pub fn verify_attestation(uds: &[u8; 32], report: &[u8]) -> Option<Attestation> 
         golden: f & 16 != 0,
         svn: crate::util::bytes::get_u32(report, 8),
         min_svn: crate::util::bytes::get_u32(report, 12),
-        uid: arr(report, 16),
+        uid: get_array(report, 16),
         fw_hash,
         key_hash,
         nonce: a(96),
