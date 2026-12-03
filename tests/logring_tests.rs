@@ -2,9 +2,9 @@
 //!
 //! Run:  cargo test --release --features sim --test logring_tests
 
-use ssd_dma_fw_embassy::config::{LOG_LINES, LOG_LINE_MAX};
-use ssd_dma_fw_embassy::logring::*;
-use ssd_dma_fw_embassy::{sim, Ssd};
+use nvme_rs::config::{LOG_LINES, LOG_LINE_MAX};
+use nvme_rs::logring::*;
+use nvme_rs::{sim, Ssd};
 
 fn run<R>(ssd: &Ssd, body: impl std::future::Future<Output = R>) -> R {
     sim::run(ssd.drive(body))

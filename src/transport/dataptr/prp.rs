@@ -43,7 +43,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 
-use crate::config::{PAGE_SIZE, PRP_ENTRY_NS, PRP_LIST_SETUP_NS, PRP_POOL_OFF, PRP_POOL_PAGES};
+use crate::config::{PAGE_SIZE, PRP_POOL_OFF, PRP_POOL_PAGES};
 use crate::pagepool::{PagePool, PageRun};
 use crate::dma_drv::DMA_CH_H2D;
 use crate::dma_hw::{DescChain, DescStatus, DmaDesc};
@@ -417,12 +417,11 @@ impl Ssd {
     }
 
     /// DMA `n` entries of the PRP list at host address `lp` into a pool page; the caller decodes them in place and
-    /// drops the page.  The firmware's decode time is spent here, with the page held.
+    /// drops the page.
     async fn prp_fetch_list(&self, lp: u64, n: usize) -> Result<PoolPage<'_>, NvmeStatus> {
         let page = self.prp.acquire().await;
         let d = DmaDesc { src: lp, dst: page.dev_addr(), len: (n * PRP_ENTRY_SIZE) as u32, status: DescStatus::Pending };
         self.dma.transfer(DMA_CH_H2D, &DescChain::one(d)).await.map_err(|_| NvmeStatus::DATA_TRANSFER_ERROR)?;
-        sleep_ns(PRP_LIST_SETUP_NS + n as u64 * PRP_ENTRY_NS).await; // firmware decodes the entries
         Ok(page)
     }
 }

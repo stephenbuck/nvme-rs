@@ -4,13 +4,13 @@
 
 use embassy_futures::join::join;
 use embassy_time::Timer;
-use ssd_dma_fw_embassy::adc::*;
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::fwupdate::*;
-use ssd_dma_fw_embassy::nor::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::shell::*;
-use ssd_dma_fw_embassy::{sim, Ssd, Status};
+use nvme_rs::adc::*;
+use nvme_rs::config::*;
+use nvme_rs::fwupdate::*;
+use nvme_rs::nor::*;
+use nvme_rs::nvme::*;
+use nvme_rs::shell::*;
+use nvme_rs::{sim, Ssd, Status};
 
 fn run<R>(ssd: &Ssd, body: impl std::future::Future<Output = R>) -> R {
     sim::run(ssd.drive(body))
@@ -65,11 +65,20 @@ fn commands_and_registration() {
             assert!(s.contains(k), "status lacks {k}:\n{s}");
         }
         assert!(ssd.shell_exec("version").await.contains("0.2.0"));
+        let b = ssd.shell_exec("board").await.to_string();
+        let p = nvme_rs::platform::PLATFORM;
+        assert!(b.contains(&format!("board         {} ({})", p.description, p.name)), "{b}");
+        for k in ["clock", "host link", "data on", "size set      default", "media       FTL", "NAND        simulated NAND (RAM model)", "DMA copy    cpu (memcpy)", "NOR         not attached", "compute     eBPF interpreter"] {
+            assert!(b.contains(k), "board lacks {k}:\n{b}");
+        }
         assert!(ssd.shell_exec("tasks").await.contains("no supervisor"));
         assert!(ssd.shell_exec("nor").await.contains("no NOR"));
         assert!(ssd.shell_exec("led").await.contains("command not found"), "`led` was removed");
         assert!(ssd.shell_exec("features").await.contains("volatile write cache true"));
-        assert!(ssd.shell_exec("ftl").await.contains("free blocks"));
+        let out = ssd.shell_exec("ftl").await.to_string();
+        assert!(out.contains("free blocks"), "{out}");
+        let gc = if cfg!(feature = "gc-cost-benefit") { "cost-benefit" } else { "greedy" };
+        assert!(out.contains("media: FTL") && out.contains("NAND driver: simulated NAND (RAM model)") && out.contains(&format!("GC policy: {gc}")), "{out}");
         assert!(ssd.shell_exec("watchdog").await.contains("fed 0 times"));
     });
 }
@@ -196,6 +205,8 @@ fn nor_fw_and_boot_commands() {
     sim::run(ssd.drive_with_nor(f.clone(), async {
         let n = ssd.shell_exec("nor").await;
         assert!(n.contains("flushes") && n.contains("records"), "{n}");
+        assert!(n.contains("backend simulated NOR flash (RAM)"), "{n}");
+        assert!(ssd.shell_exec("board").await.contains("NOR         simulated NOR flash (RAM)"));
         assert!(ssd.shell_exec("status").await.contains("nor           attached"));
         // put an image in slot 2 and activate it from the shell
         let im = build_fw_image("v2", 0, &vec![5u8; 9000]);
@@ -218,7 +229,9 @@ fn nor_fw_and_boot_commands() {
             let r = ssd.shell_exec(&format!("fw activate {bad}")).await;
             assert!(r.contains("slot must be 1..3"), "fw activate {bad}: {r}");
         }
-        assert!(ssd.shell_exec("fwactivate 9").await.contains("slot must be 1..3"));
+        for gone in ["fwactivate 9", "fwslot"] {
+            assert!(ssd.shell_exec(gone).await.contains("command not found"), "{gone}: merged into `fw`");
+        }
         assert!(ssd.shell_exec("fw bogus").await.contains("unknown"));
         assert!(ssd.shell_exec("nor flush").await.contains("flushed"));
     }))
@@ -237,8 +250,8 @@ fn nor_fw_and_boot_commands() {
 
 #[test]
 fn bounded_buffers() {
-    use ssd_dma_fw_embassy::config::*;
-    use ssd_dma_fw_embassy::shell::ShellOut;
+    use nvme_rs::config::*;
+    use nvme_rs::shell::ShellOut;
     let ssd = Ssd::new();
     run(&ssd, async {
         // too many words / too long a line are refused, not truncated silently
@@ -264,7 +277,7 @@ fn bounded_buffers() {
 
 #[test]
 fn command_table_is_bounded() {
-    use ssd_dma_fw_embassy::config::*;
+    use nvme_rs::config::*;
     let ssd = Ssd::new();
     let names: [&'static str; SHELL_CMDS_MAX + 1] =
         ["c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9", "c10", "c11", "c12", "c13", "c14", "c15", "c16"];
@@ -356,6 +369,8 @@ fn config_command() {
     run(&ssd, async {
         assert!(ssd.shell_exec("help").await.contains("config"));
         let c = ssd.shell_exec("config").await;
+        assert!(c.starts_with(&format!("product {PRODUCT_NAME}  model number {MODEL_NUMBER}\n")), "{c}");
+        assert_eq!(ssd.identify_controller().await.unwrap().mn, MODEL_NUMBER, "the model number is what Identify reports");
         assert!(c.contains(&format!("{} channels x {} dies", NUM_CHANNELS, DIES_PER_CHANNEL)), "{c}");
         assert!(c.contains(&format!("{} logical blocks  max transfer {} blocks", LOGICAL_BLOCKS, MAX_XFER_BLOCKS)), "{c}");
         let on = c.lines().find(|l| l.starts_with("features on:")).unwrap();

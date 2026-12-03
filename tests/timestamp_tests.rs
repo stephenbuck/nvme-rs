@@ -3,9 +3,9 @@
 //! Run:  cargo test --release --features sim --test timestamp_tests
 
 
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::timestamp::FID_TIMESTAMP;
-use ssd_dma_fw_embassy::Ssd;
+use nvme_rs::nvme::*;
+use nvme_rs::timestamp::FID_TIMESTAMP;
+use nvme_rs::Ssd;
 
 mod common;
 use common::run;

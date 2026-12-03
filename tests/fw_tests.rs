@@ -4,10 +4,10 @@
 
 
 use embassy_time::{Instant, Timer};
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::fwupdate::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::{AdminCmd, NvmeVersion, Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::fwupdate::*;
+use nvme_rs::nvme::*;
+use nvme_rs::{AdminCmd, NvmeVersion, Ssd, Status};
 
 mod common;
 use common::run;
@@ -304,13 +304,13 @@ fn live_activation_holds_io_and_lets_in_flight_commands_finish() {
         ssd.fw_download(&img("3.0.0", 0, 100)).await.unwrap();
         // a write is in flight when the commit arrives
         let t_submit = Instant::now().as_micros();
-        let w1 = ssd.submit(ssd_dma_fw_embassy::Op::Write, 0, 16, hb).unwrap();
-        let f1 = ssd.submit(ssd_dma_fw_embassy::Op::Flush, 0, 0, 0).unwrap(); // flush: waits for the programs, so it is in flight for a while
+        let w1 = ssd.submit(nvme_rs::Op::Write, 0, 16, hb).unwrap();
+        let f1 = ssd.submit(nvme_rs::Op::Flush, 0, 0, 0).unwrap(); // flush: waits for the programs, so it is in flight for a while
         let t = ssd.admin_submit(AdminCmd { opcode: OP_FW_COMMIT, cdw10: 2 | ((CA_REPLACE_ACTIVATE_NOW as u32) << 3), ..Default::default() }).unwrap();
         Timer::after_micros(500).await;
         // a command submitted during the activation waits for it to end
         let t0 = Instant::now();
-        let r = ssd.submit(ssd_dma_fw_embassy::Op::Read, 0, 1, hb).unwrap();
+        let r = ssd.submit(nvme_rs::Op::Read, 0, 1, hb).unwrap();
         let c1 = ssd.wait(w1).await;
         assert_eq!(c1.status, Status::Success);
         assert!(c1.latency_ns < FW_ACTIVATE_NS / 2, "in-flight write was held: {}", c1.latency_ns);

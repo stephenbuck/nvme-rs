@@ -59,6 +59,9 @@ impl FileNor {
 impl NorFlash for FileNor {
     const WRITE_SIZE: usize = 4;
     const ERASE_SIZE: usize = SECTOR;
+    fn name(&self) -> &'static str {
+        "NOR image in a host file"
+    }
 
     fn capacity(&self) -> usize {
         self.size

@@ -3,11 +3,11 @@
 //! Run:  cargo test --release --features sim --test errrec_tests
 
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::errrec::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::time::now_ns;
-use ssd_dma_fw_embassy::{Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::errrec::*;
+use nvme_rs::nvme::*;
+use nvme_rs::time::now_ns;
+use nvme_rs::{Ssd, Status};
 
 mod common;
 use common::run;

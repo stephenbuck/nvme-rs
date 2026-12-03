@@ -3,7 +3,7 @@
 //! Run:  cargo test --release --features sim,shell --test shell_kv_tests
 #![cfg(not(feature = "kv-stub"))] // the stub stores nothing: tests/kv_stub_tests.rs
 
-use ssd_dma_fw_embassy::{sim, Ssd};
+use nvme_rs::{sim, Ssd};
 
 fn run<R>(ssd: &Ssd, body: impl std::future::Future<Output = R>) -> R {
     sim::run(ssd.drive(body))
@@ -100,7 +100,7 @@ fn kv_and_nand_name_their_backends() {
     let ssd = Ssd::new();
     run(&ssd, async {
         let k = ssd.shell_exec("kv").await;
-        assert!(k.starts_with(&format!("backend: {}\n", ssd_dma_fw_embassy::kv::KV_BACKEND)), "{k}");
+        assert!(k.starts_with(&format!("backend: {}\n", nvme_rs::kv::KV_BACKEND)), "{k}");
         let n = ssd.shell_exec("nand").await;
         assert!(n.starts_with("backend: FTL over simulated NAND (RAM model)\n"), "{n}");
         assert!(n.contains("blocks of"), "{n}");
@@ -109,5 +109,6 @@ fn kv_and_nand_name_their_backends() {
     run(&ram, async {
         let n = ram.shell_exec("nand").await;
         assert!(n.starts_with("backend: RAM disk (no FTL)\n"), "{n}");
+        assert!(!n.contains("ECC"), "no flash, no controller counters: {n}");
     });
 }

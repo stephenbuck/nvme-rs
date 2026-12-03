@@ -5,8 +5,8 @@
 
 use embassy_futures::select::select;
 use embassy_time::Timer;
-use ssd_dma_fw_embassy::uart::*;
-use ssd_dma_fw_embassy::Ssd;
+use nvme_rs::uart::*;
+use nvme_rs::Ssd;
 
 mod common;
 use common::run;

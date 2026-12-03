@@ -9,13 +9,13 @@
 
 use std::future::Future;
 
-use ssd_dma_fw_embassy::fwupdate::*;
-use ssd_dma_fw_embassy::nor::*;
-use ssd_dma_fw_embassy::nvme::NvmeStatus;
-use ssd_dma_fw_embassy::otp::*;
-use ssd_dma_fw_embassy::rot::lms::LmsKey;
-use ssd_dma_fw_embassy::rot::*;
-use ssd_dma_fw_embassy::{sim, Ssd};
+use nvme_rs::fwupdate::*;
+use nvme_rs::nor::*;
+use nvme_rs::nvme::NvmeStatus;
+use nvme_rs::otp::*;
+use nvme_rs::rot::lms::LmsKey;
+use nvme_rs::rot::*;
+use nvme_rs::{sim, Ssd};
 
 const FLASH: usize = 4 * 1024 * 1024 + 4096 * 8;
 const UDS: [u32; 8] = [0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8];

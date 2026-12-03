@@ -30,7 +30,7 @@ wrappers), and everything else depends on them.
 ## Declaring a graph
 
 ```rust
-use ssd_dma_fw_embassy::supervisor::*;
+use nvme_rs::supervisor::*;
 
 supervisor_graph! {
     node NOR = Terminate, task: nor_worker, ack_timeout: 10000,
@@ -76,5 +76,13 @@ sup.teardown().await?;
 
 ## The shell binary
 
-The host shell (`--bin shell`) does not run a supervisor graph: there `tasks` says "no supervisor running".  Graphs run on
-boards (see the commented example in `boards/template/src/main.rs`) and in the tests above.
+The host shell (`--bin shell`, `just sim`) always runs its services under a supervisor graph, as a board does:
+
+- **NOR** (`nor_worker`) is always attached: the drive directory's `nor.bin` with `--dir`, otherwise a simulated NOR in RAM
+  that lives as long as the process.
+- **The shell** (`shell_worker`, on stdin / stdout) depends on `NOR ready`.
+
+`tasks` lists both.  Ctrl-D ends the shell worker, and the supervisor tears the services down in reverse order (NOR writes its
+clean-shutdown marker).  `cut` is a power loss: `Ssd::nor_power_lost` makes the NOR worker's stop write nothing more, the drive is
+power-cycled, and a new session starts the services again on the same NOR, which then counts an unsafe shutdown.  Time stays
+virtual (`sim::run`).  Boards run graphs too (see the commented example in `boards/template/src/main.rs`), and so do the tests above.

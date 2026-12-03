@@ -6,11 +6,11 @@
 use std::future::Future;
 
 use embassy_futures::select::{select, Either};
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::rsv::*;
-use ssd_dma_fw_embassy::time::sleep_ns;
-use ssd_dma_fw_embassy::{sim, Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::nvme::*;
+use nvme_rs::rsv::*;
+use nvme_rs::time::sleep_ns;
+use nvme_rs::{sim, Ssd, Status};
 
 const A: u128 = 0xA;
 const B: u128 = 0xB;
@@ -155,7 +155,7 @@ fn preempt_and_abort_fails_the_commands_of_the_preempted_host() {
             a.rsv_register(1, n, 0, false, 0, 0, KA).await;
             b.rsv_register(1, n, 0, false, 0, 0, KB).await;
             a.rsv_acquire(1, n, 0, RT_WE_AR, false, KA, 0).await;
-            let t = a.submit_on_ns(1, n, ssd_dma_fw_embassy::Op::Write, 4, 1, buf(&a)).unwrap();
+            let t = a.submit_on_ns(1, n, nvme_rs::Op::Write, 4, 1, buf(&a)).unwrap();
             sleep_ns(delay).await;
             assert_eq!(b.rsv_acquire(1, n, 2, RT_WE, false, KB, KA).await, Status::Success);
             assert_eq!(b.rsv_stats().aborts, 1);

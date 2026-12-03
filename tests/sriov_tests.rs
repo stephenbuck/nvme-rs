@@ -3,10 +3,10 @@
 //! Run:  cargo test --release --features sim --test sriov_tests
 
 
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::sriov::*;
-use ssd_dma_fw_embassy::virt::*;
-use ssd_dma_fw_embassy::Ssd;
+use nvme_rs::nvme::*;
+use nvme_rs::sriov::*;
+use nvme_rs::virt::*;
+use nvme_rs::Ssd;
 
 mod common;
 use common::run;
@@ -16,7 +16,7 @@ const C: u16 = SRIOV_CAP_OFFSET;
 #[test]
 fn the_capability_header_and_fixed_registers() {
     let ssd = Ssd::new();
-    let next = if cfg!(feature = "pcie") { (ssd_dma_fw_embassy::pcie::AER_OFFSET as u32) << 20 } else { 0 }; // the AER capability follows
+    let next = if cfg!(feature = "pcie") { (nvme_rs::pcie::AER_OFFSET as u32) << 20 } else { 0 }; // the AER capability follows
     assert_eq!(ssd.pci_ext_read(C), SRIOV_CAP_ID as u32 | 1 << 16 | next, "ID 0010h, version 1, next capability");
     assert_eq!(ssd.pci_ext_read(C + 0x04), 0, "no VF migration");
     assert_eq!(ssd.pci_ext_read(C + 0x0C), NSEC as u32 | (NSEC as u32) << 16, "InitialVFs and TotalVFs");

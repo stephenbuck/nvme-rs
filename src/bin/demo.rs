@@ -3,9 +3,9 @@
 //!
 //! Run:  cargo run --release --features sim --bin demo
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::workload::{self, WlCfg, WlResult};
-use ssd_dma_fw_embassy::{sim, Op, Ssd};
+use nvme_rs::config::*;
+use nvme_rs::workload::{self, WlCfg, WlResult};
+use nvme_rs::{sim, Op, Ssd};
 
 fn report(ssd: &Ssd, name: &str, r: &WlResult, write_lat: bool) {
     let st = ssd.fw.stats.borrow();

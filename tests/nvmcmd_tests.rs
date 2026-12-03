@@ -4,10 +4,10 @@
 //! Run:  cargo test --release --features sim --test nvmcmd_tests
 
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::nvmcmd::*;
-use ssd_dma_fw_embassy::{Op, Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::nvme::*;
+use nvme_rs::nvmcmd::*;
+use nvme_rs::{Op, Ssd, Status};
 
 /// Everything written so far has reached the flash (reads are no longer served from the write cache).
 async fn settle(ssd: &Ssd) {
@@ -92,7 +92,7 @@ fn uncorrectable_survives_power_cycle_and_is_cleared_by_format() {
     let ssd = ssd.power_cycle();
     run(&ssd, async {
         assert_eq!(get(&ssd, 9, hb).await, Err(Status::MediaError));
-        assert!(ssd.admin(ssd_dma_fw_embassy::AdminCmd::format_nvm(NSID_ALL, 0, 0)).await.status.is_success());
+        assert!(ssd.admin(nvme_rs::AdminCmd::format_nvm(NSID_ALL, 0, 0)).await.status.is_success());
         assert_eq!(get(&ssd, 9, hb).await, Ok(0));
     });
 }
@@ -148,9 +148,9 @@ fn verify_reads_media_without_data_transfer() {
     run(&ssd, async {
         put(&ssd, 0, 16, 0x77, hb).await;
         settle(&ssd).await;
-        let t0 = ssd_dma_fw_embassy::time::now_ns();
+        let t0 = nvme_rs::time::now_ns();
         assert_eq!(ssd.verify(0, 16).await, Status::Success);
-        let dt = ssd_dma_fw_embassy::time::now_ns() - t0;
+        let dt = nvme_rs::time::now_ns() - t0;
         assert!(dt >= T_READ_NS, "the NAND is read: {dt} ns");
         // a long range, mapped and unmapped
         assert_eq!(ssd.verify(0, 600).await, Status::Success);

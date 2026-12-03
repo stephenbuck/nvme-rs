@@ -3,12 +3,12 @@
 //! Run:  cargo test --release --features sim --test sriov_real_tests
 
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::regs::*;
-use ssd_dma_fw_embassy::sriov::*;
-use ssd_dma_fw_embassy::virt::*;
-use ssd_dma_fw_embassy::{Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::nvme::*;
+use nvme_rs::regs::*;
+use nvme_rs::sriov::*;
+use nvme_rs::virt::*;
+use nvme_rs::{Ssd, Status};
 
 const VF_BAR: u32 = 0xE000_0000;
 

@@ -4,10 +4,10 @@
 
 
 use embassy_time::{Instant, Timer};
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::thermal::*;
-use ssd_dma_fw_embassy::{AdminCmd, Op, Ssd, Status, Ticket};
+use nvme_rs::config::*;
+use nvme_rs::nvme::*;
+use nvme_rs::thermal::*;
+use nvme_rs::{AdminCmd, Op, Ssd, Status, Ticket};
 
 mod common;
 use common::run;

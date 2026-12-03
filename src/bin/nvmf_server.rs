@@ -10,10 +10,10 @@
 
 use embassy_futures::select::select;
 use embassy_time::Timer;
-use ssd_dma_fw_embassy::console::shell::IoError;
-use ssd_dma_fw_embassy::telnet::TelnetStream;
-use ssd_dma_fw_embassy::transport::nvmf::net::TcpBridge;
-use ssd_dma_fw_embassy::{sim, Ssd};
+use nvme_rs::console::shell::IoError;
+use nvme_rs::telnet::TelnetStream;
+use nvme_rs::transport::nvmf::net::TcpBridge;
+use nvme_rs::{sim, Ssd};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 
@@ -87,8 +87,8 @@ fn main() {
         None => Ssd::new_ram(),
         #[cfg(feature = "file-media")]
         Some(d) => {
-            let f = ssd_dma_fw_embassy::file_drive::DriveFiles::in_dir(&d);
-            match sim::run(ssd_dma_fw_embassy::file_drive::open_drive(&f, Default::default())) {
+            let f = nvme_rs::file_drive::DriveFiles::in_dir(&d);
+            match sim::run(nvme_rs::file_drive::open_drive(&f, Default::default())) {
                 Ok(s) => s,
                 Err(e) => {
                     eprintln!("cannot open the drive: {e}");
@@ -115,7 +115,7 @@ fn main() {
         std::process::exit(1);
     });
     eprintln!("NVMe/TCP on {}  console (telnet) on {}  - Ctrl-C stops", bridge.local_addr().map(|a| a.to_string()).unwrap_or(listen), telnet);
-    eprintln!("key-value namespace (NSID 4): {}", ssd_dma_fw_embassy::kv::KV_BACKEND);
+    eprintln!("key-value namespace (NSID 4): {}", nvme_rs::kv::KV_BACKEND);
     let mut stream = StdTelnet { listener: tl, sock: None };
     sim::run_realtime(ssd.drive(async {
         select(bridge.run(), ssd.telnet_shell_task(&mut stream)).await;

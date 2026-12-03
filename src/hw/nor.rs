@@ -76,6 +76,10 @@ pub trait NorFlash {
     const WRITE_SIZE: usize;
     const ERASE_SIZE: usize;
     fn capacity(&self) -> usize;
+    /// Short name of the backend (the shell's `nor`).
+    fn name(&self) -> &'static str {
+        "NOR flash"
+    }
     async fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), NorError>;
     /// Erase `[from, to)`, both sector aligned.
     async fn erase(&mut self, from: u32, to: u32) -> Result<(), NorError>;
@@ -92,6 +96,9 @@ impl<T: embedded_storage_async::nor_flash::NorFlash> NorFlash for EmbeddedNor<T>
     const ERASE_SIZE: usize = T::ERASE_SIZE;
     fn capacity(&self) -> usize {
         embedded_storage_async::nor_flash::ReadNorFlash::capacity(&self.0)
+    }
+    fn name(&self) -> &'static str {
+        "embedded-storage NOR flash (HAL driver)"
     }
     async fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), NorError> {
         embedded_storage_async::nor_flash::ReadNorFlash::read(&mut self.0, offset, bytes).await.map_err(|_| NorError::Failed)
@@ -740,6 +747,8 @@ impl Drop for SlotGuard<'_> {
 /// Firmware side state of the NOR persistence.
 pub struct NorState {
     attached: Cell<bool>,
+    /// The flash's backend name (`NorFlash::name`), once attached.
+    backend: Cell<&'static str>,
     deadline: Cell<Option<u64>>,
     wake: Signal<Rm, ()>,
     req_gen: Cell<u64>,
@@ -752,6 +761,8 @@ pub struct NorState {
     img_tlen: Cell<[u16; FW_SLOTS]>,
     saved: RefCell<FeatState>,
     clean: Cell<bool>,
+    /// Power is gone ([`Ssd::nor_power_lost`]): a stop writes nothing more, so the next boot counts an unsafe shutdown.
+    power_lost: Cell<bool>,
     stats: Cell<NorStats>,
     /// The panic record (`features/panicrec.rs`).
     pub(crate) panic: crate::panicrec::PanicState,
@@ -767,6 +778,7 @@ impl NorState {
     pub fn new() -> Self {
         NorState {
             attached: Cell::new(false),
+            backend: Cell::new("none"),
             deadline: Cell::new(None),
             wake: Signal::new(),
             req_gen: Cell::new(0),
@@ -776,6 +788,7 @@ impl NorState {
             img_tlen: Cell::new([0; FW_SLOTS]),
             saved: RefCell::new(FeatState::default()),
             clean: Cell::new(false),
+            power_lost: Cell::new(false),
             stats: Cell::new(NorStats::default()),
             panic: Default::default(),
         }
@@ -800,6 +813,10 @@ impl NorState {
     #[allow(dead_code)] // called by the supervisor
     pub(crate) fn set_clean(&self, c: bool) {
         self.clean.set(c);
+    }
+
+    pub(crate) fn power_lost(&self) -> bool {
+        self.power_lost.get()
     }
 
     /// Queue the image for `slot` (an older one for the slot is dropped).  The room for it is reserved: no allocation.
@@ -979,6 +996,8 @@ impl Ssd {
     /// Mount `flash`, restore SMART, saved features, the error log and the firmware slots from it, and
     /// attach the persistence.  Run [`nor_service`](Self::nor_service) afterwards.
     pub async fn nor_boot<F: NorFlash>(&self, flash: F) -> Result<NorStore<F>, StoreError> {
+        self.nor.backend.set(flash.name());
+        self.nor.power_lost.set(false);
         let mut st = NorStore::mount(flash, NorLayout::new::<F>()).await?;
         if let Some(mut s) = st.get(KEY_SMART).and_then(smart_from_bytes) {
             let clean = st.get(KEY_CLEAN) == Some(&[1u8][..]);
@@ -1144,6 +1163,17 @@ impl Ssd {
         self.nor.attached.get()
     }
 
+    /// Power is gone (a power cut): the NOR worker's stop then writes neither the final flush nor the clean-shutdown marker, as a
+    /// real power loss would not, so the next boot counts an unsafe shutdown.  Cleared when the flash is mounted again.
+    pub fn nor_power_lost(&self) {
+        self.nor.power_lost.set(true);
+    }
+
+    /// Name of the NOR flash backend ("none" before one is attached).
+    pub fn nor_backend(&self) -> &'static str {
+        self.nor.backend.get()
+    }
+
     pub fn nor_stats(&self) -> NorStats {
         self.nor.stats.get()
     }
@@ -1237,6 +1267,10 @@ impl<const W: usize> SimNor<W> {
 impl<const W: usize> NorFlash for SimNor<W> {
     const WRITE_SIZE: usize = W;
     const ERASE_SIZE: usize = 4096;
+
+    fn name(&self) -> &'static str {
+        "simulated NOR flash (RAM)"
+    }
 
     fn capacity(&self) -> usize {
         self.0.borrow().data.len()

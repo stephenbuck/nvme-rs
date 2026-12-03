@@ -4,8 +4,8 @@
 
 use embassy_futures::join::join;
 use embassy_time::Timer;
-use ssd_dma_fw_embassy::shell::*;
-use ssd_dma_fw_embassy::{sim, Ssd};
+use nvme_rs::shell::*;
+use nvme_rs::{sim, Ssd};
 
 fn run<R>(ssd: &Ssd, body: impl std::future::Future<Output = R>) -> R {
     sim::run(ssd.drive(body))
@@ -66,14 +66,17 @@ fn inspection_commands() {
         assert!(c.contains("MDTS") && c.contains("CTRATT") && c.contains("NN "), "{c}");
         let n = ssd.shell_exec("identify ns 1").await;
         assert!(n.contains("NSZE") && n.contains("LBAF0"), "{n}");
-        assert!(ssd.shell_exec("identify list").await.contains("active namespaces: 1"));
+        assert!(ssd.shell_exec("identify list").await.contains("active namespaces: 1 (NVM)"));
         let f = ssd.shell_exec("getfeat kato").await;
         assert!(f.contains("kato"), "{f}");
         assert!(ssd.shell_exec("setfeat kato 12400").await.contains(": Success"));
         assert!(ssd.shell_exec("getfeat 0x0f").await.contains("12400"));
         assert!(ssd.shell_exec("getfeat zzz").await.contains("usage"));
-        assert!(ssd.shell_exec("logpage 2").await.contains("critical warning"));
-        assert!(ssd.shell_exec("logpage 3").await.contains("slot"));
+        assert!(ssd.shell_exec("log 2").await.contains("critical warning"), "decoded");
+        assert!(ssd.shell_exec("log 3").await.contains("slot"));
+        assert!(ssd.shell_exec("log 1").await.contains("errors in total"));
+        assert!(ssd.shell_exec("log 2 32").await.starts_with("0000:"), "a byte count gives the hex dump");
+        assert!(ssd.shell_exec("logpage 2").await.contains("command not found"), "merged into `log`");
         assert!(ssd.shell_exec("time").await.contains("uptime"));
         let d = ssd.shell_exec("dumpstate").await;
         assert!(d.contains("last commands") && !d.is_truncated(), "{d}");
@@ -237,4 +240,31 @@ fn line_editor_history_completion_and_paging() {
     // paging: `more help all` stops after a page and `q` ends it
     let out = session(&ssd, &["more help all\r", "q"]);
     assert!(out.contains("--More--"), "{out}");
+}
+
+/// `identify` decodes every command set's namespace, not only NVM: each shows its command set and its CNS 05h structure.
+#[cfg(all(feature = "kv", feature = "zns", feature = "cs"))]
+#[test]
+fn identify_knows_every_command_set() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        let k = ssd.shell_exec("identify kv").await;
+        assert!(k.contains("namespace 4: key value command set") && k.contains("KVF0: max key "), "{k}");
+        assert_eq!(k.to_string(), ssd.shell_exec("identify ns 4").await.to_string(), "a name is its namespace");
+        let z = ssd.shell_exec("identify zns").await;
+        assert!(z.contains("namespace 5: zoned command set") && z.contains("NSZE") && z.contains("ZSZE") && z.contains("MAR "), "{z}");
+        let c = ssd.shell_exec("identify compute").await;
+        assert!(c.contains("computational programs command set") && c.contains("MAXACT"), "{c}");
+        let m = ssd.shell_exec("identify slm").await;
+        assert!(m.contains("subsystem local memory command set") && m.contains("MCMCL"), "{m}");
+        let n = ssd.shell_exec("identify ns 1").await;
+        assert!(n.contains("NVM command set") && !n.contains("CNS 05h"), "{n}");
+        let l = ssd.shell_exec("identify list").await;
+        assert!(l.contains("4 (key value)") && l.contains("5 (zoned)"), "{l}");
+        let zc = ssd.shell_exec("identify ctrl zns").await;
+        assert!(zc.contains("ZASL") && zc.contains("version"), "{zc}");
+        assert!(ssd.shell_exec("identify ctrl kv").await.contains("no fields"));
+        assert!(ssd.shell_exec("identify ctrl bogus").await.contains("usage"));
+        assert!(ssd.shell_exec("identify ns 77").await.contains("identify ns 77: "), "an NSID out of range is the controller's error");
+    });
 }

@@ -7,7 +7,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-use ssd_dma_fw_embassy::{sim, Ssd};
+use nvme_rs::{sim, Ssd};
 
 thread_local! {
     static COUNT: Cell<u64> = const { Cell::new(0) };
@@ -35,7 +35,7 @@ fn note() {
             if !bt.contains("sim::advance_to_next") && !bt.contains("schedule_wake") && !bt.contains("media::Media>::") {
                 if std::env::var_os("ALLOC_BT").is_some() {
                     // debugging aid: where does the allocation come from?
-                    let lines: Vec<&str> = bt.lines().filter(|l| (l.contains("ssd_dma_fw_embassy") || l.contains("at ./src")) && !l.contains("identify_heap_tests")).take(8).collect();
+                    let lines: Vec<&str> = bt.lines().filter(|l| (l.contains("nvme_rs") || l.contains("at ./src")) && !l.contains("identify_heap_tests")).take(8).collect();
                     eprintln!("ALLOC from: {lines:#?}");
                 }
                 let _ = COUNT.try_with(|c| c.set(c.get() + 1));
@@ -91,7 +91,7 @@ fn show(rows: &[(String, u64, u64, u64)]) {
 
 #[test]
 fn media_boxes_per_command() {
-    use ssd_dma_fw_embassy::Op;
+    use nvme_rs::Op;
     let ssd = Ssd::new();
     let rows = run_rows(&ssd, async {
         let mut rows = Vec::new();
@@ -118,7 +118,7 @@ fn media_boxes_per_command() {
 #[cfg(feature = "cs")]
 #[test]
 fn compute_and_the_parked_completions() {
-    use ssd_dma_fw_embassy::compute::*;
+    use nvme_rs::compute::*;
     let ssd = Ssd::new();
     let rows = run_rows(&ssd, async {
         let mut rows = Vec::new();
@@ -141,9 +141,9 @@ fn compute_and_the_parked_completions() {
 #[cfg(feature = "cs")]
 #[test]
 fn queued_executes_allocate_once_each_and_the_parked_list_does_not_grow() {
-    use ssd_dma_fw_embassy::compute::*;
-    use ssd_dma_fw_embassy::nvme::*;
-    use ssd_dma_fw_embassy::Op;
+    use nvme_rs::compute::*;
+    use nvme_rs::nvme::*;
+    use nvme_rs::Op;
     let ssd = Ssd::new();
     let (first, second) = sim::run(ssd.drive(async {
         ssd.cp_activate(DP_CRC32 as u16).await.unwrap();
@@ -183,8 +183,8 @@ fn queued_executes_allocate_once_each_and_the_parked_list_does_not_grow() {
 #[cfg(all(feature = "pmr", feature = "pcie"))]
 #[test]
 fn the_persistent_memory_region() {
-    use ssd_dma_fw_embassy::pcie::{CMD_BME, CMD_MSE};
-    use ssd_dma_fw_embassy::pmr::*;
+    use nvme_rs::pcie::{CMD_BME, CMD_MSE};
+    use nvme_rs::pmr::*;
     let ssd = Ssd::new();
     let rows = run_rows(&ssd, async {
         let mut rows = Vec::new();

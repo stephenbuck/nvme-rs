@@ -6,12 +6,12 @@
 
 use std::cell::RefCell;
 
-use ssd_dma_fw_embassy::keepalive::FID_KATO;
-use ssd_dma_fw_embassy::msix::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::timestamp::FID_TIMESTAMP;
-use ssd_dma_fw_embassy::thermal::FID_HCTM;
-use ssd_dma_fw_embassy::{sim, AdminCmd, Ssd};
+use nvme_rs::keepalive::FID_KATO;
+use nvme_rs::msix::*;
+use nvme_rs::nvme::*;
+use nvme_rs::timestamp::FID_TIMESTAMP;
+use nvme_rs::thermal::FID_HCTM;
+use nvme_rs::{sim, AdminCmd, Ssd};
 
 fn run<R>(ssd: &Ssd, body: impl std::future::Future<Output = R>) -> R {
     sim::run(ssd.drive(body))

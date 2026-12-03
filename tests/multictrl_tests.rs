@@ -5,10 +5,10 @@
 use std::future::Future;
 
 use embassy_futures::select::{select, Either};
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::subsystem::*;
-use ssd_dma_fw_embassy::{sim, Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::nvme::*;
+use nvme_rs::subsystem::*;
+use nvme_rs::{sim, Ssd, Status};
 
 /// Run both controllers' firmware and `body`.
 fn run2<R>(a: &Ssd, b: &Ssd, body: impl Future<Output = R>) -> R {

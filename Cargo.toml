@@ -1,5 +1,5 @@
 [package]
-name = "ssd-dma-fw-embassy"
+name = "nvme-rs"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.75"
@@ -50,13 +50,13 @@ target-rp2350 = ["defmt", "executor", "embedded-storage", "embassy-usb", "nor-me
 # `default` = `full`: every optional capability.  Features are additive, so to pick a smaller set turn the defaults off and name a profile:
 #   default-features = false, features = ["minimal"]      (or "enterprise", or your own list from docs/FEATURES.md)
 # `full`: everything below that is on by default.
-full = ["embedded-storage", "embedded-hal-async", "embedded-io", "embassy-usb", "pi", "kv", "cs", "zns", "zns-die-map", "tcg", "mctp", "smbus", "shell", "log-text", "uart", "sgl", "tcp", "pcie", "hmb", "cmb", "pmr", "rdma", "rsv", "otp", "rot", "nswp", "hbs", "pel", "nsmgmt", "format", "firmware", "sanitize", "selftest", "directives", "dbbuf", "virt", "migration", "lockdown", "lbastatus", "telemetry", "timestamp", "keepalive", "hctm", "apst", "ratelimit", "compare", "write-uncorrectable", "dsm", "write-zeroes", "verify", "copy", "fused", "errrec", "idlists", "logpages", "featmisc", "fdp", "arb", "vendor", "cs-ebpf"]
+full = ["embedded-storage", "embedded-hal-async", "embedded-io", "embassy-usb", "pi", "kv", "cs", "zns", "zns-die-map", "tcg", "mctp", "smbus", "shell", "log-text", "uart", "sgl", "tcp", "pcie", "hmb", "cmb", "pmr", "rdma", "rsv", "otp", "rot", "nswp", "hbs", "pel", "nsmgmt", "format", "firmware", "sanitize", "selftest", "directives", "dbbuf", "virt", "migration", "lockdown", "lbastatus", "telemetry", "timestamp", "keepalive", "hctm", "apst", "ratelimit", "compare", "write-uncorrectable", "dsm", "write-zeroes", "verify", "copy", "fused", "errrec", "idlists", "logpages", "fdp", "arb", "vendor", "cs-ebpf"]
 default = ["full"]
 # `minimal`: a PCIe NVMe SSD with the basics: Identify, I/O queues, Format, firmware download / commit, Trim, Write Zeroes, timestamp, keep alive,
 # and the UART console.  No fabrics, management, security, virtualization, computational storage, zoned or key-value namespaces.
 minimal = ["pcie", "timestamp", "keepalive", "format", "firmware", "dsm", "write-zeroes", "shell", "uart"]
 # `enterprise`: `full` without the client features (Host Memory Buffer, autonomous power state transitions, host controlled thermal management).
-enterprise = ["pi", "kv", "cs", "zns", "zns-die-map", "tcg", "mctp", "smbus", "shell", "log-text", "uart", "sgl", "tcp", "pcie", "cmb", "pmr", "rdma", "rsv", "otp", "rot", "nswp", "hbs", "pel", "nsmgmt", "format", "firmware", "sanitize", "selftest", "directives", "dbbuf", "virt", "migration", "lockdown", "lbastatus", "telemetry", "timestamp", "keepalive", "ratelimit", "compare", "write-uncorrectable", "dsm", "write-zeroes", "verify", "copy", "fused", "errrec", "idlists", "logpages", "featmisc", "fdp", "arb", "vendor", "cs-ebpf"]
+enterprise = ["pi", "kv", "cs", "zns", "zns-die-map", "tcg", "mctp", "smbus", "shell", "log-text", "uart", "sgl", "tcp", "pcie", "cmb", "pmr", "rdma", "rsv", "otp", "rot", "nswp", "hbs", "pel", "nsmgmt", "format", "firmware", "sanitize", "selftest", "directives", "dbbuf", "virt", "migration", "lockdown", "lbastatus", "telemetry", "timestamp", "keepalive", "ratelimit", "compare", "write-uncorrectable", "dsm", "write-zeroes", "verify", "copy", "fused", "errrec", "idlists", "logpages", "fdp", "arb", "vendor", "cs-ebpf"]
 # Weighted round robin with urgent priority class, arbitration burst, dispatch log (src/features/arb.rs, CAP.AMS bit 17).  Off: plain round robin,
 # one command per turn; the FID 01h value is stored and ignored.
 arb = []
@@ -193,8 +193,6 @@ errrec = []
 idlists = []
 # Log pages 09h-19h: endurance group, predictable latency, ANA, media units, capacity configurations, MI commands, lockdown, boot partition, rotational media, management addresses, power measurement (src/features/logpages.rs).
 logpages = []
-# FIDs 11h, 13h-15h, 17h-1Ch, 1Fh (one module per feature in src/features/, dispatched in src/controller/admin.rs).
-featmisc = []
 # Flexible Data Placement: feature 1Dh / 1Eh, log pages 20h-23h, I/O Management Receive / Send, DTYPE 2 writes (src/features/fdp.rs).
 fdp = []
 # In-process host: submit / wait, host memory allocation, the host-side helper methods of every module, workload generator and
@@ -806,4 +804,4 @@ required-features = ["sim"]
 [[test]]
 name = "featmisc_tests"
 path = "tests/featmisc_tests.rs"
-required-features = ["sim", "featmisc"]
+required-features = ["sim"]

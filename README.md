@@ -191,7 +191,7 @@ The NAND/FTL/config models are unchanged: they still compute completion
 The in-process host API below (typed helpers, `host_last_latency_ns`, workload) needs the `host` feature, which `sim` and `pciem` imply; a firmware build leaves it off (`docs/SIMULATION.md`).
 
 ```rust
-use ssd_dma_fw_embassy::{sim, Ssd, Status};
+use nvme_rs::{sim, Ssd, Status};
 
 let ssd = Ssd::new();
 sim::run(ssd.drive(async {                    // firmware tasks run alongside this body
@@ -242,7 +242,7 @@ src/log.rs            log macros (defmt with feature `defmt`, otherwise nothing)
 
 Directories: `controller/` (Ssd, registers, admin and I/O paths, namespaces, service supervisor), `transport/` (`dataptr/` PRP and SGL, `nvmf/` fabrics, TCP and RDMA, `mgmt/` MCTP and SMBus, `pciem`), `cmdset/` (one directory per set: `nvm/`, `pi/`, `kv/`, `zns/`, `cs/` compute + eBPF, `tcg/` Opal, `vendor/`),
 `features/` (feature / log-page modules), `hw/` (media, DMA, sensors, LEDs, PCIe, fuses, watchdog), `firmware/` (image update, boot), `virtualization/`, `console/` (shell, UART, USB, telnet), `crypto/` (SHA-256, HMAC, PBKDF2 over RustCrypto);
-`config`, `types`, `sync`, `time`, `workload`, `sim`, `tasks` stay at the root. Every module is re-exported at the crate root, so `ssd_dma_fw_embassy::ftl` and `crate::ftl` work.
+`config`, `types`, `sync`, `time`, `workload`, `sim`, `tasks` stay at the root. Every module is re-exported at the crate root, so `nvme_rs::ftl` and `crate::ftl` work.
 src/hw/adc.rs         ADC temperature sensing
 src/hw/nor.rs         NOR flash record log, image slots, persistence
 src/controller/ns.rs          namespace management and attachment

@@ -10,8 +10,8 @@
 //! on the PCIem eventfd instead.
 
 use embassy_futures::{block_on, select::select};
-use ssd_dma_fw_embassy::pciem::{LinuxPciem, PciemBridge};
-use ssd_dma_fw_embassy::Ssd;
+use nvme_rs::pciem::{LinuxPciem, PciemBridge};
+use nvme_rs::Ssd;
 
 fn main() {
     let mut dev_path = String::from("/dev/pciem");

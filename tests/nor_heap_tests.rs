@@ -6,11 +6,11 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-use ssd_dma_fw_embassy::fwupdate::*;
-use ssd_dma_fw_embassy::nor::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::time::sleep_ns;
-use ssd_dma_fw_embassy::{sim, AdminCmd, Ssd};
+use nvme_rs::fwupdate::*;
+use nvme_rs::nor::*;
+use nvme_rs::nvme::*;
+use nvme_rs::time::sleep_ns;
+use nvme_rs::{sim, AdminCmd, Ssd};
 
 thread_local! {
     static COUNT: Cell<u64> = const { Cell::new(0) };
@@ -30,7 +30,7 @@ fn note() {
             if !bt.contains("sim::advance_to_next") {
                 if std::env::var_os("ALLOC_BT").is_some() {
                     // debugging aid: where does the allocation come from?
-                    let lines: Vec<&str> = bt.lines().filter(|l| (l.contains("ssd_dma_fw_embassy") || l.contains("at ./src")) && !l.contains("nor_heap_tests")).take(8).collect();
+                    let lines: Vec<&str> = bt.lines().filter(|l| (l.contains("nvme_rs") || l.contains("at ./src")) && !l.contains("nor_heap_tests")).take(8).collect();
                     eprintln!("ALLOC from: {lines:#?}");
                 }
                 let _ = COUNT.try_with(|c| c.set(c.get() + 1));

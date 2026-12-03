@@ -4,11 +4,11 @@
 
 
 use embassy_time::Instant;
-use ssd_dma_fw_embassy::cmb::*;
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::regs::*;
-use ssd_dma_fw_embassy::{Ssd, Status};
+use nvme_rs::cmb::*;
+use nvme_rs::config::*;
+use nvme_rs::nvme::*;
+use nvme_rs::regs::*;
+use nvme_rs::{Ssd, Status};
 
 /// Where the tests put the CMB in bus address space.
 const CBA: u64 = 0xF004_0000;
@@ -194,7 +194,7 @@ fn cmb_transfers_skip_the_host_link() {
 #[cfg(feature = "pcie")]
 mod pcie {
     use super::*;
-    use ssd_dma_fw_embassy::pcie::*;
+    use nvme_rs::pcie::*;
 
     #[test]
     fn bar2_sizing_and_programming() {

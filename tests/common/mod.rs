@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 
 use core::future::Future;
-use ssd_dma_fw_embassy::{sim, Ssd};
+use nvme_rs::{sim, Ssd};
 
 /// Run `body` against `ssd` on the simulated clock.
 pub fn run<R>(ssd: &Ssd, body: impl Future<Output = R>) -> R {

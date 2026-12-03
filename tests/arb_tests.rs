@@ -3,9 +3,9 @@
 //! Run:  cargo test --release --features sim --test arb_tests
 
 
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::regs::*;
-use ssd_dma_fw_embassy::{Op, Ssd, Status, Ticket};
+use nvme_rs::nvme::*;
+use nvme_rs::regs::*;
+use nvme_rs::{Op, Ssd, Status, Ticket};
 
 mod common;
 use common::run;
@@ -173,7 +173,7 @@ fn class_of(q: u16) -> u8 {
 
 #[test]
 fn sixteen_queue_pairs_each_have_their_own_priority_class() {
-    use ssd_dma_fw_embassy::config::MAX_IO_QUEUES;
+    use nvme_rs::config::MAX_IO_QUEUES;
     assert_eq!(MAX_IO_QUEUES, 16);
     let ssd = Ssd::new();
     run(&ssd, async {

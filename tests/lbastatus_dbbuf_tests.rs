@@ -3,10 +3,10 @@
 //! Run:  cargo test --release --features sim --test lbastatus_dbbuf_tests
 
 
-use ssd_dma_fw_embassy::dbbuf::*;
-use ssd_dma_fw_embassy::lbastatus::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::{AdminCmd, Op, Ssd, Status};
+use nvme_rs::dbbuf::*;
+use nvme_rs::lbastatus::*;
+use nvme_rs::nvme::*;
+use nvme_rs::{AdminCmd, Op, Ssd, Status};
 
 mod common;
 use common::run;
@@ -169,7 +169,7 @@ fn a_serial_host_rings_every_time_and_the_shadow_pages_follow_the_queues() {
         assert_eq!((st.cq_rung, st.cq_skipped), (5, 0));
         let w = |p: u64, o: u64| u32::from_le_bytes(ssd.host_copy_out(p + o, 4).try_into().unwrap());
         // queue 1: SQ tail at 8, CQ head at 12; five commands on a queue of QUEUE_DEPTH entries
-        let size = 5 % ssd_dma_fw_embassy::config::QUEUE_DEPTH as u32;
+        let size = 5 % nvme_rs::config::QUEUE_DEPTH as u32;
         assert_eq!(w(sh, 8), size);
         assert_eq!(w(sh, 12), size);
         assert_eq!(w(ev, 8), size, "the controller's SQ head");
@@ -185,7 +185,7 @@ fn a_burst_skips_doorbells_while_the_controller_is_behind() {
         let hb = ssd.host_alloc(4096 * 8);
         let mut t = Vec::new();
         for i in 0..8u64 {
-            t.push(ssd.submit(ssd_dma_fw_embassy::Op::Write, i, 1, hb + i * 4096).unwrap());
+            t.push(ssd.submit(nvme_rs::Op::Write, i, 1, hb + i * 4096).unwrap());
         }
         let st = ssd.dbbuf_stats();
         assert_eq!(st.sq_rung, 1, "only the first of a back-to-back burst");
@@ -207,7 +207,7 @@ fn admin_commands_use_queue_zero_and_a_reset_turns_it_off() {
         let w = u32::from_le_bytes(ssd.host_copy_out(sh, 4).try_into().unwrap());
         assert_eq!(w, 2, "admin SQ tail");
         assert_eq!(ssd.dbbuf_stats().sq_rung, 2);
-        ssd.reg_write32(ssd_dma_fw_embassy::regs::REG_CC, 0); // CC.EN = 0: controller reset
+        ssd.reg_write32(nvme_rs::regs::REG_CC, 0); // CC.EN = 0: controller reset
         embassy_time::Timer::after_millis(500).await;
         assert_eq!(ssd.dbbuf_stats(), DbBufStats::default());
     });

@@ -6,9 +6,9 @@
 
 use core::convert::Infallible;
 
-use ssd_dma_fw_embassy::shell::{EmbeddedIo, ShellIo};
-use ssd_dma_fw_embassy::smbus::{HalI2c, SmbusController, SmbusError};
-use ssd_dma_fw_embassy::{sim, Ssd};
+use nvme_rs::shell::{EmbeddedIo, ShellIo};
+use nvme_rs::smbus::{HalI2c, SmbusController, SmbusError};
+use nvme_rs::{sim, Ssd};
 
 // ---- embedded-hal-async I2c -------------------------------------------------------------------------------------------------------
 
@@ -119,7 +119,7 @@ fn an_io_stream_runs_the_shell() {
 
 #[cfg(feature = "nor-media")]
 mod hal_nor {
-    use ssd_dma_fw_embassy::nor_nand::{BlockingNor, HalNor};
+    use nvme_rs::nor_nand::{BlockingNor, HalNor};
 
     /// 64 KiB of NOR that accepts 1-byte writes (like embassy-rp's flash): erase sets 0xff, write ANDs.
     struct Flash(Vec<u8>);
@@ -184,6 +184,6 @@ mod hal_nor {
 // ---- embassy-usb CdcAcmClass ------------------------------------------------------------------------------------------------------
 
 #[allow(dead_code)]
-fn cdc_acm_is_a_usb_serial<'d, D: embassy_usb::driver::Driver<'d>>(c: embassy_usb::class::cdc_acm::CdcAcmClass<'d, D>) -> impl ssd_dma_fw_embassy::usb::UsbSerial + use<'d, D> {
+fn cdc_acm_is_a_usb_serial<'d, D: embassy_usb::driver::Driver<'d>>(c: embassy_usb::class::cdc_acm::CdcAcmClass<'d, D>) -> impl nvme_rs::usb::UsbSerial + use<'d, D> {
     c
 }

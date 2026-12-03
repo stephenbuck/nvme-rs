@@ -6,9 +6,9 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::dma_hw::{BusMemory, CpuCopy, DmaCopy};
-use ssd_dma_fw_embassy::{sim, Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::dma_hw::{BusMemory, CpuCopy, DmaCopy};
+use nvme_rs::{sim, Ssd, Status};
 
 /// A memcpy that counts what it moved (stands in for a board's DMA channel).
 #[derive(Clone, Default)]
@@ -24,6 +24,27 @@ impl DmaCopy for Counting {
         self.bytes.set(self.bytes.get() + src.len() as u64);
         dst.copy_from_slice(src);
     }
+    fn name(&self) -> &'static str {
+        "counting"
+    }
+}
+
+#[test]
+fn the_shell_names_the_backend() {
+    let ssd = Ssd::new();
+    let out = sim::run(ssd.drive(async { ssd.shell_exec("dma").await.to_string() }));
+    assert!(out.contains("backend cpu (memcpy)"), "{out}");
+    ssd.dma.set_copier(Box::new(Counting::default()));
+    let out = sim::run(ssd.drive(async { ssd.shell_exec("dma").await.to_string() }));
+    assert!(out.contains("backend counting"), "{out}");
+    struct Unnamed;
+    impl DmaCopy for Unnamed {
+        fn copy(&mut self, src: &[u8], dst: &mut [u8]) {
+            dst.copy_from_slice(src);
+        }
+    }
+    ssd.dma.set_copier(Box::new(Unnamed));
+    assert_eq!(ssd.dma.copier_name(), "custom", "a backend that does not name itself");
 }
 
 #[test]

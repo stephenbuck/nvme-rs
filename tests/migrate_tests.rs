@@ -6,11 +6,11 @@ use std::future::Future;
 
 use embassy_futures::join::join;
 use embassy_time::Timer;
-use ssd_dma_fw_embassy::keepalive::FID_KATO;
-use ssd_dma_fw_embassy::migrate::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::power::*;
-use ssd_dma_fw_embassy::{sim, HostError, Op, Ssd, Status};
+use nvme_rs::keepalive::FID_KATO;
+use nvme_rs::migrate::*;
+use nvme_rs::nvme::*;
+use nvme_rs::power::*;
+use nvme_rs::{sim, HostError, Op, Ssd, Status};
 
 mod common;
 use common::run;
@@ -73,13 +73,13 @@ fn suspend_waits_for_commands_in_flight() {
         let ((st, suspended_at), last_done) = join(
             async {
                 let st = ssd.migration_suspend().await;
-                (st, ssd_dma_fw_embassy::time::now_ns())
+                (st, nvme_rs::time::now_ns())
             },
             async {
                 let mut last = 0;
                 for t in tickets {
                     assert!(ssd.wait(t).await.status == Status::Success);
-                    last = ssd_dma_fw_embassy::time::now_ns();
+                    last = nvme_rs::time::now_ns();
                 }
                 last
             },
@@ -175,7 +175,7 @@ fn failed_commands_are_not_logged_and_stopping_clears_the_log() {
     run(&ssd, async {
         assert!(ssd.track_start().await.is_success());
         let hb = ssd.host_alloc(4096);
-        let past = ssd_dma_fw_embassy::config::LOGICAL_BLOCKS as u64;
+        let past = nvme_rs::config::LOGICAL_BLOCKS as u64;
         assert_ne!(ssd.write(past, 1, hb).await, Status::Success);
         assert_eq!(ssd.track_receive(true).await.unwrap(), Tracked::default());
         put(&ssd, 3, 1).await;
@@ -249,7 +249,7 @@ fn the_state_can_only_be_read_while_suspended_and_has_a_checked_header() {
         let s = ssd.migration_get_state().await.unwrap();
         assert_eq!(&s[..8], MIG_MAGIC);
         assert_eq!(u16::from_le_bytes([s[8], s[9]]), MIG_VERSION);
-        assert_eq!(u32::from_le_bytes([s[12], s[13], s[14], s[15]]), ssd.reg_read32(ssd_dma_fw_embassy::regs::REG_VS));
+        assert_eq!(u32::from_le_bytes([s[12], s[13], s[14], s[15]]), ssd.reg_read32(nvme_rs::regs::REG_VS));
         assert_eq!(u32::from_le_bytes([s[16], s[17], s[18], s[19]]) as usize, s.len() - 24);
         // reading it again gives the same bytes
         assert_eq!(ssd.migration_get_state().await.unwrap(), s);

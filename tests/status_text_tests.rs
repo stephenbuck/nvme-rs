@@ -3,7 +3,7 @@
 //!
 //! Run:  cargo test --release --features sim --test status_text_tests
 
-use ssd_dma_fw_embassy::{NvmeStatus, Status, StatusSet};
+use nvme_rs::{NvmeStatus, Status, StatusSet};
 
 /// Every `NvmeStatus` constant (generated from src/controller/nvme.rs: add a new one here and a name to `STATUS_NAMES`).
 const ALL: &[(&str, NvmeStatus)] = &[

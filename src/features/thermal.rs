@@ -6,9 +6,8 @@
 //! * **Levels**: the host level is 2 when the composite temperature is at or above TMT2, 1 at or above TMT1, else 0.  The
 //!   controller additionally throttles on its own at WCTEMP (level 1) and CCTEMP (level 2).  The throttle level is the
 //!   larger of the two.
-//! * **Throttling** is a per-command penalty on the single firmware core, `PENALTY_NS[level]` (0, 25 us, 100 us), added to
-//!   each command's fetch time, so a throttled drive's IOPS drop and latency rises; large transfers are hit less than
-//!   small ones, which a real bandwidth throttle would not do.
+//! * **Throttling**: each command fetched while throttled is counted per level (`throttled[level]`).  The emulator models no
+//!   speed, so a throttled drive is not slower.
 //! * **Accounting** (SMART log, bytes 216..232): the number of times the host level rose to TMT1 and to TMT2 (a jump from
 //!   0 to 2 counts for both) and the total seconds spent at or above each.  Temperature is sampled when a command is
 //!   processed or the log is read, and the sample is taken to hold since the previous one, so a short excursion between
@@ -26,7 +25,6 @@ use crate::time::now_ns;
 pub const FID_HCTM: u8 = 0x10;
 pub const MNTMT: u16 = 273;
 pub const MXTMT: u16 = 393;
-pub const PENALTY_NS: [u64; 3] = [0, crate::config::model(25_000), crate::config::model(100_000)];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ThermalStats {
@@ -109,16 +107,13 @@ impl Ssd {
         s
     }
 
-    /// Per-command throttle penalty (ns) for a command about to be fetched.
-    pub(crate) fn thermal_penalty_ns(&self) -> u64 {
-        let s = self.thermal_tick();
-        if s.throttle_level == 0 {
-            return 0;
+    /// A command is about to be fetched: sample the temperature and count the command if the drive is throttled.
+    pub(crate) fn thermal_note_command(&self) {
+        let mut s = self.thermal_tick();
+        if s.throttle_level != 0 {
+            s.throttled[s.throttle_level as usize] += 1;
+            self.nvme.thermal.stats.set(s);
         }
-        let mut s = s;
-        s.throttled[s.throttle_level as usize] += 1;
-        self.nvme.thermal.stats.set(s);
-        PENALTY_NS[s.throttle_level as usize]
     }
 
     pub(crate) fn admin_set_hctm(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {

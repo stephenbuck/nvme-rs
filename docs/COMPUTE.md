@@ -71,16 +71,24 @@ types, sizes, buffer, then state (in use, not activated, ...).
   data, falling off the end) or exceeds `CP_MAX_STEPS` (2,000,000) completes with
   **Internal Error**; effects it already had on the memory remain.
 
-## 4. Timing model
+## 4. The compute engine
 
-One *compute engine*: a busy-until timeline like a NAND die.  A program takes
-`CP_SETUP_NS` (2 us) + steps x `CP_STEP_NS` (20 ns); a second Execute waits for
-the first.  Device-defined programs count one step per dword plus 8.  SLM
-accesses are serialised on their own timeline: `SLM_SETUP_NS` (1 us) + bytes at
-8 GB/s (a Copy costs read + write).  Data buffers cross the same H2D / D2H DMA
-channels as normal I/O, so computational and NVM commands compete for them.
-Program effects on the memory are applied when the program starts running,
-the completion is posted after its modelled run time.
+A program runs when its Execute is dispatched: its effects are on the memory at
+once, and the worker that took the command is free again.  Its completion joins
+**one queue for the whole subsystem** (every controller shares it), in the order
+the arbitration of the submission queues gives:
+- urgent queues first;
+- then weighted round robin over the high, medium and low classes;
+- within a class, the queues take turns, one program each;
+- a queue's own programs stay in order.
+
+`cs_task` posts completions from the head.  Abort takes a queued Execute out and
+completes it with Command Abort Requested at once.  Steps are counted (device-defined
+programs count one step per dword plus 8); nothing takes modelled time.
+
+`Ssd::cs_hold_engine(true)` holds the queue: Executes still run, but their completions wait.
+`Ssd::cs_queue()` lists the queue in posting order, and the shell's `compute queue`
+shows it.  Tests use the two to stack commands and check the arbitration.
 
 ## 5. Persistence
 

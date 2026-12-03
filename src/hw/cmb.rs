@@ -20,7 +20,7 @@
 //! **Controller access.**  With CMSE set the CMB sits in the DMA engine's address map at CBA.  A PRP / contiguous data pointer inside it is
 //! a data buffer in the CMB: a Read command's data goes there if RDS, a Write command's data comes from there if WDS (otherwise the
 //! chain ends in a bus error and the command completes with Data Transfer Error).  Such transfers do **not** cross the host link:
-//! they run at [`CMB_MBPS`], need no bus mastering and are not hurt by a narrow or retraining link.  PRP *lists* and SGL segments
+//! they need no bus mastering.  PRP *lists* and SGL segments
 //! must stay in host memory (LISTS = 0).
 //!
 //! **Queues.**  Create I/O Submission / Completion Queue with PRP1 inside the mapped CMB is accepted (SQS / CQS = 1) and the placement is

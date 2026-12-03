@@ -22,7 +22,7 @@
 //!
 //! **Link.**  The link trains to Gen3 x4 ([`LINK_MAX_SPEED`] / [`LINK_MAX_WIDTH`] are the capabilities: Gen4 x4).  Usable bandwidth is
 //! `lanes x per-lane rate x MPS / (MPS + 26)` (8b/10b for Gen1/2, 128b/130b above, 26 bytes of TLP, framing and DLLP overhead per
-//! TLP) and replaces the fixed `HOST_LINK_MBPS` in the DMA timing.  [`Ssd::pcie_set_target_link`] + [`Ssd::pcie_retrain`] (or Link Control bit 5)
+//! TLP); it is reported, transfers take no modelled time.  [`Ssd::pcie_set_target_link`] + [`Ssd::pcie_retrain`] (or Link Control bit 5)
 //! change the link; DMA waits [`RETRAIN_NS`] and Link Status shows "training" meanwhile.  Read request size (MRRS) and
 //! completion credits do not change the timing.
 //!

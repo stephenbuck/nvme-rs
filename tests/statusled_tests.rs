@@ -6,11 +6,11 @@
 use std::future::Future;
 
 use embassy_time::Timer;
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::led::RecordingPin;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::statusled::*;
-use ssd_dma_fw_embassy::{sim, Ssd};
+use nvme_rs::config::*;
+use nvme_rs::led::RecordingPin;
+use nvme_rs::nvme::*;
+use nvme_rs::statusled::*;
+use nvme_rs::{sim, Ssd};
 
 fn run<R>(ssd: &Ssd, pin: RecordingPin, active_low: bool, body: impl Future<Output = R>) -> R {
     sim::run(ssd.drive_with_status_led(pin, active_low, body))

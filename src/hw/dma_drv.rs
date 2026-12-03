@@ -85,6 +85,11 @@ impl DmaSystem {
         *self.copier.borrow_mut() = copier;
     }
 
+    /// Name of the installed copy backend.
+    pub fn copier_name(&self) -> &'static str {
+        self.copier.borrow().name()
+    }
+
     /// Initialization sequence:
     ///  1. Reset the controller and wait for `GLOBAL_STATUS.READY`.
     ///  2. Reset every channel and enable its DONE and ERR interrupts.
@@ -161,7 +166,7 @@ impl DmaSystem {
     }
 
     /// The engine task for channel `ch` (simulated hardware): waits for
-    /// START, copies the chain, sleeps for the transfer time, raises the IRQ.
+    /// START, copies the chain, raises the IRQ.
     pub async fn engine(
         &self,
         mem: &RefCell<BusMemory>,
@@ -169,14 +174,13 @@ impl DmaSystem {
     ) -> Infallible {
         loop {
             self.start[ch].wait().await;
-            let done_at = {
+            {
                 let mut hw = self.hw.borrow_mut();
                 let mut chain = self.chain[ch].borrow_mut();
                 let mut m = mem.borrow_mut();
                 let mut copier = self.copier.borrow_mut();
-                hw.engine_run(ch, &mut chain[..], now_ns(), &mut m, &mut **copier)
-            };
-            sleep_until_ns(done_at).await;
+                hw.engine_run(ch, &mut chain[..], &mut m, &mut **copier);
+            }
             let raised = self.hw.borrow_mut().chain_complete(ch);
             if raised {
                 self.irq[ch].signal(());

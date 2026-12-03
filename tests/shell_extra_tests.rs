@@ -2,8 +2,8 @@
 //!
 //! Run:  cargo test --release --features sim,shell --test shell_extra_tests
 
-use ssd_dma_fw_embassy::shell::*;
-use ssd_dma_fw_embassy::{sim, Ssd};
+use nvme_rs::shell::*;
+use nvme_rs::{sim, Ssd};
 
 fn run<R>(ssd: &Ssd, body: impl std::future::Future<Output = R>) -> R {
     sim::run(ssd.drive(body))
@@ -36,8 +36,9 @@ fn wl_gcstat_qd_ctl_events_mem_read_state() {
         assert!(w.contains("coldest:") && w.contains("hottest:") && w.contains("spread") && w.contains("not due"), "{w}");
         let g = ssd.shell_exec("gcstat").await;
         assert!(g.contains("die  0:") && g.contains("write amplification") && g.contains("free blocks"), "{g}");
-        let q = ssd.shell_exec("qd").await;
+        let q = ssd.shell_exec("queues").await;
         assert!(q.contains("admin") && q.contains("PRP pool pages free") && q.contains("oldest"), "{q}");
+        assert!(ssd.shell_exec("qd").await.contains("command not found"), "merged into `queues`");
         let c = ssd.shell_exec("ctl").await;
         assert!(c.contains("1 controller(s)") && c.contains("<- this shell") && c.contains("ANA: g1=optimized"), "{c}");
         let e = ssd.shell_exec("events").await;

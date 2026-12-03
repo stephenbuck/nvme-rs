@@ -2,11 +2,11 @@
 //!
 //! Run:  cargo test --release --features sim --test bbt_tests
 
-use ssd_dma_fw_embassy::bbt::*;
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::ftl::Ftl;
-use ssd_dma_fw_embassy::nand::{Nand, NandStatus};
-use ssd_dma_fw_embassy::nand_driver::NandDriver;
+use nvme_rs::bbt::*;
+use nvme_rs::config::*;
+use nvme_rs::ftl::Ftl;
+use nvme_rs::nand::{Nand, NandStatus};
+use nvme_rs::nand_driver::NandDriver;
 
 mod common;
 use common::bo;

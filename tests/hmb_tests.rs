@@ -3,11 +3,11 @@
 //! Run:  cargo test --release --features sim --test hmb_tests
 
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::hmb::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::regs::*;
-use ssd_dma_fw_embassy::{Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::hmb::*;
+use nvme_rs::nvme::*;
+use nvme_rs::regs::*;
+use nvme_rs::{Ssd, Status};
 
 mod common;
 use common::run;
@@ -294,7 +294,7 @@ fn failed_commands_do_not_touch_the_cache() {
 #[cfg(feature = "pcie")]
 #[test]
 fn without_bus_mastering_the_cache_is_skipped_and_enable_fails() {
-    use ssd_dma_fw_embassy::pcie::*;
+    use nvme_rs::pcie::*;
     let ssd = Ssd::new();
     run(&ssd, async {
         let b = buf(&ssd, 16);

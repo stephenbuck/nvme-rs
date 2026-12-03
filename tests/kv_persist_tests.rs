@@ -8,9 +8,9 @@
 use std::collections::BTreeMap;
 
 use embassy_futures::select::{select, Either};
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::{Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::nvme::*;
+use nvme_rs::{Ssd, Status};
 
 mod common;
 use common::run;

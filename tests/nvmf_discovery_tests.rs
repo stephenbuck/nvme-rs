@@ -2,13 +2,13 @@
 //!
 //! Run:  cargo test --release --features sim,tcp --test nvmf_discovery_tests
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::discovery::*;
-use ssd_dma_fw_embassy::fabrics::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::nvmetcp::*;
-use ssd_dma_fw_embassy::regs::*;
-use ssd_dma_fw_embassy::Ssd;
+use nvme_rs::config::*;
+use nvme_rs::discovery::*;
+use nvme_rs::fabrics::*;
+use nvme_rs::nvme::*;
+use nvme_rs::nvmetcp::*;
+use nvme_rs::regs::*;
+use nvme_rs::Ssd;
 
 mod common;
 use common::run;

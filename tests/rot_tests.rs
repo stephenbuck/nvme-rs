@@ -3,15 +3,15 @@
 //! Run:  cargo test --release --features sim --test rot_tests
 
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::fwupdate::*;
-use ssd_dma_fw_embassy::nvme::NvmeStatus;
-use ssd_dma_fw_embassy::otp::*;
-use ssd_dma_fw_embassy::regs::*;
-use ssd_dma_fw_embassy::rot::lms::LmsKey;
-use ssd_dma_fw_embassy::rot::*;
-use ssd_dma_fw_embassy::vendor::*;
-use ssd_dma_fw_embassy::Ssd;
+use nvme_rs::config::*;
+use nvme_rs::fwupdate::*;
+use nvme_rs::nvme::NvmeStatus;
+use nvme_rs::otp::*;
+use nvme_rs::regs::*;
+use nvme_rs::rot::lms::LmsKey;
+use nvme_rs::rot::*;
+use nvme_rs::vendor::*;
+use nvme_rs::Ssd;
 
 mod common;
 use common::run;

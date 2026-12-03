@@ -8,7 +8,7 @@
 //! everything runs on ONE executor, as `tasks.rs` already requires, and the slots are filled from that executor's thread.
 //!
 //! ```ignore
-//! use ssd_dma_fw_embassy::supervisor::*;
+//! use nvme_rs::supervisor::*;
 //!
 //! supervisor_graph! {
 //!     node NOR = Terminate, task: nor_worker, ack_timeout: 5000,
@@ -112,9 +112,12 @@ pub async fn nor_worker<F: NorFlash>(node: &'static TaskNode, ssd: &'static Ssd,
     };
     node.set_ready();
     let _ = node.run_cancellable(ssd.nor_service(&mut st)).await;
-    // orderly shutdown: everything that changed, then the clean marker (the shell acks when this returns)
-    ssd.nor.set_clean(true);
-    let _ = ssd.nor_flush_pass(&mut st).await;
+    // orderly shutdown: everything that changed, then the clean marker (the shell acks when this returns); after a power loss
+    // (`Ssd::nor_power_lost`) nothing more reaches the flash
+    if !ssd.nor.power_lost() {
+        ssd.nor.set_clean(true);
+        let _ = ssd.nor_flush_pass(&mut st).await;
+    }
     ssd.nor.detach();
     *flash = Some(st.into_flash());
 }

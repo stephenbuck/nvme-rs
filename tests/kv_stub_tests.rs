@@ -4,10 +4,10 @@
 //! Run:  cargo test --release --features sim,kv-stub --test kv_stub_tests
 #![cfg(feature = "kv-stub")]
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::kv::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::Ssd;
+use nvme_rs::config::*;
+use nvme_rs::kv::*;
+use nvme_rs::nvme::*;
+use nvme_rs::Ssd;
 
 mod common;
 use common::run;
@@ -30,7 +30,7 @@ fn every_command_answers_not_ready() {
         assert_eq!(ssd.kv_list(b"").await.unwrap_err(), nr);
         assert_eq!(ssd.kv_set_ednek(true).await, Err(nr));
         // Format and Sanitize have nothing to erase: they succeed (a Format of every namespace is not held up by the stub)
-        assert!(ssd.admin(ssd_dma_fw_embassy::AdminCmd::format_nvm(NSID_ALL, 0, 0)).await.status.is_success());
+        assert!(ssd.admin(nvme_rs::AdminCmd::format_nvm(NSID_ALL, 0, 0)).await.status.is_success());
         // the namespace itself is managed as usual
         assert_eq!(ssd.ns_delete(NSID_KV).await, Ok(()));
         assert_eq!(ssd.ns_create_kv(4096).await, Err(nr), "creating it needs the store");

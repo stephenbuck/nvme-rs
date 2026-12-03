@@ -6,9 +6,9 @@
 
 
 use embassy_futures::join::join;
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::{HostError, Op, Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::nvme::*;
+use nvme_rs::{HostError, Op, Ssd, Status};
 
 /// The controller implements NVMe Base Specification 2.4.
 const VER_2_4: u32 = 0x0002_0400;
@@ -421,7 +421,7 @@ fn io_queue_create_delete() {
         assert_eq!(ssd.submit_on(99, Op::Read, 0, 1, hb).unwrap_err(), HostError::NoSuchQueue);
 
         // validation
-        let st = |c: ssd_dma_fw_embassy::AdminCqe| c.status;
+        let st = |c: nvme_rs::AdminCqe| c.status;
         assert_eq!(st(ssd.admin(AdminCmd::create_io_cq(0, 8, mem, true, 0)).await), NvmeStatus::INVALID_QID);
         let too_big = MAX_IO_QUEUES as u16 + 1;
         assert_eq!(st(ssd.admin(AdminCmd::create_io_cq(too_big, 8, mem, true, 1)).await), NvmeStatus::INVALID_QID);
@@ -864,7 +864,7 @@ fn supported_log_pages() {
             if cfg!(feature = "cs") {
                 want.push(0x85); // Host Addressable Namespace List
             }
-            ssd_dma_fw_embassy::logpages::for_each_ext_lid(NvmeVersion::V2_4, &mut |l| want.push(l)); // + endurance group, predictable latency, ANA, media units, lockdown, ... (logpages_tests)
+            nvme_rs::logpages::for_each_ext_lid(NvmeVersion::V2_4, &mut |l| want.push(l)); // + endurance group, predictable latency, ANA, media units, lockdown, ... (logpages_tests)
             want.sort();
             assert_eq!(lids, want);
         // everything advertised can actually be read

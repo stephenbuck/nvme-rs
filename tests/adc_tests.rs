@@ -6,10 +6,10 @@
 use std::future::Future;
 
 use embassy_time::Timer;
-use ssd_dma_fw_embassy::adc::*;
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::{sim, AdminCmd, Ssd};
+use nvme_rs::adc::*;
+use nvme_rs::config::*;
+use nvme_rs::nvme::*;
+use nvme_rs::{sim, AdminCmd, Ssd};
 
 fn run<R>(ssd: &Ssd, adc: &SimAdc, cfg: AdcConfig, body: impl Future<Output = R>) -> R {
     sim::run(ssd.drive_with_adc(adc.clone(), cfg, body))
@@ -101,7 +101,7 @@ fn follows_the_sensor() {
         assert!((339..=341).contains(&ssd.adc_temperature().unwrap()));
         // the measurement is not the load model: commands in flight do not change it
         let hb = ssd.host_alloc(PAGE_SIZE);
-        assert_eq!(ssd.write(0, 1, hb).await, ssd_dma_fw_embassy::Status::Success);
+        assert_eq!(ssd.write(0, 1, hb).await, nvme_rs::Status::Success);
         assert!((339..=341).contains(&ssd.smart_log(true).await.unwrap().temperature_k));
         // the test override still wins, and releasing it returns to the measurement
         ssd.nvme_set_temperature(Some(300));

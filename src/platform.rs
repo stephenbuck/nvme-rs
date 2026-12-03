@@ -55,6 +55,8 @@ pub enum HostLink {
 pub struct Platform {
     pub target: Target,
     pub name: &'static str,
+    /// The board in a few words: what it is, its RAM and flash (the shell's `board`).
+    pub description: &'static str,
     pub media: MediaKind,
     pub host_link: HostLink,
     /// `true` when time is virtual (the simulator) rather than a hardware or OS clock.
@@ -62,8 +64,27 @@ pub struct Platform {
 }
 
 impl Platform {
-    const fn new(target: Target, name: &'static str, media: MediaKind, host_link: HostLink, virtual_time: bool) -> Self {
-        Platform { target, name, media, host_link, virtual_time }
+    const fn new(target: Target, name: &'static str, description: &'static str, media: MediaKind, host_link: HostLink, virtual_time: bool) -> Self {
+        Platform { target, name, description, media, host_link, virtual_time }
+    }
+}
+
+impl MediaKind {
+    pub const fn text(self) -> &'static str {
+        match self {
+            MediaKind::Ram => "RAM (simulated NAND)",
+            MediaKind::Nor => "the board's NOR flash",
+        }
+    }
+}
+
+impl HostLink {
+    pub const fn text(self) -> &'static str {
+        match self {
+            HostLink::InProcess => "in-process host API and shell",
+            HostLink::Pcie => "PCIe function (PCIem)",
+            HostLink::ConsoleOnly => "serial console only (no NVMe host interface)",
+        }
     }
 }
 
@@ -82,11 +103,11 @@ pub const TARGET: Target = if cfg!(feature = "target-sim") {
 
 /// Facts about [`TARGET`].
 pub const PLATFORM: Platform = match TARGET {
-    Target::Library => Platform::new(Target::Library, "library", MediaKind::Ram, HostLink::InProcess, false),
-    Target::Sim => Platform::new(Target::Sim, "sim", MediaKind::Ram, HostLink::InProcess, true),
-    Target::PciemLinux => Platform::new(Target::PciemLinux, "pciem-linux", MediaKind::Ram, HostLink::Pcie, false),
-    Target::Rp2040 => Platform::new(Target::Rp2040, "rp2040", MediaKind::Nor, HostLink::ConsoleOnly, false),
-    Target::Rp2350 => Platform::new(Target::Rp2350, "rp2350", MediaKind::Nor, HostLink::ConsoleOnly, false),
+    Target::Library => Platform::new(Target::Library, "library", "no target feature: a library build (tests, or a board crate wiring its own)", MediaKind::Ram, HostLink::InProcess, false),
+    Target::Sim => Platform::new(Target::Sim, "sim", "in-process simulator on the host", MediaKind::Ram, HostLink::InProcess, true),
+    Target::PciemLinux => Platform::new(Target::PciemLinux, "pciem-linux", "PCIe NVMe function on a Linux host (PCIem)", MediaKind::Ram, HostLink::Pcie, false),
+    Target::Rp2040 => Platform::new(Target::Rp2040, "rp2040", "Raspberry Pi Pico (RP2040): 264 KiB SRAM, 2 MiB flash", MediaKind::Nor, HostLink::ConsoleOnly, false),
+    Target::Rp2350 => Platform::new(Target::Rp2350, "rp2350", "Raspberry Pi Pico 2 (RP2350): 520 KiB SRAM, 4 MiB flash", MediaKind::Nor, HostLink::ConsoleOnly, false),
 };
 
 #[cfg(test)]

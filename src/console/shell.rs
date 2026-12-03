@@ -190,9 +190,9 @@ macro_rules! w {
 // * **Command log.**  Every I/O command (`fw.rs`: `process` start, `complete_r` end) and every admin command (`admin_process` end) is recorded as a structured
 //   [`CmdRec`]: an in-flight table (`cmds`), an always-on ring of the last [`LAST_N`] completions (`lastcmd`) and an opt-in ring of [`TRACE_N`] with filters (`trace`).
 //   Fixed arrays, no heap.  With the `defmt` feature each I/O completion is also a `defmt::trace!` line.
-// * **Commands** (`EXT_CMDS`): inspection (`regs identify getfeat setfeat logpage cmds lastcmd`), data path (`read write hexdump verify fill trim bench`),
-//   latency and health (`lat wear bad scrub trace`), faults (`inject list|clear|delay|uncorrectable|bitflip`, `selftest pf flr`), operations (`set save ratelimit fwslot
-//   fwactivate ns create|delete|attach|detach time dumpstate`) and shell utilities (`echo repeat alias unalias run source`, `-h`, `;`, history, Tab, `more`).
+// * **Commands** (`EXT_CMDS`): inspection (`regs identify getfeat setfeat cmds lastcmd`; log pages are the built-in `log`), data path (`read write hexdump verify fill trim bench`),
+//   latency and health (`lat wear bad scrub trace`), faults (`inject list|clear|delay|uncorrectable|bitflip`, `selftest pf flr`), operations (`set save ratelimit
+//   ns create|delete|attach|detach time dumpstate`) and shell utilities (`echo repeat alias unalias run source`, `-h`, `;`, history, Tab, `more`).
 // * Destructive commands need the word `confirm` as their last argument.
 //
 // Nothing here allocates.  The data path uses one 64 KiB buffer taken once from the host memory model.
@@ -210,10 +210,9 @@ const BUF_BLOCKS: u32 = (BUF_BYTES / PAGE_SIZE) as u32;
 
 pub const EXT_CMDS: &[(&str, &str)] = &[
     ("regs", "controller registers (CAP VS CC CSTS AQA ASQ ACQ) decoded"),
-    ("identify", "ctrl | ns [nsid] | list: decoded Identify data"),
+    ("identify", "ctrl [cmdset] | ns [nsid] | kv | zns | compute | slm | list: decoded Identify data of any namespace's command set"),
     ("getfeat", "<fid|name> [sel]: Get Features"),
     ("setfeat", "<fid|name> <value> [save]: Set Features"),
-    ("logpage", "<lid hex> [bytes]: decoded for 01 02 03, hex dump otherwise"),
     ("cmds", "commands in flight"),
     ("lastcmd", "[n]: the last completed commands (I/O and admin)"),
     ("trace", "on [err] [op=x] [q=n] [ns=n] | off | filter | dump [n] [skip] | clear"),
@@ -234,8 +233,6 @@ pub const EXT_CMDS: &[(&str, &str)] = &[
     ("set", "<name|fid> <value>: Set Features, then persist to NOR"),
     ("save", "persist to NOR now"),
     ("ratelimit", "show [nsid] | set <nsid> <iops> <kib_s> <burst_us>"),
-    ("fwslot", "firmware slots (same as `fw`)"),
-    ("fwactivate", "<slot>: same as `fw activate`"),
     ("time", "clock and the timestamp feature"),
     ("dumpstate", "compact state for a bug report"),
     ("echo", "print the arguments"),
@@ -248,9 +245,7 @@ pub const EXT_CMDS: &[(&str, &str)] = &[
     ("cmp", "<nsid> <lba> <n> <hexbyte|inc|zero>: read and compare with the pattern `write` stores; first mismatch"),
     ("wl", "wear levelling: erase-count spread, coldest and hottest blocks, whether a move is due"),
     ("gcstat", "free / open / full / bad blocks per die, GC thresholds, cheapest victim, write amplification"),
-    ("qd", "queue depths, commands in flight per queue, oldest command, PRP pool"),
-    ("nand", "the media backend (FTL or RAM disk) and the NAND driver under it, with the geometry"),
-    ("nandctl", "flash controller ECC: corrected pages and bits, read retries, uncorrectable pages, failed programs and erases"),
+    ("nand", "the media backend (FTL or RAM disk) and the NAND driver under it, the geometry, and the flash controller's counters (reads, programs, erases, ECC, read retries, failures)"),
     ("heap", "[mark | reset]: heap allocations, live and peak bytes (needs the counting allocator), allocations since `heap mark`"),
     ("cut", "now | after <n> writes | in <ms> | cancel | status: request a power cut (the owner of the drive power-cycles it)"),
     ("fault", "read <die> [n] | prog <die> [n]: make programs fail / pages unreadable on a die"),
@@ -258,7 +253,7 @@ pub const EXT_CMDS: &[(&str, &str)] = &[
     ("events", "asynchronous events queued, requests waiting, masked types"),
     ("export", "[file]: counters, snapshot difference and namespaces as JSON"),
     ("expect", "[!]<text> : <command>: PASS when the output has (lacks) the text; `expect` shows the tally, `expect reset`"),
-    ("lba", "<nsid> <lba>: follow one block through the FTL (page, block, die, channel, wear, cache, uncorrectable)"),
+    ("lba", "<nsid> <lba>: where a block lives (die, channel, block, page) and its flash block's valid pages and erase count; unmapped or uncorrectable"),
     ("blocks", "[die]: map of block states (F free, O open, U full, B bad) with valid pages and wear"),
     #[cfg(feature = "otp")]
     ("otp", "fuse array: lifecycle, configuration, locks, ROTPK hashes, security version"),
@@ -862,7 +857,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("getfeat", "getfeat volatile-wc"),
     ("setfeat", "setfeat volatile-wc 1"),
     ("set", "set temp-threshold 0x15e"),
-    ("logpage", "logpage 02 512"),
+    ("log", "log 02 ; log 02 512"),
     ("identify", "identify ns 1"),
     ("trace", "trace on err ; trace dump 5"),
     ("watch", "watch 5 200 stats"),
@@ -947,7 +942,6 @@ impl Ssd {
             "getfeat" => self.sh_getfeat(a, o).await,
             "setfeat" => self.sh_setfeat(a, o, false).await,
             "set" => self.sh_setfeat(a, o, true).await,
-            "logpage" => self.sh_logpage(a, o).await,
             "cmds" => self.sh_cmds(o),
             "lastcmd" => self.sh_lastcmd(a, o),
             "trace" => self.sh_trace(a, o),
@@ -989,11 +983,6 @@ impl Ssd {
             }
             "save" => self.sh_save(o).await,
             "ratelimit" => self.sh_ratelimit(a, o).await,
-            "fwslot" => self.sh_fw(&[], o).await,
-            "fwactivate" => match a.first() {
-                Some(s) => self.sh_fw(&["activate", s], o).await,
-                None => o.push_str("usage: fwactivate <slot>\n"),
-            },
             "time" => self.sh_time(o).await,
             "dumpstate" => self.sh_dumpstate(o),
             "echo" => {
@@ -1059,9 +1048,7 @@ impl Ssd {
             "wl" => self.sh_wl(o),
             "gcstat" => self.sh_gcstat(o),
             "nand" => self.sh_nand(o),
-            "nandctl" => self.sh_nandctl(o),
             "heap" => self.sh_heap(a, o),
-            "qd" => self.sh_qd(o),
             "cut" => self.sh_cut(a, o),
             "fault" => self.sh_fault(a, o),
             "ctl" => self.sh_ctl(o),
@@ -1127,6 +1114,22 @@ impl Ssd {
         let buf = self.admin_buf();
         self.host_fill(buf, 4096, 0);
         match a.first().copied() {
+            // the command set specific controller structure (CNS 06h)
+            Some("ctrl") if a.get(1).is_some() => {
+                let Some(csi) = a.get(1).and_then(|s| csi_of(s)) else { return o.push_str("usage: identify ctrl [nvm|kv|zns|compute|slm]\n") };
+                let c = self.admin(AdminCmd::identify_csi(CNS_NVM_CONTROLLER, 0, buf, csi)).await;
+                if !c.status.is_success() {
+                    return w!(o, "identify ctrl {}: {}\n", csi_name(csi), c.status);
+                }
+                let b = self.host_copy_out(buf, 4096);
+                let u32_ = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+                w!(o, "{} command set, controller structure (CNS 06h)\n", csi_name(csi));
+                match csi {
+                    CSI_ZNS => w!(o, "ZASL {} (zone append size limit, 2^n units of the minimum page size; 0 = MDTS)  version {}\n", b[0], Ver(u32_(32))),
+                    CSI_COMPUTE | CSI_SLM => w!(o, "version {}\n", Ver(u32_(0))),
+                    _ => o.push_str("no fields: all zero\n"),
+                }
+            }
             Some("ctrl") => {
                 let c = self.admin(AdminCmd::identify(1, 0, buf)).await;
                 if !c.status.is_success() {
@@ -1143,20 +1146,17 @@ impl Ssd {
             }
             Some("ns") => {
                 let nsid = a.get(1).and_then(|s| num(s)).unwrap_or(1) as u32;
-                let c = self.admin(AdminCmd::identify(0, nsid, buf)).await;
-                if !c.status.is_success() {
-                    return w!(o, "identify ns {nsid}: {}\n", c.status);
-                }
-                let b = self.host_copy_out(buf, 4096);
-                let u64_ = |i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap_or([0; 8]));
-                w!(o, "NSZE {}  NCAP {}  NUSE {}\n", u64_(0), u64_(8), u64_(16));
-                w!(o, "NSFEAT {:#x}  NLBAF {}  FLBAS {:#x}  MC {:#x}  DPC {:#x}  DPS {:#x}  NMIC {:#x}  RESCAP {:#x}\n", b[24], b[25] as u32 + 1, b[26], b[27], b[28], b[29], b[30], b[31]);
-                for i in 0..=(b[25] as usize).min(15) {
-                    let o4 = 128 + 4 * i;
-                    if b[o4 + 2] != 0 {
-                        w!(o, "LBAF{i}: MS {}  LBADS {} ({} bytes)  RP {}\n", u16::from_le_bytes([b[o4], b[o4 + 1]]), b[o4 + 2], 1u32 << b[o4 + 2], b[o4 + 3] & 3);
-                    }
-                }
+                self.sh_identify_ns(nsid, buf, o).await;
+            }
+            // the command set namespaces by name: their fixed NSIDs
+            Some(name @ ("kv" | "zns" | "compute" | "slm")) => {
+                let nsid = match name {
+                    "kv" => NSID_KV,
+                    "zns" => NSID_ZNS,
+                    "compute" => NSID_COMPUTE,
+                    _ => NSID_SLM,
+                };
+                self.sh_identify_ns(nsid, buf, o).await;
             }
             Some("list") => {
                 let c = self.admin(AdminCmd::identify(2, 0, buf)).await;
@@ -1170,11 +1170,102 @@ impl Ssd {
                     if n == 0 {
                         break;
                     }
-                    w!(o, " {n}");
+                    match self.ns_active_csi(n) {
+                        Some(csi) => w!(o, " {n} ({})", csi_name(csi)),
+                        None => w!(o, " {n}"),
+                    }
                 }
                 o.push_str("\n");
             }
-            _ => o.push_str("usage: identify ctrl | ns [nsid] | list\n"),
+            _ => o.push_str("usage: identify ctrl [nvm|kv|zns|compute|slm] | ns [nsid] | kv | zns | compute | slm | list\n"),
+        }
+    }
+
+    /// Identify one namespace whatever its command set: the NVM structure (CNS 00h) where it has one (NVM, zoned), then its
+    /// command set's own structure (CNS 05h with its CSI), decoded.
+    async fn sh_identify_ns(&self, nsid: u32, buf: u64, o: &mut ShellOut) {
+        let Some(csi) = self.ns_active_csi(nsid) else {
+            // not active here: let the controller say why (Invalid Namespace, or a zero filled inactive namespace)
+            let c = self.admin(AdminCmd::identify(CNS_NAMESPACE, nsid, buf)).await;
+            if !c.status.is_success() {
+                return w!(o, "identify ns {nsid}: {}\n", c.status);
+            }
+            let note = if self.nvme.version >= NvmeVersion::V2_0 && self.regs.css() == 0 && ns_csi(self.nvme.version, nsid).is_some_and(|c| c != CSI_NVM) {
+                " (CC.CSS enables the NVM command set only)"
+            } else {
+                ""
+            };
+            return w!(o, "namespace {nsid} is not active{note}\n");
+        };
+        w!(o, "namespace {nsid}: {} command set (CSI {csi:#04x})\n", csi_name(csi));
+        if matches!(csi, CSI_NVM | CSI_ZNS) {
+            let c = self.admin(AdminCmd::identify(CNS_NAMESPACE, nsid, buf)).await;
+            if !c.status.is_success() {
+                return w!(o, "identify ns {nsid}: {}\n", c.status);
+            }
+            let b = self.host_copy_out(buf, 4096);
+            let u64_ = |i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap_or([0; 8]));
+            w!(o, "NSZE {}  NCAP {}  NUSE {}\n", u64_(0), u64_(8), u64_(16));
+            w!(o, "NSFEAT {:#x}  NLBAF {}  FLBAS {:#x}  MC {:#x}  DPC {:#x}  DPS {:#x}  NMIC {:#x}  RESCAP {:#x}\n", b[24], b[25] as u32 + 1, b[26], b[27], b[28], b[29], b[30], b[31]);
+            for i in 0..=(b[25] as usize).min(15) {
+                let o4 = 128 + 4 * i;
+                if b[o4 + 2] != 0 {
+                    w!(o, "LBAF{i}: MS {}  LBADS {} ({} bytes)  RP {}\n", u16::from_le_bytes([b[o4], b[o4 + 1]]), b[o4 + 2], 1u32 << b[o4 + 2], b[o4 + 3] & 3);
+                }
+            }
+        }
+        if csi == CSI_NVM {
+            return;
+        }
+        self.host_fill(buf, 4096, 0);
+        let c = self.admin(AdminCmd::identify_csi(CNS_NVM_NAMESPACE, nsid, buf, csi)).await;
+        if !c.status.is_success() {
+            return w!(o, "identify ns {nsid} ({}): {}\n", csi_name(csi), c.status);
+        }
+        let b = self.host_copy_out(buf, 4096);
+        let u16_ = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
+        let u32_ = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+        let u64_ = |i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap_or([0; 8]));
+        w!(o, "{} namespace structure (CNS 05h):\n", csi_name(csi));
+        match csi {
+            CSI_KV => {
+                w!(o, "NSZE {} bytes  NUSE {} bytes  NKVF {}  NOVG {} bytes\n", u64_(0), u64_(16), b[25] as u32 + 1, u32_(32));
+                for i in 0..=(b[25] as usize).min(15) {
+                    let f = 72 + 16 * i;
+                    w!(o, "KVF{i}: max key {} bytes  max value {} bytes  max keys ", u16_(f), u32_(f + 4));
+                    match u32_(f + 8) {
+                        0 => o.push_str("not indicated"),
+                        k => w!(o, "{k}"),
+                    }
+                    w!(o, "  RP {}\n", b[f + 3] & 3);
+                }
+            }
+            CSI_ZNS => {
+                w!(o, "ZOC {:#06x}  OZCS {:#06x}", u16_(0), u16_(2));
+                for (name, v) in [("MAR", u32_(4)), ("MOR", u32_(8))] {
+                    match v {
+                        u32::MAX => w!(o, "  {name} no limit"),
+                        v => w!(o, "  {name} {}", v as u64 + 1), // 0's based
+                    }
+                }
+                o.push_str("\n");
+                w!(o, "ZRWA: NUMZRWA {}  ZRWAS {} blocks  ZRWAFG {} blocks\n", u32_(28), u32_(32), u32_(36));
+                w!(o, "LBAFE0: ZSZE {} blocks  ZDES {} bytes\n", u64_(2816), b[2824] as u32 * 64);
+            }
+            CSI_SLM => {
+                w!(o, "NSZE {} bytes  NF {}  NOWG {} dwords\n", u64_(0), b[8], 1u64 << (u32_(9) & 63));
+                w!(o, "memory copy: MCMCL {} bytes  MCMSSRL {} bytes  MCMSRC {} ranges  MCDFS {:#06x}\n", u64_(13), u32_(21), b[25] as u32 + 1, u16_(26));
+                w!(o, "copy format 0: {}  data size 2^{} bytes\n", if b[527] & 0x80 != 0 { "valid" } else { "not valid" }, b[512]);
+            }
+            _ => {
+                let maxpb = u64_(8);
+                w!(o, "MAXACT {}  MAXMEMRS {}  MRSG {}  MAXMEMR {}\n", u16_(0), u16_(2), u16_(4), b[6]);
+                match maxpb {
+                    0 => o.push_str("MAXPB no limit"),
+                    m => w!(o, "MAXPB {m} MiB"),
+                }
+                w!(o, "  LPG {}\n", b[16]);
+            }
         }
     }
 
@@ -1203,15 +1294,6 @@ impl Ssd {
         w!(o, "setfeat {fid:#04x} ({}) = {val:#x}: {}  result {:#x}\n", fid_name(fid), c.status, c.dw0);
         if persist && c.status.is_success() {
             self.sh_save(o).await;
-        }
-    }
-
-    async fn sh_logpage(&self, a: &[&str], o: &mut ShellOut) {
-        match a.first().and_then(|v| u8::from_str_radix(v.trim_start_matches("0x"), 16).ok()) {
-            Some(1) => self.sh_errors(&a[1..], o),
-            Some(2) => self.sh_smart(o),
-            Some(3) => self.sh_fw(&[], o).await,
-            _ => self.sh_log(a, o).await,
         }
     }
 
@@ -2676,16 +2758,21 @@ impl Ssd {
         let Some(ppn) = ftl.lookup(flba as u32) else { return o.push_str("  not mapped (never written or deallocated): reads as zeros\n") };
         let gb = ppn as usize / PAGES_PER_BLOCK;
         let die = gb / BLOCKS_PER_DIE;
-        w!(o, "  page {ppn}: block {gb} page {}, die {die} block #{}, channel {}", ppn as usize % PAGES_PER_BLOCK, gb % BLOCKS_PER_DIE, crate::nand::die_to_ch(die));
+        // where it lives: die (and its channel), the block within the die, the page within the block
+        w!(o, "  lives at   die {die} (channel {}), block {} of the die, page {}", crate::nand::die_to_ch(die), gb % BLOCKS_PER_DIE, ppn as usize % PAGES_PER_BLOCK);
         if PLANES > 1 {
             w!(o, ", plane {}", crate::nand::gb_to_plane(gb));
         }
-        o.push_str("\n");
-        if let Some((pe, bad)) = ftl.block_info(gb) {
-            w!(o, "  block erased {pe}x{}\n", if bad { ", BAD" } else { "" });
+        w!(o, "  (global block {gb}, physical page {ppn})\n");
+        // the block around it: valid pages and wear
+        o.push_str("  block     ");
+        match ftl.block_state(gb) {
+            Some((st, valid, meta)) => w!(o, "{valid} of {PAGES_PER_BLOCK} pages valid, state {}{}", block_state_name(st), if meta { ", holds metadata" } else { "" }),
+            None => o.push_str("valid count not reported by this media"),
         }
-        if let Some((st, valid, meta)) = ftl.block_state(gb) {
-            w!(o, "  block state {st}, {valid} of {PAGES_PER_BLOCK} pages valid{}\n", if meta { ", holds metadata" } else { "" });
+        match ftl.block_info(gb) {
+            Some((pe, bad)) => w!(o, ", erased {pe} times{}\n", if bad { ", BAD" } else { "" }),
+            None => o.push_str(", erase count not reported\n"),
         }
     }
 
@@ -2928,7 +3015,7 @@ fn onoff(v: bool) -> &'static str {
     if v { "locked" } else { "unlocked" }
 }
 
-// ---- the rest: `cmp`, `wl`, `gcstat`, `qd`, `cut`, `fault`, `ctl`, `events`, `export`, `expect`, `nandctl`, `heap` (and the live part of `mem`).
+// ---- the rest: `cmp`, `wl`, `gcstat`, `cut`, `fault`, `ctl`, `events`, `export`, `expect`, `heap` (and the live part of `mem`).
 // `cut` cannot power-cycle the drive itself (a power cycle consumes the controller): it records a request; the shell session ends when it is due
 // (checked when a command line has finished) and whoever owns the drive (`src/bin/shell.rs`, a test) takes it with `Ssd::cut_take` and calls `power_cycle`.
 
@@ -2942,6 +3029,50 @@ enum Cut {
     Writes(u64),
     /// At this time (ns of virtual time).
     At(u64),
+}
+
+/// The command set an Identify argument names.
+fn csi_of(s: &str) -> Option<u8> {
+    Some(match s {
+        "nvm" => CSI_NVM,
+        "kv" => CSI_KV,
+        "zns" => CSI_ZNS,
+        "slm" => CSI_SLM,
+        "compute" | "cp" => CSI_COMPUTE,
+        _ => return u8::try_from(num(s)?).ok(),
+    })
+}
+
+/// A command set's name.
+fn csi_name(csi: u8) -> &'static str {
+    match csi {
+        CSI_NVM => "NVM",
+        CSI_KV => "key value",
+        CSI_ZNS => "zoned",
+        CSI_SLM => "subsystem local memory",
+        CSI_COMPUTE => "computational programs",
+        _ => "unknown",
+    }
+}
+
+/// An NVMe-style version dword, shown as major.minor.tertiary.
+struct Ver(u32);
+
+impl Display for Ver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}.{}", self.0 >> 16, self.0 >> 8 & 0xFF, self.0 & 0xFF)
+    }
+}
+
+/// The word for a `Media::block_state` letter.
+fn block_state_name(c: char) -> &'static str {
+    match c {
+        'F' => "free",
+        'O' => "open",
+        'U' => "full",
+        'B' => "bad",
+        _ => "?",
+    }
 }
 
 const NO_FTL: &str = "media busy (a flash operation is in flight): try again\n";
@@ -3084,20 +3215,25 @@ impl Ssd {
         w!(o, "GC runs {}  pages moved {}  foreground stalls {}  write amplification {}.{:02}\n", s.gc_runs, s.gc_pages_moved, s.fg_gc_stalls, all / host, all * 100 / host % 100);
     }
 
-    // ---- nandctl, heap ----
+    // ---- nand, heap ----
 
     fn sh_nand(&self, o: &mut ShellOut) {
         let Some(m) = self.ftl.try_get() else { return o.push_str(NO_FTL) };
-        match m.backend() {
-            (media, Some(nand)) => w!(o, "backend: {media} over {nand}\n"),
-            (media, None) => w!(o, "backend: {media}\n"),
-        }
+        let has_nand = match m.backend() {
+            (media, Some(nand)) => {
+                w!(o, "backend: {media} over {nand}\n");
+                true
+            }
+            (media, None) => {
+                w!(o, "backend: {media}\n");
+                false
+            }
+        };
         w!(o, "{} dies  {} blocks of {} pages of {} bytes  ({} KiB)\n", NUM_DIES, TOTAL_BLOCKS, PAGES_PER_BLOCK, PAGE_SIZE, TOTAL_PAGES * PAGE_SIZE / 1024);
-    }
-
-    fn sh_nandctl(&self, o: &mut ShellOut) {
-        let Some(ftl) = self.ftl.try_get() else { return o.push_str(NO_FTL) };
-        let n = ftl.nand_stats();
+        if !has_nand {
+            return; // no flash, no controller counters
+        }
+        let n = m.nand_stats();
         w!(o, "page reads {}  programs {}  erases {}\n", n.page_senses, n.page_progs, n.block_erases);
         w!(o, "ECC corrected {} pages, {} bits  read retries {}  uncorrectable {}\n", n.ecc_corrected_pages, n.ecc_corrected_bits, n.read_retries, n.uncorrectable);
         w!(o, "program fails {}  erase fails {}  bad blocks {}\n", n.program_fails, n.erase_fails, n.bad_blocks);
@@ -3122,29 +3258,6 @@ impl Ssd {
     }
 
     // ---- qd ----
-
-    fn sh_qd(&self, o: &mut ShellOut) {
-        let now = now_ns();
-        let mut per = [0u32; 8];
-        let (mut total, mut oldest) = (0u32, 0u64);
-        for r in self.shell.infl.borrow().iter().flatten() {
-            total += 1;
-            per[(r.qid as usize).min(7)] += 1;
-            oldest = oldest.max(now.saturating_sub(r.t_submit));
-        }
-        w!(o, "queue  entries  outstanding  tracked in flight\n");
-        w!(o, "admin  {:>7}  {:>11}  {:>6}\n", ADMIN_QUEUE_DEPTH, self.nvme.admin_outstanding.get(), per[0]);
-        let mut any = false;
-        for (i, q) in self.nvme.sqs.borrow().iter().enumerate().filter(|(i, q)| *i > 0 && q.exists) {
-            any = true;
-            w!(o, "SQ {i:<3} {:>7}  {:>11}  {:>6}  (CQ {}, priority {})\n", q.size, q.outstanding, per[i.min(7)], q.cqid, q.prio);
-        }
-        if !any {
-            o.push_str("no I/O queues created\n");
-        }
-        w!(o, "commands in flight {} (firmware count), {total} tracked; oldest {} us\n", self.fw.inflight.get(), oldest / 1000);
-        w!(o, "PRP pool pages free {} of {}\n", self.prp_pool_free(), PRP_POOL_PAGES);
-    }
 
     // ---- cut ----
 
@@ -3407,20 +3520,21 @@ const BUILTINS: &[(&str, &str)] = &[
     ("help", "list commands"),
     ("status", "one-screen summary"),
     ("version", "firmware and NVMe revision"),
+    ("board", "the board the firmware runs on: target, clock, host link and the backends wired in (media, NAND, GC, DMA, NOR, compute)"),
     ("uptime", "time since power-up"),
     ("smart", "SMART / health information"),
     ("temp", "temperature, source, thresholds; `temp set <K>|off` overrides the reading"),
     ("errors", "[n] last error log entries"),
     ("fw", "firmware slots; `fw confirm`, `fw activate <slot>`"),
     ("boot", "boot state (trial / revert)"),
-    ("nor", "NOR flash persistence; `nor flush`, `nor shutdown`"),
+    ("nor", "NOR flash persistence: the flash backend and counters; `nor flush`, `nor shutdown`"),
     ("ns", "namespaces: allocation, attachment, free space"),
     ("topology", "NVM subsystem: controllers, shared resources, namespace attachment"),
     ("ana", "asymmetric namespace access: `ana` shows, `ana <cntlid> <group> opt|nonopt|inacc|loss|change` sets"),
-    ("queues", "I/O queues and commands in flight"),
+    ("queues", "the admin and I/O queues (size, outstanding and tracked commands, CQ, priority and commands served), commands in flight, the oldest one, PRP pool"),
     ("features", "current feature values"),
-    ("ftl", "flash translation layer and wear"),
-    ("log", "<lid> [bytes] hex dump of a log page"),
+    ("ftl", "flash translation layer: the media, NAND driver and GC policy backends, free blocks and wear"),
+    ("log", "<lid hex> [bytes]: a log page, decoded for 01 (errors) 02 (SMART) 03 (firmware slots), hex dump otherwise; with a byte count always a hex dump"),
     ("tasks", "supervised services"),
     #[cfg(feature = "uart")]
     ("uart", "UART configuration and counters"),
@@ -3458,7 +3572,7 @@ const BUILTINS: &[(&str, &str)] = &[
     ("kv", "key value store: counters; put|putx|putp|get|del|exists|list|fill|clear"),
     #[cfg(feature = "cs")]
     ("compute", "[queue|slm|set|prog|run|selftest] computational programs, range sets, local memory and counters; `compute` alone shows the state, `queue` the parked Execute commands, `compute selftest` runs the programs"),
-    ("dma", "DMA engine transfers, bytes, errors"),
+    ("dma", "DMA copy backend; engine transfers, bytes, errors"),
     #[cfg(feature = "sanitize")]
     ("sanitize", "sanitize status; `sanitize start confirm` runs a block erase (destroys all data)"),
     ("reset", "ctrl | subsystem | stats: controller / NVM subsystem reset, clear counters"),
@@ -3594,13 +3708,13 @@ fn pcie_error_by_name(n: &str) -> Option<crate::pcie::PcieError> {
 
 /// Command categories shown by `help`: (name, heading, members).  Both the categories and the members of each are in name order (`categories_and_members_are_sorted` checks it).  A member that is not compiled in (or not registered) is left out.
 const CATEGORIES: &[(&str, &str, &[&str])] = &[
-    ("controller", "controller state and features:\n", &["ana", "ctl", "events", "fabrics", "features", "getfeat", "identify", "log", "logpage", "ns", "nswp", "opal", "qd", "queues", "ratelimit", "regs", "save", "set", "setfeat", "tcp", "topology", "virt"]),
+    ("controller", "controller state and features:\n", &["ana", "ctl", "events", "fabrics", "features", "getfeat", "identify", "log", "ns", "nswp", "opal", "queues", "ratelimit", "regs", "save", "set", "setfeat", "topology", "virt"]),
     ("data", "data path and namespaces:\n", &["bench", "cmp", "compute", "fill", "hexdump", "kv", "lba", "pi", "read", "sanitize", "scrub", "streams", "trim", "verify", "write", "zones", "zrwa"]),
-    ("firmware", "firmware and persistence:\n", &["boot", "fw", "fwactivate", "fwslot", "nor", "otp", "rot"]),
-    ("hardware", "transports and hardware:\n", &["fdp", "hmb", "pcie", "pmr", "rsv", "smbus", "telnet", "uart", "usb"]),
-    ("health", "health and performance:\n", &["aer", "bad", "blocks", "diff", "dma", "errors", "ftl", "gc", "gcstat", "lat", "nand", "nandctl", "power", "smart", "snap", "stats", "temp", "wear", "wl"]),
+    ("firmware", "firmware and persistence:\n", &["boot", "fw", "nor", "otp", "rot"]),
+    ("hardware", "transports and hardware:\n", &["fdp", "hmb", "pcie", "pmr", "rsv", "smbus", "tcp", "telnet", "uart", "usb"]),
+    ("health", "health and performance:\n", &["aer", "bad", "blocks", "diff", "dma", "errors", "ftl", "gc", "gcstat", "lat", "nand", "power", "smart", "snap", "stats", "temp", "wear", "wl"]),
     ("shell", "the shell itself:\n", &["alias", "echo", "expect", "help", "more", "repeat", "run", "source", "unalias", "watch"]),
-    ("system", "system:\n", &["config", "debug", "dumpstate", "export", "flr", "heap", "mem", "panic", "pf", "powerfail", "reset", "status", "tasks", "time", "uptime", "version", "watchdog"]),
+    ("system", "system:\n", &["board", "config", "debug", "dumpstate", "export", "flr", "heap", "mem", "panic", "pf", "powerfail", "reset", "status", "tasks", "time", "uptime", "version", "watchdog"]),
     ("test", "fault injection and self-test:\n", &["cut", "fault", "inject", "selftest"]),
     ("trace", "command log and tracing:\n", &["cmds", "dmesg", "lastcmd", "trace"]),
 ];
@@ -3674,6 +3788,7 @@ impl Ssd {
             "help" => self.sh_help(args, o),
             "status" => self.sh_status(o),
             "version" => self.sh_version(o),
+            "board" => self.sh_board(o),
             "uptime" => w!(o, "{}\n", Dur(now_ns())),
             "smart" => self.sh_smart(o),
             "temp" => self.sh_temp(args, o),
@@ -3855,6 +3970,28 @@ impl Ssd {
         (active, slots[active as usize - 1].map(|s| s.rev).unwrap_or([0; 8]))
     }
 
+    fn sh_board(&self, o: &mut ShellOut) {
+        use crate::platform::PLATFORM as P;
+        w!(o, "board         {} ({})\n", P.description, P.name);
+        w!(o, "clock         {}\n", if P.virtual_time { "virtual (simulator)" } else { "hardware / OS" });
+        w!(o, "host link     {}\n", P.host_link.text());
+        w!(o, "data on       {}\n", P.media.text());
+        w!(o, "size set      {}  ({} MiB of flash, {} workers)\n", if cfg!(feature = "size-tiny") { "tiny" } else if cfg!(feature = "size-psram") { "psram" } else { "default" }, (TOTAL_PAGES * PAGE_SIZE) >> 20, SSD_NUM_CTX);
+        o.push_str("backends\n");
+        match self.ftl.try_get() {
+            Some(m) => {
+                let (media, nand) = m.backend();
+                w!(o, "  media       {media}\n  NAND        {}\n  GC policy   {}\n", nand.unwrap_or("none"), m.gc_info().0);
+            }
+            None => o.push_str("  media       busy (a flash operation is in flight)\n"),
+        }
+        w!(o, "  DMA copy    {}\n", self.dma.copier_name());
+        w!(o, "  NOR         {}\n", if self.nor_attached() { self.nor_backend() } else { "not attached" });
+        #[cfg(feature = "cs")]
+        w!(o, "  compute     {}\n", crate::cs::compute::ENGINE_BACKEND);
+        o.push_str("(geometry and features: `config`)\n");
+    }
+
     fn sh_version(&self, o: &mut ShellOut) {
         let (slot, rev) = self.active_fw();
         w!(o, "firmware {}  (slot {})\nNVMe {}\n", rev_str(&rev), slot, self.nvme.version.name());
@@ -4002,6 +4139,7 @@ impl Ssd {
         if !self.nor_attached() {
             return o.push_str("no NOR flash attached\n");
         }
+        w!(o, "backend {}\n", self.nor_backend());
         let s = self.nor_stats();
         w!(
             o,
@@ -4011,12 +4149,22 @@ impl Ssd {
     }
 
     fn sh_queues(&self, o: &mut ShellOut) {
+        // commands the shell tracks in flight, per queue (7 = queue 7 and above), and the oldest
+        let now = now_ns();
+        let mut per = [0u32; 8];
+        let (mut total, mut oldest) = (0u32, 0u64);
+        for r in self.shell.infl.borrow().iter().flatten() {
+            total += 1;
+            per[(r.qid as usize).min(7)] += 1;
+            oldest = oldest.max(now.saturating_sub(r.t_submit));
+        }
+        w!(o, "admin: {} entries  {} outstanding  {} tracked\n", ADMIN_QUEUE_DEPTH, self.nvme.admin_outstanding.get(), per[0]);
         let mut any = false;
         for (i, q) in self.nvme.sqs.borrow().iter().enumerate().filter(|(i, q)| *i > 0 && q.exists) {
             #[cfg(feature = "arb")]
-            w!(o, "SQ {i}: priority {}  {} outstanding  {} served\n", ["urgent", "high", "medium", "low"][q.prio as usize & 3], q.outstanding, self.arb_served()[i]);
+            w!(o, "SQ {i}: priority {}  {} entries  {} outstanding  {} tracked  {} served  (CQ {})\n", ["urgent", "high", "medium", "low"][q.prio as usize & 3], q.size, q.outstanding, per[i.min(7)], self.arb_served()[i], q.cqid);
             #[cfg(not(feature = "arb"))]
-            w!(o, "SQ {i}: {} outstanding\n", q.outstanding);
+            w!(o, "SQ {i}: {} entries  {} outstanding  {} tracked  (CQ {})\n", q.size, q.outstanding, per[i.min(7)], q.cqid);
             any = true;
         }
         for (i, q) in self.nvme.cqs.borrow().iter().enumerate().filter(|(i, q)| *i > 0 && q.exists) {
@@ -4026,7 +4174,8 @@ impl Ssd {
         if !any {
             o.push_str("no I/O queues created\n");
         }
-        w!(o, "commands in flight: {}  admin outstanding: {}\n", self.fw.inflight.get(), self.nvme.admin_outstanding.get());
+        w!(o, "commands in flight {} (firmware count), {total} tracked; oldest {} us\n", self.fw.inflight.get(), oldest / 1000);
+        w!(o, "PRP pool pages free {} of {}\n", self.prp_pool_free(), PRP_POOL_PAGES);
     }
 
     fn sh_features(&self, o: &mut ShellOut) {
@@ -4099,6 +4248,7 @@ impl Ssd {
     }
 
     fn sh_config(&self, o: &mut ShellOut) {
+        w!(o, "product {PRODUCT_NAME}  model number {MODEL_NUMBER}\n");
         w!(o, "NVMe {}  geometry: {} channels x {} dies, {} blocks/die, {} pages/block, {} B pages, {}% over-provisioning\n", self.nvme.version.name(), NUM_CHANNELS, DIES_PER_CHANNEL, BLOCKS_PER_DIE, PAGES_PER_BLOCK, PAGE_SIZE, OP_PERCENT);
         if PLANES > 1 {
             w!(o, "{PLANES} planes per die ({NUM_LANES} write lanes)\n");
@@ -4150,7 +4300,6 @@ impl Ssd {
             ("errrec", cfg!(feature = "errrec")),
             ("idlists", cfg!(feature = "idlists")),
             ("logpages", cfg!(feature = "logpages")),
-            ("featmisc", cfg!(feature = "featmisc")),
             ("fdp", cfg!(feature = "fdp")),
             ("host", cfg!(feature = "host")),
             ("sim", cfg!(feature = "sim")),
@@ -4327,6 +4476,7 @@ impl Ssd {
 
     fn sh_dma(&self, o: &mut ShellOut) {
         let s = self.dma.stats.borrow();
+        w!(o, "backend {}\n", self.dma.copier_name());
         w!(o, "transfers {}  bytes {}  errors {}\n", s.xfers, s.bytes, s.errors);
     }
 
@@ -4471,15 +4621,15 @@ impl Ssd {
         }
         let cs = &self.nvme.cs;
         if a.first() == Some(&"queue") {
-            let now = now_ns();
             let q = cs.parked.borrow();
-            w!(o, "{} Execute command(s) parked (queue, class, controller, program, state)\n", q.len());
+            w!(o, "{} Execute command(s) parked for the engine, in run order{}\n", q.len(), if cs.hold.get() { " (engine held)" } else { "" });
             for p in q.iter() {
-                let state = if p.start > now { "waiting" } else { "running" };
-                w!(o, "  cid {:<5} SQ {} class {} ctrl slot {} program {} {state}  start {} us  end {} us\n", p.sqe.cid, p.sqe.qid, p.class, p.cix, p.pind, p.start.saturating_sub(now) / 1000, p.end.saturating_sub(now) / 1000);
+                let state = if p.aborted { "aborted" } else { "queued" };
+                w!(o, "  cid {:<5} SQ {} class {} ctrl slot {} program {} {state}\n", p.sqe.cid, p.sqe.qid, p.class, p.cix, p.pind);
             }
             return;
         }
+        w!(o, "engine: {}\n", crate::cs::compute::ENGINE_BACKEND);
         w!(o, "programs (index: kind, state):\n");
         for (i, p) in cs.programs.borrow().iter().enumerate() {
             let kind = if i < CP_DEVICE_PROGRAMS { "device-defined" } else { "downloadable" };
@@ -4496,7 +4646,7 @@ impl Ssd {
             w!(o, "  {}: {} ranges, {} B\n", s.rsid, s.ranges.len(), bytes);
         }
         let t = cs.stats.get();
-        w!(o, "executes {} ({} faulted)  steps {}  engine time {} us\n", t.executes, t.faults, t.steps, t.engine_ns / 1000);
+        w!(o, "executes {} ({} faulted)  steps {}\n", t.executes, t.faults, t.steps);
         w!(o, "local memory {} KiB: {} reads, {} writes, {} fills, {} copies, {} B moved\n", SLM_SIZE / 1024, t.slm_reads, t.slm_writes, t.slm_fills, t.slm_copies, t.slm_bytes);
     }
 
@@ -4604,13 +4754,24 @@ impl Ssd {
 
     fn sh_ftl(&self, o: &mut ShellOut) {
         let Some(ftl) = self.ftl.try_get() else { return o.push_str("media busy (a flash operation is in flight): try again\n") };
+        let (media, nand) = ftl.backend();
+        w!(o, "media: {media}\nNAND driver: {}\nGC policy: {}\n", nand.unwrap_or("none"), ftl.gc_info().0);
         let (lo, hi, avg) = ftl.erase_spread();
         w!(o, "free blocks {}  erase count min {} max {} avg {}  spare {}%  worn {}%\n", ftl.free_blocks(), lo, hi, avg, self.spare_pct(), self.pct_used());
     }
 
-    /// Hex dump of a log page, read through the admin path into the host buffer and dumped in place.
+    /// A log page: decoded for 01 (errors), 02 (SMART) and 03 (firmware slots) when no byte count is given; otherwise a hex dump, read
+    /// through the admin path into the host buffer and dumped in place.
     async fn sh_log(&self, a: &[&str], o: &mut ShellOut) {
         let Some(lid) = a.first().and_then(|v| u8::from_str_radix(v.trim_start_matches("0x"), 16).ok()) else { return o.push_str("usage: log <lid hex> [bytes]\n") };
+        if a.len() == 1 {
+            match lid {
+                1 => return self.sh_errors(&[], o),
+                2 => return self.sh_smart(o),
+                3 => return self.sh_fw(&[], o).await,
+                _ => {}
+            }
+        }
         let n = a.get(1).and_then(|v| v.parse::<usize>().ok()).unwrap_or(64).min(512);
         let len = n.max(4) / 4 * 4;
         let buf = self.admin_buf();
@@ -4677,7 +4838,8 @@ impl Ssd {
         let mut last_cr = false;
         let (mut hpos, mut saved, mut saved_len) = (0usize, [0u8; SHELL_LINE_MAX], 0usize); // history: 0 = the line being typed
         info!("shell session started");
-        io.write_all(b"ssd-dma-fw shell, `help` lists commands\r\n").await?;
+        io.write_all(PRODUCT_NAME.as_bytes()).await?;
+        io.write_all(b" shell, `help` lists commands\r\n").await?;
         io.write_all(PROMPT).await?;
         let mut b = [0u8; 16];
         loop {

@@ -66,7 +66,7 @@ Rules for the design:
 
 * **One spelling**: the `get_u*` / `put_u*` names are the most used (360 call sites); keep those, add the rest as thin re-exports during migration (`pub(crate) use crate::util::bytes::*;` in `nvme.rs`) so a first step changes no call site.  The `le*` family (95 sites in 5 files) and `get16/put16` (38 in one) are then renamed by a script.
 * **One bounds check, one panic site**: `fn le32(b: &[u8], o: usize) -> u32 { let a: [u8; 4] = b[o..o + 4].try_into().unwrap(); ... }` panics with its own location once per call in debug and once per function when `#[inline(never)]`; with `#[inline]` the optimiser folds it into one comparison.  A version using `b.get(o..o + 4)` plus `[0; 4]` on failure would remove panics but changes behaviour on short buffers: **do not do that silently** (several callers rely on the panic in tests).
-* **Visible to tests**: `pub mod util` lets the test files drop their own `le*` copies (`idlists_tests`, `admin_tests`, ...) and import `ssd_dma_fw_embassy::util`.
+* **Visible to tests**: `pub mod util` lets the test files drop their own `le*` copies (`idlists_tests`, `admin_tests`, ...) and import `nvme_rs::util`.
 
 ### `tests/common/mod.rs` (separate, test-only)
 

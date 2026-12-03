@@ -3,11 +3,11 @@
 //! Run:  cargo test --release --features sim --test nvmetcp_tests
 
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::nvmetcp::*;
-use ssd_dma_fw_embassy::regs::*;
-use ssd_dma_fw_embassy::Ssd;
+use nvme_rs::config::*;
+use nvme_rs::nvme::*;
+use nvme_rs::nvmetcp::*;
+use nvme_rs::regs::*;
+use nvme_rs::Ssd;
 
 mod common;
 use common::run;
@@ -244,7 +244,7 @@ fn io_write_read_with_r2t_and_in_capsule_data() {
         ssd.tcp_close(io).await.unwrap();
         ssd.create_io_queue_pair(1, 32).await.unwrap();
         let hb = ssd.host_alloc(PAGE_SIZE);
-        assert_eq!(ssd.read(100, 1, hb).await, ssd_dma_fw_embassy::Status::Success);
+        assert_eq!(ssd.read(100, 1, hb).await, nvme_rs::Status::Success);
         assert_eq!(ssd.host_copy_out(hb, PAGE_SIZE), d2[..PAGE_SIZE]);
         ssd.delete_io_queue_pair(1).await.unwrap();
         let io = io_conn(&ssd, 1, false, false).await;

@@ -1131,6 +1131,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "nvme-rs"
+version = "0.1.0"
+dependencies = [
+ "crc",
+ "defmt",
+ "embassy-executor",
+ "embassy-futures",
+ "embassy-supervisor",
+ "embassy-sync 0.8.0",
+ "embassy-time",
+ "embassy-usb",
+ "embedded-hal 1.0.0",
+ "embedded-storage",
+ "embedded-storage-async",
+ "hmac",
+ "pbkdf2",
+ "portable-atomic",
+ "sha2",
+ "zerocopy",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1556,28 +1578,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ssd-dma-fw-embassy"
-version = "0.1.0"
-dependencies = [
- "crc",
- "defmt",
- "embassy-executor",
- "embassy-futures",
- "embassy-supervisor",
- "embassy-sync 0.8.0",
- "embassy-time",
- "embassy-usb",
- "embedded-hal 1.0.0",
- "embedded-storage",
- "embedded-storage-async",
- "hmac",
- "pbkdf2",
- "portable-atomic",
- "sha2",
- "zerocopy",
-]
-
-[[package]]
 name = "ssd-pico2"
 version = "0.1.0"
 dependencies = [
@@ -1592,8 +1592,8 @@ dependencies = [
  "embassy-usb",
  "embedded-alloc",
  "embedded-storage",
+ "nvme-rs",
  "panic-probe",
- "ssd-dma-fw-embassy",
  "static_cell",
 ]
 

@@ -26,8 +26,8 @@
 //! Each sample runs its loop inside one `drive`, and only the loop is timed (`iter_custom`).
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
-use ssd_dma_fw_embassy::config::PAGE_SIZE;
-use ssd_dma_fw_embassy::{sim, Ssd};
+use nvme_rs::config::PAGE_SIZE;
+use nvme_rs::{sim, Ssd};
 use std::time::{Duration, Instant};
 
 /// Transfer sizes in pages: one page (no list), two (PRP2 is data), a short list, and the largest commands.
@@ -70,7 +70,7 @@ fn resolve(c: &mut Criterion) {
 
 /// `PageList` building blocks: `push` with merging, `range`, and the descriptor chains.
 fn page_list(c: &mut Criterion) {
-    use ssd_dma_fw_embassy::prp::PageList;
+    use nvme_rs::prp::PageList;
     let mut g = c.benchmark_group("page_list");
     g.bench_function("push_scattered_16", |bch| {
         bch.iter(|| {

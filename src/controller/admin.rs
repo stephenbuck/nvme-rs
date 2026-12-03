@@ -181,7 +181,7 @@ impl FeatState {
 // numbers.  The dword values are fields of `FeatState`, so they return to their defaults at a controller reset; the namespace labels belong
 // to the namespace and are kept.  None of them is saveable (Set Features with the Save bit completes Feature Not Saveable).
 
-/// One of the miscellaneous feature identifiers (feature `featmisc`).
+/// One of the miscellaneous feature identifiers (always built).
 pub const fn is_misc_fid(fid: u8) -> bool {
     matches!(
         fid,
@@ -639,13 +639,8 @@ impl Ssd {
 
     #[allow(clippy::too_many_lines)] // one flat dispatch on the opcode
     async fn admin_process(&self, cmd: AdminCmd) {
-        // Doorbell, then serialised dispatch on the single firmware core.
-        sleep_until_ns(cmd.submit_ns + DOORBELL_NS).await;
         self.ps_wait_awake().await;
         self.led.kick();
-        let start = now_ns().max(self.fw.busy_until.get()) + FW_FETCH_NS;
-        self.fw.busy_until.set(start);
-        sleep_until_ns(start).await;
 
         #[cfg(feature = "pel")]
         self.pel_admin_before(&cmd);
@@ -767,7 +762,6 @@ impl Ssd {
         if status.is_success() && matches!(cmd.opcode, OP_FORMAT_NVM | OP_SANITIZE | OP_NS_MGMT) {
             self.migrate_mark_full();
         }
-        sleep_ns(FW_COMPLETE_NS).await;
         self.ext_admin_done(&cmd, status);
         self.admin_post(cmd.cid, status, dw0, cmd.submit_ns);
     }
@@ -1744,12 +1738,11 @@ impl Ssd {
     /// Hold off new I/O, wait for in-flight commands and cached writes, and
     /// forget the write cache.  The caller clears `format_busy` when done.
     /// Returns the time at which the media operation may start.
-    pub(crate) async fn drain_for_erase(&self) -> u64 {
+    pub(crate) async fn drain_for_erase(&self) {
         self.nvme.format_busy_begin(); // new I/O is held off in `process`, on every controller of the subsystem
         while self.fw.sub_inflight.get() > 0 || self.fw.inflight.get() > 0 || self.fw.writes_in_flight.get() > 0 {
             sleep_ns(1000).await;
         }
-        now_ns()
     }
 
     /// Quiesce host I/O, drop all mappings (and physically erase for SES != 0).
@@ -1791,19 +1784,16 @@ impl Ssd {
         self.selftest_abort_format();
         #[cfg(feature = "rsv")]
         self.rsv_forget_ns(cmd.nsid);
-        let t = self.drain_for_erase().await;
+        self.drain_for_erase().await;
         if let Some(e) = partial {
-            let mut n = 0u64;
             self.fw.unpoison(e.base, e.nsze);
             {
                 let mut ftl = self.ftl.lock().await;
                 for l in e.base..e.base + e.nsze {
-                    n += u64::from(ftl.is_mapped(l as u32));
                     ftl.trim(l as u32);
                 }
             }
             self.pi_set_format(&[cmd.nsid], newfmt);
-            sleep_until_ns(t + n * TRIM_PER_LBA_NS).await;
             self.nvme.format_busy_clear();
             return (NvmeStatus::SUCCESS, 0);
         }
@@ -1819,7 +1809,6 @@ impl Ssd {
                 self.nvme.format_busy_clear();
                 return (e, 0);
             }
-            sleep_until_ns(t + BLOCKS_PER_DIE as u64 * T_ERASE_NS / 8).await;
             self.nvme.format_busy_clear();
             return (NvmeStatus::SUCCESS, 0);
         }
@@ -1882,23 +1871,20 @@ impl Ssd {
         if self.opal_erase_denied(NSID_ALL) {
             return (NvmeStatus::ACCESS_DENIED, 0); // TCG Opal: it would erase a locked range
         }
-        let t = self.drain_for_erase().await;
+        self.drain_for_erase().await;
+        let t = now_ns();
         self.fw.poison_clear();
         self.fw.mdst.md.borrow_mut().clear();
         let _ = self.kv_clear().await; // the keys and zones go first, so the erase below takes their old pages with it
         let _ = self.zns_clear().await;
         self.ftl.lock().await.format_namespace(true).await;
         let done = now_ns();
-        // A block-erase sanitize covers the whole media, free blocks included
-        // (the FTL only had to erase the used ones): never shorter than one
-        // erase per block on each die, which is also the advertised estimate.
-        let done = done.max(t + BLOCKS_PER_DIE as u64 * T_ERASE_NS);
         // Publish the running state and open the gate in one synchronous step, so
         // I/O that was held off sees "sanitize active" and is rejected.
         self.trace("sanitize block erase started");
         self.selftest_abort(crate::selftest::DST_ABORT_CMD); // a running self-test cannot go on
         self.nvme.san_start.set(t);
-        self.nvme.san_end.set(done.max(t + 1000));
+        self.nvme.san_end.set(done.max(t + 1000)); // "in progress" for at least a microsecond, so the Sanitize Status log can show it
         {
             let mut sm = self.nvme.smart.borrow_mut();
             sm.san_ran = true;

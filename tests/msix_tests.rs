@@ -4,10 +4,10 @@
 
 
 use embassy_time::Timer;
-use ssd_dma_fw_embassy::msix::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::regs::*;
-use ssd_dma_fw_embassy::{Op, Ssd, Status};
+use nvme_rs::msix::*;
+use nvme_rs::nvme::*;
+use nvme_rs::regs::*;
+use nvme_rs::{Op, Ssd, Status};
 
 mod common;
 use common::run;
@@ -263,10 +263,10 @@ fn messages_carry_the_time_they_were_sent() {
     run(&ssd, async {
         setup(&ssd);
         Timer::after_millis(5).await;
-        let t0 = ssd_dma_fw_embassy::time::now_ns();
+        let t0 = nvme_rs::time::now_ns();
         rd(&ssd, 0).await;
         let m = ssd.msix_take_messages();
-        assert!(m[0].at_ns >= t0 && m[0].at_ns <= ssd_dma_fw_embassy::time::now_ns());
+        assert!(m[0].at_ns >= t0 && m[0].at_ns <= nvme_rs::time::now_ns());
     });
 }
 

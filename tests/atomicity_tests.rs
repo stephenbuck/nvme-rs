@@ -3,9 +3,9 @@
 //! Run:  cargo test --release --features sim --test atomicity_tests
 
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::{Op, Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::nvme::*;
+use nvme_rs::{Op, Ssd, Status};
 
 const N: u32 = 8;
 

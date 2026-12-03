@@ -5,11 +5,11 @@
 //! Run:  cargo test --release --features sim --test opal_cnl_tests
 
 
-use ssd_dma_fw_embassy::compute::*;
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::opal::*;
-use ssd_dma_fw_embassy::{AdminCmd, Ssd, Status};
+use nvme_rs::compute::*;
+use nvme_rs::config::*;
+use nvme_rs::nvme::*;
+use nvme_rs::opal::*;
+use nvme_rs::{AdminCmd, Ssd, Status};
 
 mod common;
 use common::run;

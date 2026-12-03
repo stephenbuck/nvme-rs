@@ -3,7 +3,7 @@
 //!
 //! Run:  cargo test --release --features sim,shell --test shell_more_tests
 
-use ssd_dma_fw_embassy::{sim, Ssd};
+use nvme_rs::{sim, Ssd};
 
 fn run<R>(ssd: &Ssd, body: impl std::future::Future<Output = R>) -> R {
     sim::run(ssd.drive(body))
@@ -18,7 +18,11 @@ fn lba_follows_a_block_to_its_page() {
         ssd.shell_exec("write 1 7 inc 1 confirm").await;
         ssd.shell_exec("write 1 8 inc 1 confirm").await;
         let o = ssd.shell_exec("lba 1 7").await.to_string();
-        assert!(o.contains("write cache") || o.contains("channel"), "{o}");
+        assert!(o.contains("lives at   die ") && o.contains("(channel ") && o.contains(", page ") && o.contains("physical page"), "{o}");
+        assert!(o.contains("pages valid, state open") && o.contains("erased 0 times"), "a fresh block, still being filled: {o}");
+        let lives = o.lines().find(|l| l.contains("lives at")).unwrap().to_string();
+        let o8 = ssd.shell_exec("lba 1 8").await.to_string();
+        assert!(!o8.contains(&lives), "two blocks, two places: {o8}");
         let o = ssd.shell_exec("lba 1 99999999").await.to_string();
         assert!(o.contains("past the end"), "{o}");
         assert!(ssd.shell_exec("lba 1").await.to_string().contains("usage"));
@@ -32,7 +36,7 @@ fn blocks_map_counts_every_block() {
         let o = ssd.shell_exec("blocks").await.to_string();
         assert!(o.contains("die 0") && o.contains("free ") && o.contains("bad "), "{o}");
         let total: usize = ["free", "open", "full", "bad"].iter().map(|k| o.split(k).nth(1).and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse::<usize>().ok()).unwrap_or(0)).sum();
-        assert_eq!(total, ssd_dma_fw_embassy::config::TOTAL_BLOCKS, "{o}");
+        assert_eq!(total, nvme_rs::config::TOTAL_BLOCKS, "{o}");
     });
 }
 

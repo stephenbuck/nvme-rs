@@ -4,9 +4,9 @@
 
 use embassy_futures::select::select;
 use embassy_time::Timer;
-use ssd_dma_fw_embassy::shell::ShellIo;
-use ssd_dma_fw_embassy::telnet::*;
-use ssd_dma_fw_embassy::{sim, Ssd};
+use nvme_rs::shell::ShellIo;
+use nvme_rs::telnet::*;
+use nvme_rs::{sim, Ssd};
 
 const IAC: u8 = 255;
 const DONT: u8 = 254;

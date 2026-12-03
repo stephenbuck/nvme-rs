@@ -2,10 +2,10 @@
 //!
 //! Run:  cargo test --release --features sim,shell,tcp --test nvmf_auth_tests
 
-use ssd_dma_fw_embassy::auth::{self, response};
-use ssd_dma_fw_embassy::fabrics::*;
-use ssd_dma_fw_embassy::regs::*;
-use ssd_dma_fw_embassy::Ssd;
+use nvme_rs::auth::{self, response};
+use nvme_rs::fabrics::*;
+use nvme_rs::regs::*;
+use nvme_rs::Ssd;
 
 mod common;
 use common::run;

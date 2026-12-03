@@ -9,11 +9,11 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll};
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::ftl::Ftl;
-use ssd_dma_fw_embassy::media::Media;
-use ssd_dma_fw_embassy::nand::{Nand, NandStatus, Oob};
-use ssd_dma_fw_embassy::nand_async::{AsyncNandDriver, Cached, ReadOutcome};
+use nvme_rs::config::*;
+use nvme_rs::ftl::Ftl;
+use nvme_rs::media::Media;
+use nvme_rs::nand::{Nand, NandStatus, Oob};
+use nvme_rs::nand_async::{AsyncNandDriver, Cached, ReadOutcome};
 
 /// Pending `n` times, then ready (the completion interrupt arrives).
 struct Wait(u32, Rc<Cell<u64>>);
@@ -122,7 +122,7 @@ fn remount_through_attach() {
 
 #[test]
 fn polls_are_counted() {
-    use ssd_dma_fw_embassy::nand_driver::NandDriver;
+    use nvme_rs::nand_driver::NandDriver;
     let pendings = Rc::new(Cell::new(0));
     let mut nb = bo(Cached::attach(SimAsync { nand: Nand::new(1, 0), polls_per_op: 2, pendings: pendings.clone() }));
     let before = pendings.get();

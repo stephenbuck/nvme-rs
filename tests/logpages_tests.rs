@@ -6,11 +6,11 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::idlists::*;
-use ssd_dma_fw_embassy::logpages::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::{AdminCmd, Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::idlists::*;
+use nvme_rs::logpages::*;
+use nvme_rs::nvme::*;
+use nvme_rs::{AdminCmd, Ssd, Status};
 
 thread_local! {
     static COUNT: Cell<u64> = const { Cell::new(0) };
@@ -30,7 +30,7 @@ fn note() {
             if !bt.contains("sim::advance_to_next") {
                 if std::env::var_os("ALLOC_BT").is_some() {
                     // debugging aid: where does the allocation come from?
-                    let lines: Vec<&str> = bt.lines().filter(|l| (l.contains("ssd_dma_fw_embassy") || l.contains("at ./src")) && !l.contains("logpages_tests")).take(8).collect();
+                    let lines: Vec<&str> = bt.lines().filter(|l| (l.contains("nvme_rs") || l.contains("at ./src")) && !l.contains("logpages_tests")).take(8).collect();
                     eprintln!("ALLOC from: {lines:#?}");
                 }
                 let _ = COUNT.try_with(|c| c.set(c.get() + 1));
@@ -254,7 +254,7 @@ fn media_units_capacity_configs_boot_partition_and_rotational_media() {
 #[cfg(feature = "mctp")]
 #[test]
 fn mi_commands_and_management_addresses() {
-    use ssd_dma_fw_embassy::mctp::*;
+    use nvme_rs::mctp::*;
     let ssd = Ssd::with_version(NvmeVersion::V2_4);
     run(&ssd, async {
         let b = log(&ssd, LID_MI_COMMANDS, 0, 0).await.unwrap();
@@ -276,7 +276,7 @@ fn mi_commands_and_management_addresses() {
 
 #[test]
 fn lockdown_log_lists_the_prohibited_commands() {
-    use ssd_dma_fw_embassy::lockdown::*;
+    use nvme_rs::lockdown::*;
     let ssd = Ssd::with_version(NvmeVersion::V2_4);
     run(&ssd, async {
         assert_eq!(u32_at(&log(&ssd, LID_LOCKDOWN, 0, 0).await.unwrap(), 0), 0);
@@ -296,7 +296,7 @@ fn lockdown_log_lists_the_prohibited_commands() {
 
 #[test]
 fn power_measurement_follows_the_power_state() {
-    use ssd_dma_fw_embassy::power::*;
+    use nvme_rs::power::*;
     let ssd = Ssd::with_version(NvmeVersion::V2_4);
     run(&ssd, async {
         let b = log(&ssd, LID_POWER_MEASUREMENT, 0, 0).await.unwrap();
@@ -326,8 +326,8 @@ fn log_pages_stay_off_the_heap() {
         for (lid, _) in ALL_LIDS {
             let _ = log(&ssd, lid, 1, 0).await;
         }
-        let _ = ssd.lockdown(ssd_dma_fw_embassy::lockdown::SCP_SET_FEATURES, true, 0, 0x0D).await;
-        let _ = ssd.mctp_control_request(0, 0x0A, ssd_dma_fw_embassy::mctp::CTL_SET_EID, &[0, 0x1D]).await;
+        let _ = ssd.lockdown(nvme_rs::lockdown::SCP_SET_FEATURES, true, 0, 0x0D).await;
+        let _ = ssd.mctp_control_request(0, 0x0A, nvme_rs::mctp::CTL_SET_EID, &[0, 0x1D]).await;
         for (lid, _) in ALL_LIDS {
             let buf = ssd.admin_host_buf();
             let mut c = AdminCmd::get_log_page(lid, NSID_ALL, buf, 4096, true, 0);

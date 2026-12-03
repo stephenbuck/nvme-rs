@@ -5,7 +5,7 @@
 //!
 //! ```ignore
 //! #[global_allocator]
-//! static A: ssd_dma_fw_embassy::heapstat::Counting<System> = ssd_dma_fw_embassy::heapstat::Counting(System);
+//! static A: nvme_rs::heapstat::Counting<System> = nvme_rs::heapstat::Counting(System);
 //! ```
 //!
 //! Without it `heap` says that no counting allocator is installed.  The counters are atomics; nothing here allocates.

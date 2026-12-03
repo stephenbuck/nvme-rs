@@ -3,9 +3,9 @@
 //! Run:  cargo test --release --features sim --test directive_tests
 
 
-use ssd_dma_fw_embassy::directive::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::{AdminCmd, Ssd, Status};
+use nvme_rs::directive::*;
+use nvme_rs::nvme::*;
+use nvme_rs::{AdminCmd, Ssd, Status};
 
 mod common;
 use common::run;

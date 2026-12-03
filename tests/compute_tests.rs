@@ -7,12 +7,12 @@
 
 
 use embassy_futures::join::join;
-use ssd_dma_fw_embassy::compute::*;
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::ebpf::asm::*;
-use ssd_dma_fw_embassy::ebpf::Insn;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::{AdminCmd, Op, Ssd, Status};
+use nvme_rs::compute::*;
+use nvme_rs::config::*;
+use nvme_rs::ebpf::asm::*;
+use nvme_rs::ebpf::Insn;
+use nvme_rs::nvme::*;
+use nvme_rs::{AdminCmd, Op, Ssd, Status};
 
 mod common;
 use common::run;
@@ -73,6 +73,17 @@ fn forever() -> Vec<Insn> {
 async fn install(ssd: &Ssd, pind: u16, code: &[Insn]) {
     ssd.cp_load_program(pind, PTYPE_EBPF, None, &image(code)).await.unwrap();
     ssd.cp_activate(pind).await.unwrap();
+}
+
+/// Wait until `n` Execute completions are queued on the (held) compute engine.
+async fn queued(ssd: &Ssd, n: usize) {
+    for _ in 0..10_000 {
+        if ssd.cs_queue().len() >= n {
+            return;
+        }
+        embassy_futures::yield_now().await;
+    }
+    panic!("{} of {n} Execute commands queued", ssd.cs_queue().len());
 }
 
 const ALL: u16 = 0xFFFF;
@@ -641,15 +652,14 @@ fn program_faults_fail_the_command_and_leave_the_engine_usable() {
             NvmeStatus::INVALID_PROGRAM_DATA
         );
         assert_eq!(ssd.cp_program_list().await.unwrap()[6].peocc, PEOCC_EMPTY);
-        // endless loop: stopped by the step limit, which also costs time
+        // endless loop: stopped by the step limit
         install(&ssd, 7, &forever()).await;
-        let t0 = ssd_dma_fw_embassy::time::now_ns();
+        let s0 = ssd.cs_stats().steps;
         assert_eq!(
             ssd.cp_execute(7, RangeSel::Ranges(&[(0, 8)]), &[], 0, 0).await,
             Err(NvmeStatus::INTERNAL_ERROR)
         );
-        let took = (ssd_dma_fw_embassy::time::now_ns() - t0) / 1000;
-        assert!(took >= CP_MAX_STEPS * CP_STEP_NS / 1000, "{took} us");
+        assert!(ssd.cs_stats().steps - s0 >= CP_MAX_STEPS, "it ran up to the limit");
 
         // everything still works and the failures were counted
         assert_eq!(ssd.cp_execute(4, RangeSel::Ranges(&[(0, 8)]), &[], 0, 0).await, Err(NvmeStatus::INTERNAL_ERROR));
@@ -707,16 +717,16 @@ fn execute_validation() {
     });
 }
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn in_use_resources_cannot_change_while_a_program_runs() {
     let ssd = Ssd::new();
     run(&ssd, async {
-        install(&ssd, 4, &forever()).await; // runs for the full step budget (~40 ms)
+        install(&ssd, 4, &forever()).await;
         let set = ssd.cp_create_range_set(&[(0, 8)]).await.unwrap();
+        ssd.cs_hold_engine(true); // the Execute stays "running" until its completion is posted
         let ex = async { ssd.cp_execute(4, RangeSel::Set(set), &[], 0, 0).await };
         let admin = async {
-            embassy_time::Timer::after_millis(5).await;
+            queued(&ssd, 1).await;
             assert_eq!(ssd.cp_delete_range_set(set).await.unwrap_err(), NvmeStatus::MEMORY_RANGE_SET_IN_USE);
             assert_eq!(ssd.cp_delete_range_set(ALL).await.unwrap_err(), NvmeStatus::MEMORY_RANGE_SET_IN_USE);
             assert_eq!(ssd.cp_deactivate(4).await.unwrap_err(), NvmeStatus::PROGRAM_IN_USE);
@@ -724,6 +734,7 @@ fn in_use_resources_cannot_change_while_a_program_runs() {
             assert_eq!(ssd.cp_unload_program(4).await.unwrap_err(), NvmeStatus::PROGRAM_IN_USE);
             // other programs and sets are not affected
             assert!(ssd.cp_create_range_set(&[(64, 8)]).await.is_ok());
+            ssd.cs_hold_engine(false);
         };
         let (r, ()) = join(ex, admin).await;
         assert_eq!(r, Err(NvmeStatus::INTERNAL_ERROR));
@@ -841,89 +852,8 @@ fn slm_copy() {
 
 // ---- timing ----------------------------------------------------------------------------------------------------------------
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
-#[test]
-fn execution_time_follows_steps_and_the_engine_is_serialised() {
-    let ssd = Ssd::new();
-    let (b1, b2) = (ssd.host_alloc(SLM_MAX_XFER), ssd.host_alloc(SLM_MAX_XFER));
-    run(&ssd, async {
-        install(&ssd, 4, &prog_sum_bytes()).await;
-        let lat = |n: u32| {
-            let ssd = &ssd;
-            async move {
-                let (rsid, numr, buf) = Ssd::build_exec_buffer(RangeSel::Ranges(&[(0, n)]), &[]);
-                let host = ssd.host_alloc(buf.len().max(4));
-                ssd.host_copy_in(host, &buf);
-                let cdw = exec_cdw(4, rsid, numr, buf.len() as u32, 0, 0);
-                let c = ssd.execute_cmd(1, Op::Execute, NSID_COMPUTE, cdw, host).await.unwrap();
-                assert_eq!(c.status, Status::Success);
-                c.latency_ns
-            }
-        };
-        let small = lat(64).await;
-        let large = lat(4096).await;
-        // 5 steps per byte (jge, ldx, add, add, ja): 4032 more bytes at CP_STEP_NS each
-        let extra = large - small;
-        let expect = 4032 * 5 * CP_STEP_NS;
-        assert!(extra >= expect * 9 / 10 && extra <= expect * 11 / 10, "extra {extra} expect {expect}");
-        assert!(small >= CP_SETUP_NS);
 
-        // two commands at once: the second waits for the compute engine
-        let one = lat(4096).await;
-        let mk = |b: u64| {
-            let (rsid, numr, buf) = Ssd::build_exec_buffer(RangeSel::Ranges(&[(0, 4096)]), &[]);
-            ssd.host_copy_in(b, &buf);
-            exec_cdw(4, rsid, numr, buf.len() as u32, 0, 0)
-        };
-        let (c1, c2) = (mk(b1), mk(b2));
-        let (x, y) = join(
-            ssd.execute_cmd(1, Op::Execute, NSID_COMPUTE, c1, b1),
-            ssd.execute_cmd(1, Op::Execute, NSID_COMPUTE, c2, b2),
-        )
-        .await;
-        let (x, y) = (x.unwrap().latency_ns, y.unwrap().latency_ns);
-        let (first, second) = (x.min(y), x.max(y));
-        assert!(first < one * 12 / 10, "first {first} one {one}");
-        assert!(second > one * 17 / 10, "second {second} one {one}"); // ran after the first
-    });
-}
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
-#[test]
-fn slm_access_time_scales_with_size() {
-    let ssd = Ssd::new();
-    let hb = ssd.host_alloc(SLM_MAX_XFER);
-    run(&ssd, async {
-        let rd = |n: usize| {
-            let ssd = &ssd;
-            async move {
-                let mut c = [0u32; 16];
-                c[12] = n as u32;
-                ssd.execute_cmd(1, Op::MemRead, NSID_SLM, c, hb).await.unwrap().latency_ns
-            }
-        };
-        let a = rd(64).await;
-        let b = rd(SLM_MAX_XFER).await;
-        assert!(b > a + 5_000, "{a} {b}");
-        // 64 KiB at 8 GB/s is 8 us on top of the setup time
-        assert!(b - a >= 7_000);
-    });
-}
-
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
-#[test]
-fn slm_accesses_are_serialised() {
-    let ssd = Ssd::new();
-    let (b1, b2) = (ssd.host_alloc(SLM_MAX_XFER), ssd.host_alloc(SLM_MAX_XFER));
-    run(&ssd, async {
-        let mut c = [0u32; 16];
-        c[12] = SLM_MAX_XFER as u32;
-        let one = ssd.execute_cmd(1, Op::MemRead, NSID_SLM, c, b1).await.unwrap().latency_ns;
-        let (x, y) = join(ssd.execute_cmd(1, Op::MemRead, NSID_SLM, c, b1), ssd.execute_cmd(1, Op::MemRead, NSID_SLM, c, b2)).await;
-        let (x, y) = (x.unwrap().latency_ns, y.unwrap().latency_ns);
-        assert!(x.max(y) > one + 7_000, "the second read waits for the first: {x} {y} one {one}"); // 64 KiB is 8 us on the memory
-    });
-}
 
 // ---- counters and the shell -----------------------------------------------------------------------------------------------
 
@@ -947,9 +877,10 @@ fn counters_and_the_compute_shell_command() {
         assert_eq!((s.slm_writes, s.slm_reads, s.slm_fills, s.slm_copies), (1, 1, 1, 1));
         assert_eq!(s.slm_bytes, 4096 + 64 + 32 + 32);
         assert_eq!(s.executes, 2);
-        assert!(s.steps > 0 && s.engine_ns >= 2 * CP_SETUP_NS);
+        assert!(s.steps > 0);
         let out = ssd.shell_exec("compute").await.to_string();
         assert!(out.contains("executes 2"), "{out}");
+        assert!(out.contains(&format!("engine: {ENGINE_BACKEND}")), "{out}");
         assert!(out.contains("1 reads, 1 writes, 1 fills, 1 copies"), "{out}");
         assert!(out.contains("4: downloadable") && out.contains("0: device-defined"), "{out}");
     });
@@ -1092,37 +1023,33 @@ fn compute_runs_alongside_normal_io() {
 
 // ---- asynchronous completion and Abort ---------------------------------------------------------
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn long_programs_do_not_hold_the_workers() {
     let ssd = Ssd::new();
     run(&ssd, async {
-        install(&ssd, 4, &forever()).await; // ~40 ms each, one after the other on the single compute engine
+        install(&ssd, 4, &forever()).await;
         let buf = ssd.host_alloc(4096);
         let cdw = exec_cdw(4, 0, 0, 0, 0, 0);
+        ssd.cs_hold_engine(true);
         let n = SSD_NUM_CTX + 2; // more programs than workers
         let tickets: Vec<_> = (0..n).map(|_| ssd.submit_cmd(1, Op::Execute, NSID_COMPUTE, cdw, buf).unwrap()).collect();
-        // NVM I/O is not stuck behind them
-        let t0 = ssd_dma_fw_embassy::time::now_ns();
+        queued(&ssd, n).await;
+        // every worker is free again: NVM I/O is not stuck behind the queued completions
         let hb = ssd.host_alloc(PAGE_SIZE);
         assert_eq!(ssd.write(0, 1, hb).await, Status::Success);
         assert_eq!(ssd.read(0, 1, hb).await, Status::Success);
-        let took = ssd_dma_fw_embassy::time::now_ns() - t0;
-        assert!(took < 5_000_000, "NVM I/O took {took} ns while programs ran");
-        // each program completes (with Internal Error: the endless loop hits the step limit) at its turn on the engine
-        let mut last = 0;
+        let order: Vec<u16> = ssd.cs_queue().iter().map(|q| q.2).collect();
+        assert_eq!(order, tickets.iter().map(|t| t.0).collect::<Vec<_>>(), "one queue: its programs in order");
+        ssd.cs_hold_engine(false);
+        // each completes (with Internal Error: the endless loop hits the step limit)
         for t in tickets {
-            let c = ssd.wait(t).await;
-            assert_eq!(c.status.to_nvme(), NvmeStatus::INTERNAL_ERROR);
-            assert!(c.latency_ns >= last, "completions in engine order");
-            last = c.latency_ns;
+            assert_eq!(ssd.wait(t).await.status.to_nvme(), NvmeStatus::INTERNAL_ERROR);
         }
-        assert!(last > 30_000_000 * n as u64, "the engine serialises the programs: last latency {last}");
         assert_eq!(ssd.cs_stats().executes, n as u64);
+        assert!(ssd.cs_queue().is_empty());
     });
 }
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn abort_cancels_an_execute_on_the_engine() {
     let ssd = Ssd::new();
@@ -1130,20 +1057,18 @@ fn abort_cancels_an_execute_on_the_engine() {
         install(&ssd, 4, &forever()).await;
         let buf = ssd.host_alloc(4096);
         let cdw = exec_cdw(4, 0, 0, 0, 0, 0);
+        ssd.cs_hold_engine(true);
         let a = ssd.submit_cmd(1, Op::Execute, NSID_COMPUTE, cdw, buf).unwrap();
         let b = ssd.submit_cmd(1, Op::Execute, NSID_COMPUTE, cdw, buf).unwrap();
-        embassy_time::Timer::after_millis(1).await;
+        queued(&ssd, 2).await;
         // the second one is queued behind the first on the engine
         let r = ssd.abort(1, b.0).await;
         assert!(r.status.is_success() && r.dw0 & 1 == 0, "aborted: {r:?}");
-        let cb = ssd.wait(b).await;
+        let cb = ssd.wait(b).await; // completes at once, though the engine is held
         assert_eq!(cb.status.to_nvme(), NvmeStatus::ABORT_REQUESTED);
-        assert!(cb.latency_ns < 5_000_000, "completed at once: {}", cb.latency_ns);
-        // the engine was given back: a new program starts when the first ends, not after the aborted one
-        let c = ssd.submit_cmd(1, Op::Execute, NSID_COMPUTE, cdw, buf).unwrap();
-        let ca = ssd.wait(a).await;
-        let cc = ssd.wait(c).await;
-        assert!(cc.latency_ns < ca.latency_ns + 60_000_000, "{} vs {}", cc.latency_ns, ca.latency_ns);
+        assert_eq!(ssd.cs_queue().iter().map(|q| q.2).collect::<Vec<_>>(), vec![a.0], "only the first is left");
+        ssd.cs_hold_engine(false);
+        assert_eq!(ssd.wait(a).await.status.to_nvme(), NvmeStatus::INTERNAL_ERROR);
         // a command that has completed (or never existed) is not aborted
         let r = ssd.abort(1, a.0).await;
         assert!(r.status.is_success() && r.dw0 & 1 == 1);
@@ -1175,7 +1100,7 @@ fn the_io_command_set_profile_enables_and_disables_command_sets() {
         let hb = ssd.host_alloc(PAGE_SIZE);
         assert_eq!(ssd.write(0, 1, hb).await, Status::Success, "NVM is unaffected");
         // the last combination: NVM alone
-        let last = ssd_dma_fw_embassy::idlists::combinations().1 as u32 - 1;
+        let last = nvme_rs::idlists::combinations().1 as u32 - 1;
         assert_eq!(set_profile(&ssd, last).await, NvmeStatus::SUCCESS);
         assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![1]);
         // an index the controller does not have
@@ -1202,8 +1127,10 @@ async fn queue(ssd: &Ssd, q: u16, prio: u8) {
     ssd.create_io_queue_pair_prio(q, 16, prio).await.unwrap();
 }
 
-/// Submit one Execute per entry of `plan` (queue ids, in this order, all at once) and return each one's latency.
-async fn run_plan(ssd: &Ssd, plan: &[u16], n: u32) -> Vec<u64> {
+/// Submit one Execute per entry of `plan` (queue ids, in this order, all at once) with the engine held; return the queue ids in the
+/// order the engine will post the completions, then let them complete.
+async fn run_plan(ssd: &Ssd, plan: &[u16], n: u32) -> Vec<u16> {
+    ssd.cs_hold_engine(true);
     let tickets: Vec<_> = plan
         .iter()
         .map(|&q| {
@@ -1211,31 +1138,27 @@ async fn run_plan(ssd: &Ssd, plan: &[u16], n: u32) -> Vec<u64> {
             ssd.submit_cmd(q, Op::Execute, NSID_COMPUTE, cdw, host).unwrap()
         })
         .collect();
-    let mut out = Vec::new();
+    queued(ssd, plan.len()).await;
+    let order = ssd.cs_queue().iter().map(|q| q.1).collect();
+    ssd.cs_hold_engine(false);
     for t in tickets {
-        let c = ssd.wait(t).await;
-        assert_eq!(c.status, Status::Success);
-        out.push(c.latency_ns);
+        assert_eq!(ssd.wait(t).await.status, Status::Success);
     }
-    out
+    order
 }
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn execute_commands_of_different_queues_take_turns_on_the_engine() {
     let ssd = Ssd::new();
     run(&ssd, async {
         install(&ssd, 4, &prog_sum_bytes()).await;
         queue(&ssd, 2, 0).await;
-        // queue 1 fills the engine's backlog first; queue 2's single Execute comes after all of them but is not made to wait for all of them
-        let lat = run_plan(&ssd, &[1, 1, 1, 1, 2], 2048).await;
-        let q2 = lat[4];
-        assert!(lat[0] < q2 && q2 < lat[1], "round robin: queue 2's program goes after the one running, not after the whole backlog of queue 1 ({lat:?})");
-        assert!(lat[1] < lat[2] && lat[2] < lat[3], "queue 1's own programs stay in order ({lat:?})");
+        // queue 1 fills the engine's backlog first; queue 2's single Execute comes after all of them but is not made to wait for all of them,
+        // and queue 1's own programs stay in order
+        assert_eq!(run_plan(&ssd, &[1, 1, 1, 1, 2], 2048).await, vec![1, 2, 1, 1, 1]);
     });
 }
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn weighted_round_robin_puts_a_high_priority_queue_ahead_of_a_low_one_and_urgent_first() {
     let ssd = Ssd::new();
@@ -1250,35 +1173,29 @@ fn weighted_round_robin_puts_a_high_priority_queue_ahead_of_a_low_one_and_urgent
         }
         assert!(ssd.set_feature(FID_ARBITRATION, 3 << 24 | 1 << 16).await.status.is_success());
         // queue 1 (default class) first, then a queue of the high class, then the urgent one
-        let lat = run_plan(&ssd, &[1, 1, 1, 2, 3], 2048).await;
-        assert!(lat[4] < lat[3], "urgent before high ({lat:?})");
-        assert!(lat[3] < lat[2], "high before the rest of queue 1 ({lat:?})");
+        // urgent first, then high, then the low queue
+        assert_eq!(run_plan(&ssd, &[1, 1, 1, 2, 3], 2048).await, vec![3, 2, 1, 1, 1]);
     });
 }
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
-fn an_aborted_execute_that_has_not_started_gives_its_time_to_the_others() {
+fn an_aborted_execute_leaves_the_others_in_order() {
     let ssd = Ssd::new();
     run(&ssd, async {
         install(&ssd, 4, &prog_sum_bytes()).await;
-        queue(&ssd, 2, 0).await;
-        let one = run_plan(&ssd, &[1], 2048).await[0];
-        embassy_time::Timer::after_millis(5).await;
-        let (c1, h1) = exec_of(&ssd, 2048);
-        let (c2, h2) = exec_of(&ssd, 2048);
-        let (c3, h3) = exec_of(&ssd, 2048);
-        let t1 = ssd.submit_cmd(1, Op::Execute, NSID_COMPUTE, c1, h1).unwrap();
-        let t2 = ssd.submit_cmd(1, Op::Execute, NSID_COMPUTE, c2, h2).unwrap();
-        let t3 = ssd.submit_cmd(1, Op::Execute, NSID_COMPUTE, c3, h3).unwrap();
-        embassy_time::Timer::after_micros(20).await;
-        let cid = t2.0;
-        let a = ssd.admin(AdminCmd::abort(1, cid)).await;
-        assert!(a.status.is_success());
-        let (x, y, z) = (ssd.wait(t1).await, ssd.wait(t2).await, ssd.wait(t3).await);
-        assert_eq!(y.status, Status::Other(NvmeStatus::ABORT_REQUESTED));
-        assert_eq!((x.status, z.status), (Status::Success, Status::Success));
-        assert!(z.latency_ns < one * 25 / 10, "the third did not wait for the aborted one: {} vs one {one}", z.latency_ns);
+        ssd.cs_hold_engine(true);
+        let t: Vec<_> = (0..3)
+            .map(|_| {
+                let (c, h) = exec_of(&ssd, 2048);
+                ssd.submit_cmd(1, Op::Execute, NSID_COMPUTE, c, h).unwrap()
+            })
+            .collect();
+        queued(&ssd, 3).await;
+        assert!(ssd.admin(AdminCmd::abort(1, t[1].0)).await.status.is_success());
+        assert_eq!(ssd.wait(t[1]).await.status, Status::Other(NvmeStatus::ABORT_REQUESTED));
+        assert_eq!(ssd.cs_queue().iter().map(|q| q.2).collect::<Vec<_>>(), vec![t[0].0, t[2].0]);
+        ssd.cs_hold_engine(false);
+        assert_eq!((ssd.wait(t[0]).await.status, ssd.wait(t[2]).await.status), (Status::Success, Status::Success));
     });
 }
 
@@ -1286,7 +1203,7 @@ fn an_aborted_execute_that_has_not_started_gives_its_time_to_the_others() {
 mod shared {
     use super::*;
     use embassy_futures::select::{select, Either};
-    use ssd_dma_fw_embassy::sim;
+    use nvme_rs::sim;
 
     fn run2<R>(a: &Ssd, b: &Ssd, body: impl core::future::Future<Output = R>) -> R {
         sim::run(async {
@@ -1297,7 +1214,6 @@ mod shared {
         })
     }
 
-    #[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
     #[test]
     fn the_compute_and_slm_namespaces_are_one_for_all_controllers() {
         let a = Ssd::new();
@@ -1315,11 +1231,14 @@ mod shared {
             // one engine: the two controllers' programs queue behind each other
             let (c1, h1) = exec_of(&a, 2048);
             let (c2, h2) = exec_of(&b, 2048);
-            let one = a.execute_cmd(1, Op::Execute, NSID_COMPUTE, c1, h1).await.unwrap().latency_ns;
-            embassy_time::Timer::after_millis(5).await;
-            let (x, y) = embassy_futures::join::join(a.execute_cmd(1, Op::Execute, NSID_COMPUTE, c1, h1), b.execute_cmd(1, Op::Execute, NSID_COMPUTE, c2, h2)).await;
-            let (x, y) = (x.unwrap().latency_ns, y.unwrap().latency_ns);
-            assert!(x.min(y) < one * 12 / 10 && x.max(y) > one * 17 / 10, "{x} {y} one {one}");
+            a.cs_hold_engine(true);
+            let (ta, tb) = (a.submit_cmd(1, Op::Execute, NSID_COMPUTE, c1, h1).unwrap(), b.submit_cmd(1, Op::Execute, NSID_COMPUTE, c2, h2).unwrap());
+            queued(&a, 2).await;
+            let q = b.cs_queue();
+            assert_eq!(q.len(), 2, "one queue, seen through either controller");
+            assert_ne!(q[0].0, q[1].0, "one from each controller");
+            a.cs_hold_engine(false);
+            assert_eq!((a.wait(ta).await.status, b.wait(tb).await.status), (Status::Success, Status::Success));
         });
     }
 }

@@ -22,9 +22,9 @@
 //! heap surveys (`tests/alloc_survey_tests.rs`, `tests/identify_heap_tests.rs`, `tests/logpages_tests.rs`), which count allocations in these paths.
 
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
-use ssd_dma_fw_embassy::config::PAGE_SIZE;
-use ssd_dma_fw_embassy::nvme::FID_IRQ_COALESCING;
-use ssd_dma_fw_embassy::{sim, Ssd, Status};
+use nvme_rs::config::PAGE_SIZE;
+use nvme_rs::nvme::FID_IRQ_COALESCING;
+use nvme_rs::{sim, Ssd, Status};
 use std::time::{Duration, Instant};
 
 fn timed<F, Fut>(ssd: &Ssd, iters: u64, mut one: F) -> Duration

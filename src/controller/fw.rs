@@ -19,8 +19,7 @@
 //!
 //! **FLUSH** waits for earlier writes' programs.  **TRIM** unmaps LBAs.
 //!
-//! One firmware "core": command dispatch is serialised (`FW_FETCH_NS` each)
-//! via the `busy_until` timeline; data phases overlap.
+//! Commands run concurrently on the worker tasks; the executor orders their steps.
 //!
 //! No `RefCell` borrow is ever held across an `.await`.
 
@@ -169,7 +168,6 @@ pub struct FwState {
     pub(crate) pages: RefCell<Vec<Vec<u8>>>,
     /// The Simple Copy staging area is shared by all workers: one copy at a time.
     pub(crate) copy_gate: crate::media::Gate,
-    pub(crate) busy_until: Cell<u64>, // single firmware core timeline
     pub(crate) inflight: Cell<usize>,
     /// The subsystem's view (`subsystem.rs`): commands in flight everywhere.
     pub(crate) sub_inflight: Rc<Cell<usize>>,
@@ -213,7 +211,6 @@ impl FwState {
                 v
             }),
             copy_gate: crate::media::Gate::new(),
-            busy_until: Cell::new(0),
             inflight: Cell::new(0),
             sub_inflight: sub.io_inflight.clone(),
             writes_in_flight: Cell::new(0),
@@ -450,19 +447,14 @@ impl Ssd {
 
     /// Execute one command from doorbell to completion.
     async fn process(&self, id: usize, mut sqe: Sqe) {
-        // Doorbell: the firmware notices the new SQ entry.
-        sleep_until_ns(sqe.submit_ns + DOORBELL_NS).await;
         if self.fw.plp.failed() {
             self.abort_cmd(&sqe, NvmeStatus::INTERNAL_ERROR).await; // the power-fail signal was handled: no more I/O
             return;
         }
         self.led.kick();
-        // Single core: dispatch is serialised.
         self.ps_wait_awake().await;
         self.rate_admit(&sqe).await;
-        let start = now_ns().max(self.fw.busy_until.get()) + FW_FETCH_NS + self.thermal_penalty_ns();
-        self.fw.busy_until.set(start);
-        sleep_until_ns(start).await;
+        self.thermal_note_command();
         // A Format NVM in progress holds off new I/O (checked and counted with no
         // await in between, so Format sees either "not started" or "in flight").
         while self.nvme.format_busy() || self.nvme.fwu.activating() {
@@ -661,7 +653,7 @@ impl Ssd {
                     for i in 0..nb {
                         ftl.trim((sqe.lba + i) as u32);
                     }
-                    (Status::Success, now_ns() + nb * TRIM_PER_LBA_NS)
+                    (Status::Success, now_ns())
                 }
             }
             Op::Dsm => {
@@ -910,7 +902,7 @@ impl Ssd {
         if sqe.fuse == 1 {
             self.fw.fused_first.set(Some(status)); // the second half of the pair depends on it
         }
-        sleep_until_ns(now_ns().max(t_complete) + FW_COMPLETE_NS + self.ext_delay_ns()).await;
+        sleep_until_ns(now_ns().max(t_complete) + self.ext_delay_ns()).await; // the shell's `delay` holds completions back
         let now = now_ns();
         let lat = now - sqe.submit_ns;
         self.ext_cmd_done(sqe, status, now);

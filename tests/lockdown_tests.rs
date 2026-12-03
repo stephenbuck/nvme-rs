@@ -3,10 +3,10 @@
 //! Run:  cargo test --release --features sim --test lockdown_tests
 
 
-use ssd_dma_fw_embassy::lockdown::*;
-use ssd_dma_fw_embassy::mctp::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::{AdminCmd, Ssd};
+use nvme_rs::lockdown::*;
+use nvme_rs::mctp::*;
+use nvme_rs::nvme::*;
+use nvme_rs::{AdminCmd, Ssd};
 
 const BMC: u8 = 0x09;
 const EP: u8 = 0x1D;

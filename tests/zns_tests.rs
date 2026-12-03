@@ -6,10 +6,10 @@
 
 
 use embassy_futures::join::join;
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::zns::*;
-use ssd_dma_fw_embassy::{AdminCmd, Op, Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::nvme::*;
+use nvme_rs::zns::*;
+use nvme_rs::{AdminCmd, Op, Ssd, Status};
 
 mod common;
 use common::run;

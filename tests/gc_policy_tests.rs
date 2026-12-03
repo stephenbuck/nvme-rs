@@ -6,9 +6,9 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::ftl::{BlockView, CostBenefit, DefaultGc, Ftl, GcPolicy, Greedy};
-use ssd_dma_fw_embassy::nand::Nand;
+use nvme_rs::config::*;
+use nvme_rs::ftl::{BlockView, CostBenefit, DefaultGc, Ftl, GcPolicy, Greedy};
+use nvme_rs::nand::Nand;
 
 mod common;
 use common::bo;

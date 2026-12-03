@@ -3,10 +3,10 @@
 //! Run:  cargo test --release --features sim --test nswp_tests
 
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::nswp::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::{AdminCmd, Op, Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::nswp::*;
+use nvme_rs::nvme::*;
+use nvme_rs::{AdminCmd, Op, Ssd, Status};
 
 const PROT: Status = Status::Other(NvmeStatus::NAMESPACE_WRITE_PROTECTED);
 

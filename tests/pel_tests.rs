@@ -8,13 +8,13 @@
 
 
 use embassy_time::Timer;
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::fwupdate::*;
-use ssd_dma_fw_embassy::keepalive::FID_KATO;
-use ssd_dma_fw_embassy::timestamp::FID_TIMESTAMP;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::pel::*;
-use ssd_dma_fw_embassy::{AdminCmd, Ssd};
+use nvme_rs::config::*;
+use nvme_rs::fwupdate::*;
+use nvme_rs::keepalive::FID_KATO;
+use nvme_rs::timestamp::FID_TIMESTAMP;
+use nvme_rs::nvme::*;
+use nvme_rs::pel::*;
+use nvme_rs::{AdminCmd, Ssd};
 
 mod common;
 use common::run;

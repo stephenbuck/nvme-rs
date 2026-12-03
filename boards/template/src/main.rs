@@ -6,11 +6,11 @@
 use defmt_rtt as _; // global logger: defmt over RTT, read by `probe-rs run` / `cargo embed`
 use embassy_executor::Spawner;
 use panic_probe as _; // panic -> defmt message -> breakpoint, so probe-rs prints the location
-use ssd_dma_fw_embassy::{tasks, Ssd};
+use nvme_rs::{tasks, Ssd};
 use embedded_alloc::LlffHeap as Heap;
 use static_cell::StaticCell;
 use embassy_embedded_hal::adapter::BlockingAsync;
-use ssd_dma_fw_embassy::hw::nor::EmbeddedNor;
+use nvme_rs::hw::nor::EmbeddedNor;
 
 // The library allocates at construction (`Ssd::new()`, docs/HEAP.md): give it a heap from the linker script's `__sheap` .. `__heap_end`
 // (memory.x).  UNVERIFIED: written against embedded-alloc 0.6 from memory; check the crate's `init` signature.
@@ -49,11 +49,11 @@ async fn main(spawner: Spawner) {
     defmt::info!("ssd-dma-fw starting");
     let ssd: &'static Ssd = SSD.init(Ssd::new());
     tasks::spawn_all(spawner, ssd);
-    // TODO: watchdog: start the HAL watchdog, wrap it in `ssd_dma_fw_embassy::watchdog::Watchdog` (docs/WATCHDOG.md) and spawn
+    // TODO: watchdog: start the HAL watchdog, wrap it in `nvme_rs::watchdog::Watchdog` (docs/WATCHDOG.md) and spawn
     //       `tasks::watchdog_task` (or `supervisor::watchdog_worker` gated on `GRAPH.all_fresh()`, below).
     // TODO: activity / status LED: pass the HAL's `gpio::Output` (an embedded-hal `OutputPin`) to
     //       `tasks::activity_led_task` / `tasks::status_led_task` (see docs/LED.md, docs/STATUSLED.md).
-    // TODO: DMA: implement `ssd_dma_fw_embassy::dma_hw::DmaCopy` on one of the HAL's DMA channels (memory to memory, run to completion)
+    // TODO: DMA: implement `nvme_rs::dma_hw::DmaCopy` on one of the HAL's DMA channels (memory to memory, run to completion)
     //       and `ssd.dma.set_copier(Box::new(..))` before `spawn_all`; see `RpDma` in boards/rp2040/src/main.rs.
     // TODO: NOR flash persistence: `let nor = nor_from_blocking(<region of the HAL flash>);` then run the controller under
     //       `ssd.drive_with_nor(nor, body)` (docs/NOR.md, docs/EMBASSY_HAL.md).

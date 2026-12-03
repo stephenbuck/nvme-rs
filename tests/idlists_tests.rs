@@ -4,10 +4,10 @@
 //! Run:  cargo test --release --features sim --test idlists_tests
 
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::idlists::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::{AdminCmd, Ssd};
+use nvme_rs::config::*;
+use nvme_rs::idlists::*;
+use nvme_rs::nvme::*;
+use nvme_rs::{AdminCmd, Ssd};
 
 mod common;
 use common::run;

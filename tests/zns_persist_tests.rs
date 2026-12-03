@@ -3,9 +3,9 @@
 //!
 //! Run:  cargo test --release --features sim,zns --test zns_persist_tests
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::zns::ZoneState;
-use ssd_dma_fw_embassy::Ssd;
+use nvme_rs::config::*;
+use nvme_rs::zns::ZoneState;
+use nvme_rs::Ssd;
 
 mod common;
 use common::run;
@@ -162,13 +162,13 @@ fn format_resets_the_zones_for_good() {
         ssd.zns_write(0, &blocks(1, 4)).await.unwrap();
         ssd.zns_write(ZNS_ZONE_SIZE, &blocks(2, 4)).await.unwrap();
         ssd.zns_inject_offline(3).await;
-        assert_eq!(ssd.format_nvm(1).await, ssd_dma_fw_embassy::NvmeStatus::SUCCESS);
+        assert_eq!(ssd.format_nvm(1).await, nvme_rs::NvmeStatus::SUCCESS);
         assert_eq!(ssd.zns_zone(0).await.unwrap().wp, 4, "Format of the block namespace leaves the zones");
     });
     let ssd = ssd.power_cycle();
     run(&ssd, async {
         assert_eq!(ssd.zns_zone(ZNS_ZONE_SIZE).await.unwrap().wp, ZNS_ZONE_SIZE + 4); // (a zone descriptor's WP is an LBA)
-        assert_eq!(ssd.zns_format(ssd_dma_fw_embassy::nvme::NSID_ZNS).await, ssd_dma_fw_embassy::NvmeStatus::SUCCESS);
+        assert_eq!(ssd.zns_format(nvme_rs::nvme::NSID_ZNS).await, nvme_rs::NvmeStatus::SUCCESS);
     });
     let ssd = ssd.power_cycle();
     run(&ssd, async {

@@ -11,7 +11,7 @@
 //! async fn main(spawner: Spawner) {
 //!     let p = embassy_rp::init(Default::default());
 //!     let ssd: &'static Ssd = SSD.init(Ssd::new());
-//!     ssd_dma_fw_embassy::tasks::spawn_all(spawner, ssd);
+//!     nvme_rs::tasks::spawn_all(spawner, ssd);
 //!     // host-side code, e.g. a USB/UART front end, calls ssd.submit()/wait()
 //! }
 //! ```

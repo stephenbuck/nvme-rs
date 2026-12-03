@@ -8,9 +8,9 @@ use embassy_time::Instant;
 fn us() -> u64 {
     Instant::now().as_micros()
 }
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::ratelimit::*;
-use ssd_dma_fw_embassy::{AdminCmd, Op, Ssd, Status, Ticket};
+use nvme_rs::nvme::*;
+use nvme_rs::ratelimit::*;
+use nvme_rs::{AdminCmd, Op, Ssd, Status, Ticket};
 
 mod common;
 use common::run;

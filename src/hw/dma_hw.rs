@@ -167,6 +167,10 @@ enum Region {
 /// copy, which must be complete when this returns (a board runs its DMA channel's transfer to completion).
 pub trait DmaCopy {
     fn copy(&mut self, src: &[u8], dst: &mut [u8]);
+    /// Short name of the backend (the shell's `dma`).
+    fn name(&self) -> &'static str {
+        "custom"
+    }
 }
 
 /// The CPU moves the bytes: the simulator, and the default until a board installs its DMA channel ([`DmaSystem::set_copier`]).
@@ -177,6 +181,9 @@ pub struct CpuCopy;
 impl DmaCopy for CpuCopy {
     fn copy(&mut self, src: &[u8], dst: &mut [u8]) {
         dst.copy_from_slice(src);
+    }
+    fn name(&self) -> &'static str {
+        "cpu (memcpy)"
     }
 }
 
@@ -332,15 +339,14 @@ pub struct ChanRegs {
 
 /// The DMA controller registers and engine datapath.
 ///
-/// Timing of one chain: `T = DMA_SETUP_NS + sum(DMA_DESC_NS + len / HOST_LINK_MBPS)`.
-/// Data is copied when the chain starts; completion is reported `T` later by
-/// the engine task.  Channels are independent (full duplex).
+/// Data is copied when the chain starts; the engine task then reports completion.  Channels are independent (full duplex).
 pub struct DmaHw {
     pub global_ctrl: u32,
     pub global_status: u32,
     pub ch: [ChanRegs; DMA_NUM_CHANNELS],
     chain_result: [u32; DMA_NUM_CHANNELS],
-    /// Usable host link bandwidth in MB/s (the PCIe model changes it with speed, width and payload size).
+    /// Usable host link bandwidth in MB/s, as reported (the PCIe model changes it with speed, width and payload size); transfers take
+    /// no modelled time.
     pub link_mbps: u32,
     /// Bus mastering: with it off, a chain that touches host memory ends in a bus error.
     pub bus_master: bool,
@@ -407,16 +413,8 @@ impl DmaHw {
         false
     }
 
-    /// Run the chain: copy the data now, return the completion time (ns).
-    pub fn engine_run(
-        &mut self,
-        ch: usize,
-        chain: &mut [DmaDesc],
-        now_ns: u64,
-        mem: &mut BusMemory,
-        dma: &mut dyn DmaCopy,
-    ) -> u64 {
-        let mut t = now_ns + DMA_SETUP_NS;
+    /// Run the chain: copy the data now.
+    pub fn engine_run(&mut self, ch: usize, chain: &mut [DmaDesc], mem: &mut BusMemory, dma: &mut dyn DmaCopy) {
         self.chain_result[ch] = ST_DONE;
         let in_host = |a: u64, n: u32| a >= HOST_MEM_BASE && a < HOST_MEM_BASE + mem.host.len() as u64 + n as u64;
         let touches_host = chain.iter().any(|d| in_host(d.src, d.len) || in_host(d.dst, d.len));
@@ -437,11 +435,7 @@ impl DmaHw {
             }
             d.status = DescStatus::Done;
             self.ch[ch].bytes_moved += d.len as u64;
-            // CMB data stays on the device: it does not cross the host link
-            let mbps = if mem.in_cmb(d.src, d.len as usize) || mem.in_cmb(d.dst, d.len as usize) { CMB_MBPS } else { self.link_mbps };
-            t += DMA_DESC_NS + xfer_ns(d.len as usize, mbps);
         }
-        t
     }
 
     /// End of chain: update status, latch the interrupt.

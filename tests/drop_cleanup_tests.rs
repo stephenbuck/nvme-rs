@@ -1,5 +1,5 @@
 //! A controller that is dropped without `detach` leaves the subsystem the same way: its presence bit and its reservation registrations go.
-use ssd_dma_fw_embassy::Ssd;
+use nvme_rs::Ssd;
 
 #[test]
 fn dropping_a_controller_removes_it_from_the_subsystem() {

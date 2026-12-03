@@ -2,7 +2,7 @@
 //!
 //! Run:  cargo test --release --features sim --test sha256_tests
 
-use ssd_dma_fw_embassy::crypto::sha256::*;
+use nvme_rs::crypto::sha256::*;
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()

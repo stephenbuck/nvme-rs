@@ -4,10 +4,10 @@
 
 
 use embassy_time::Timer;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::power::*;
-use ssd_dma_fw_embassy::time::now_ns;
-use ssd_dma_fw_embassy::Ssd;
+use nvme_rs::nvme::*;
+use nvme_rs::power::*;
+use nvme_rs::time::now_ns;
+use nvme_rs::Ssd;
 
 mod common;
 use common::run;
@@ -390,7 +390,7 @@ fn a_controller_busy_with_one_long_command_does_not_idle_down() {
     run(&ssd, async {
         let hb = ssd.host_alloc(4096);
         for l in 0..400u64 {
-            assert_eq!(ssd.write(l, 1, hb).await, ssd_dma_fw_embassy::Status::Success);
+            assert_eq!(ssd.write(l, 1, hb).await, nvme_rs::Status::Success);
         }
         assert!(ssd.set_apst(true, &[e(2, 1)]).await.is_success());
         let t0 = now_ns();
@@ -399,7 +399,7 @@ fn a_controller_busy_with_one_long_command_does_not_idle_down() {
             ssd.power_state_now()
         })
         .await;
-        assert_eq!(st, ssd_dma_fw_embassy::Status::Success);
+        assert_eq!(st, nvme_rs::Status::Success);
         assert!(now_ns() - t0 > 3 * MS, "the flush must outlast the probe ({} ns)", now_ns() - t0);
         assert_eq!(seen, 0, "a command is outstanding: not idle");
         Timer::after_millis(5).await;

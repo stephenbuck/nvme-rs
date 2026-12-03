@@ -8,11 +8,11 @@ use std::vec::Vec;
 
 use embassy_futures::select::{select, Either};
 use embassy_time::Timer;
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::supervisor::*;
-use ssd_dma_fw_embassy::time::now_ns;
-use ssd_dma_fw_embassy::watchdog::*;
-use ssd_dma_fw_embassy::{sim, AdminCmd, Ssd};
+use nvme_rs::config::*;
+use nvme_rs::supervisor::*;
+use nvme_rs::time::now_ns;
+use nvme_rs::watchdog::*;
+use nvme_rs::{sim, AdminCmd, Ssd};
 
 const MS: u64 = 1_000_000;
 

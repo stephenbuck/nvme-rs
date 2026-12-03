@@ -6,12 +6,12 @@
 use std::future::Future;
 
 use embassy_futures::select::{select, Either};
-use ssd_dma_fw_embassy::ana::*;
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::ns::build_ns_create_data_shared;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::time::now_ns;
-use ssd_dma_fw_embassy::{sim, AdminCmd, Ssd, Status};
+use nvme_rs::ana::*;
+use nvme_rs::config::*;
+use nvme_rs::ns::build_ns_create_data_shared;
+use nvme_rs::nvme::*;
+use nvme_rs::time::now_ns;
+use nvme_rs::{sim, AdminCmd, Ssd, Status};
 
 fn run2<R>(a: &Ssd, b: &Ssd, body: impl Future<Output = R>) -> R {
     sim::run(async {
@@ -211,7 +211,7 @@ fn format_holds_off_other_controllers_and_drops_their_cache() {
 #[cfg(feature = "rsv")]
 #[test]
 fn registrations_of_a_detached_controller_are_removed() {
-    use ssd_dma_fw_embassy::rsv::*;
+    use nvme_rs::rsv::*;
     let (a, b) = pair();
     let (ha, hb) = (0xA_u128, 0xB_u128);
     let n = run2(&a, &b, async {
@@ -237,7 +237,7 @@ fn registrations_of_a_detached_controller_are_removed() {
 #[cfg(feature = "rsv")]
 #[test]
 fn registrations_of_a_controller_dropped_without_detach_are_removed() {
-    use ssd_dma_fw_embassy::rsv::*;
+    use nvme_rs::rsv::*;
     let (a, b) = pair();
     let (ha, hb) = (0xA_u128, 0xB_u128);
     let n = run2(&a, &b, async {
@@ -347,7 +347,7 @@ fn zone_resources_are_counted_once_for_all_controllers() {
         for i in 0..ZNS_MAX_OPEN as u64 {
             a.zns_open(z(i)).await.unwrap();
         }
-        assert_eq!(b.zns_zone(z(0)).await.unwrap().state, ssd_dma_fw_embassy::zns::ZoneState::ExpOpen, "zone state is shared");
+        assert_eq!(b.zns_zone(z(0)).await.unwrap().state, nvme_rs::zns::ZoneState::ExpOpen, "zone state is shared");
         assert_eq!(b.zns_open(z(ZNS_MAX_OPEN as u64)).await, Err(NvmeStatus::TOO_MANY_OPEN_ZONES), "the open count is the subsystem's");
         b.zns_close(z(0)).await.unwrap();
         a.zns_open(z(ZNS_MAX_OPEN as u64)).await.unwrap();
@@ -394,7 +394,7 @@ fn reachability_logs_follow_the_ana_groups() {
 
 #[test]
 fn reachability_logs_need_nvme_2_1() {
-    use ssd_dma_fw_embassy::NvmeVersion;
+    use nvme_rs::NvmeVersion;
     let ssd = Ssd::with_version(NvmeVersion::V2_0);
     sim::run(ssd.drive(async {
         assert_eq!(ssd.reach_groups().await.unwrap_err(), NvmeStatus::INVALID_LOG_PAGE);

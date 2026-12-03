@@ -24,14 +24,17 @@ creates one.  On real hardware, give `shell_run` a UART implementing `ShellIo`.
 | `help` | commands, including registered ones |
 | `status` | uptime, firmware, boot state, health, temperature and its source, I/O counts, queues, NOR, power cycles |
 | `version`, `uptime` | |
+| `board` | the board the firmware runs on (build target and description), the clock (virtual or hardware), the host link, where the data lives, the size set, and the backends wired in: media, NAND driver, GC policy, DMA copy, NOR flash, compute engine.  Geometry and features are in `config` |
 | `smart` | the SMART log in words |
 | `temp` | composite, source (adc / model / override / sensor faulty), thresholds, ADC counters; `temp set <K>` / `temp set off` |
 | `errors [n]` | newest error log entries |
-| `fw` | slots, active / next, boot state; `fw confirm`, `fw activate <slot>` |
+| `fw` | slots, active / next, boot state; `fw confirm`, `fw activate <slot>`.  Replaces `fwslot` and `fwactivate` |
 | `boot` | trial / revert state and counters |
-| `nor` | persistence counters; `nor flush`, `nor shutdown` |
-| `queues`, `features`, `ftl` | |
-| `log <lid hex> [bytes]` | hex dump of a log page (up to 512 bytes) |
+| `nor` | the NOR flash backend (simulated, host file or the board's HAL flash) and the persistence counters; `nor flush`, `nor shutdown` |
+| `queues` | the admin queue and each I/O SQ: entries, commands outstanding and tracked in flight, its CQ, and with `arb` its priority class and commands served; each CQ; commands in flight, the oldest one, PRP pool pages free.  Replaces `qd` |
+| `features` | |
+| `ftl` | the backends (media, NAND driver, GC policy), then free blocks, erase-count spread, spare and wear |
+| `log <lid hex> [bytes]` | a log page: decoded for 01 (errors), 02 (SMART), 03 (firmware slots); any other page, or any page with a byte count, as a hex dump (up to 512 bytes).  Replaces `logpage` |
 | `tasks` | supervised services: name, state, mode, readiness |
 | `stats` | host reads / writes / flushes / trims, bytes, average and maximum latency per direction |
 | `power` | current power state, APST transitions, wake-ups and the wake latency paid, time in each state |
@@ -39,7 +42,7 @@ creates one.  On real hardware, give `shell_run` a UART implementing `ShellIo`.
 | `fdp` | (feature `fdp`) disabled, or configuration, handles, isolation mode, invalid placement ids and per-handle pages written / blocks / pages left |
 | `debug [args]` | developer hook: `sh_debug` forwards to the empty stub `debug_stub` in `console/shell.rs` (prints nothing); put temporary diagnostics there |
 | `mem` | configured sizes of NAND, L2P, host RAM model, SLM (`cs`), ZNS data (`zns`); sizes from `config.rs`, not live heap |
-| `config` | compile-time geometry (channels, dies, blocks, page size, over-provisioning), transfer and queue limits, and which Cargo features are on / off |
+| `config` | the product name and model number (`PRODUCT_NAME`, `MODEL_NUMBER` in `config.rs`; the model number is Identify Controller MN), compile-time geometry (channels, dies, blocks, page size, over-provisioning), transfer and queue limits, and which Cargo features are on / off |
 | `hmb` | (feature `hmb`) enabled or not, size, descriptors, cache slots, hit / miss / update / error counters |
 | `rsv` | (feature `rsv`) `[nsid]` reservation counters and, per namespace, type, holder, generation, PTPL, registrant count |
 | `gc` | free blocks and GC thresholds, GC / wear levelling / retirement counters, write amplification; `gc run` does one background pass |
@@ -56,7 +59,7 @@ creates one.  On real hardware, give `shell_run` a UART implementing `ShellIo`.
 | `kv clear confirm` | delete every key |
 
 A key is up to 16 bytes of text, or `0x` and hex digits for binary keys.  Words after the key in `kv put` are rejoined with single spaces, and a text value is limited by the 128-byte command line; use `putp` for large values.
-| `dma` | DMA engine transfers, bytes, errors |
+| `dma` | the DMA copy backend (`cpu (memcpy)` in the simulator, the board's DMA channel on hardware), engine transfers, bytes, errors |
 | `sanitize` | ever sanitized, global data erased, last CDW10, Sanitize Status progress; `sanitize start confirm` runs a block erase (needs feature `host`; destroys data) |
 | `panic` | the panic record found at boot (location, uptime, message, last log lines); `panic clear` erases it from flash (`docs/PANIC.md`) |
 | `powerfail` | power-fail protection: no argument runs the sequence (refuse I/O, drain the write buffer, write the TRIM journal, report whether it fit the budget); `powerfail status`; `powerfail plp on\|off`; `powerfail budget <us>`.  Afterwards the controller refuses I/O until reset (`docs/POWER_SAFETY.md`) |
@@ -96,10 +99,9 @@ the extended commands in `src/console/shell.rs`, tests `tests/shell_ext_tests.rs
 | Command | |
 |---|---|
 | `regs` | CAP, VS, INTMS, CC, CSTS, AQA, ASQ, ACQ decoded |
-| `identify ctrl` / `ns [n]` / `list` | decoded Identify Controller, Namespace (with LBA formats), active namespace list |
+| `identify ctrl [nvm\|kv\|zns\|compute\|slm]` / `ns [n]` / `kv` / `zns` / `compute` / `slm` / `list` | decoded Identify data. `ctrl` is Identify Controller; with a command set, that set's controller structure (CNS 06h: ZASL and version for zoned, the version for compute and SLM). `ns n` names the namespace's command set, shows the NVM structure (CNS 00h, with LBA formats) for NVM and zoned namespaces, and the command set's own structure (CNS 05h) for the others: KV formats and limits, zone size and resource limits, SLM size and Memory Copy limits, compute program limits. `kv`, `zns`, `compute` and `slm` are `ns` of those namespaces (4, 5, 2, 3). `list` gives each active namespace with its command set |
 | `getfeat <fid\|name> [sel]`, `setfeat <fid\|name> <value> [save]` | Get / Set Features by number or name (`kato`, `timestamp`, `arbitration`, ...), data shown for features that return it |
 | `set <name> <value>`, `save` | Set Features then flush NOR; flush NOR |
-| `logpage <lid>` | decoded for 01 (errors), 02 (SMART), 03 (firmware slots); hex dump otherwise |
 | `cmds`, `lastcmd [n]`, `trace ...` | command log, see below |
 | `read <nsid> <lba> [n]`, `hexdump [off] [len]` | read up to 16 blocks, show 64 bytes; dump the buffer |
 | `write <nsid> <lba> <hexbyte\|inc\|rand> [n] confirm`, `fill ... confirm`, `trim <nsid> <lba> <n> confirm` | modify data |
@@ -112,7 +114,7 @@ the extended commands in `src/console/shell.rs`, tests `tests/shell_ext_tests.rs
 | `ratelimit show [nsid]\|set <nsid> <iops> <kib_s> <burst_us>` | the vendor rate limiter (feature `ratelimit`) |
 | `topology` | the NVM subsystem: controllers (id, slot, kind), what they share, per-controller namespace attachment matrix, free space |
 | `ns create <blocks> [shared] [group N]\|create <bytes> kv\|delete <n> confirm\|attach <n>\|detach <n>` | namespace management (feature `nsmgmt`); `shared` creates a shareable namespace, `group` sets its ANA group; `kv` creates the key-value namespace (NSID 4, after `ns delete 4`) holding `<bytes>` of keys + values |
-| `lba <nsid> <lba>` | follows one block through the FTL: FTL lba, physical page, block, die, channel, block erase count and valid pages, write-cache hit, uncorrectable mark |
+| `lba <nsid> <lba>` | where one logical block lives: the FTL lba, then die (and channel), block within the die, page within the block (plane with multi-plane), global block and physical page; then that flash block's valid pages, state and erase count; or "not mapped", and the uncorrectable mark |
 | `blocks [die]` | one line per die: `.` free, `O` open, `B` bad, a digit for a full block (valid pages in tenths: low digits are garbage-collection candidates) |
 | `otp`, `rot` | fuse array (lifecycle, config bits, region locks, ROTPK hash prefixes, security version) and the root-of-trust boot record and counters (features `otp`, `rot`) |
 | `zrwa`, `streams`, `opal`, `nswp`, `pi`, `virt` | read-only views of ZNS random write areas, the Streams directive, Opal locking state, namespace write protection, protection information format, and SR-IOV resources (each needs its feature) |
@@ -124,7 +126,8 @@ the extended commands in `src/console/shell.rs`, tests `tests/shell_ext_tests.rs
 | `opal locks` | every locking row that is a namespace's global row or has a range or a lock: the namespace it guards (rows 20–23 are NSIDs 2–5), read / write lock state and enable, lock on reset, and whether a transaction is open |
 | `opal block-sid confirm` | (features `tcg`, `host`) block SID authentication until the next power cycle; `opal` then shows it as BLOCKED |
 | `opal psid-revert <psid> confirm` | revert the whole drive with the PSID (erases every namespace, SID password back to MSID, Locking SP inactive) |
-| `compute queue` | the parked Execute commands: queue, arbitration class, controller, program, waiting or running, start and end relative to now |
+| `compute` | the engine's VM backend (the eBPF interpreter, or none without `cs-ebpf`), programs, range sets, counters |
+| `compute queue` | the Execute completions queued on the compute engine, in posting order (and whether the engine is held): queue, arbitration class, controller, program, queued or aborted |
 | `fabrics` | (feature `tcp`) subsystem and discovery NQN, the socket listener and its counters (when a bridge runs), transports, the open association (host NQN and id), NVMe/TCP counters |
 | `fabrics reset\|allow any\|add <nqn>\|del <nqn>\|digest header\|data on\|off` | host allow-list and digest policy for new connections |
 | `fabrics auth host <nqn> <secret>\|del <nqn>\|ctrl <secret>\|none\|require on\|off` | DH-HMAC-CHAP secrets and policy (docs/NVMETCP.md); secrets are never printed |
@@ -140,11 +143,9 @@ the extended commands in `src/console/shell.rs`, tests `tests/shell_ext_tests.rs
 | `compute prog list\|activate <n\|all>\|deactivate <n\|all>\|unload <n>` | program management |
 | `compute prog load <n> sumbytes` / `ebpf <hex>` | load the built-in eBPF sample (sum of bytes) or a raw eBPF image (inactive until activated) |
 | `compute selftest` | fill local memory with a pattern, run the device programs (and the eBPF sample) and compare with host-computed results |
-| `nand` | the media backend (FTL or RAM disk) and the NAND driver under it (simulated, file image, NOR, flash controller), and the geometry |
-| `nandctl` | flash controller counters: page reads, programs, erases, ECC corrected pages and bits, read retries, uncorrectable pages, failed programs and erases, bad blocks (totals; the model keeps no per-die ECC counters or read levels) |
+| `nand` | the media backend (FTL or RAM disk) and the NAND driver under it (simulated, file image, NOR, flash controller), the geometry, and (when there is NAND) the flash controller counters: page reads, programs, erases, ECC corrected pages and bits, read retries, uncorrectable pages, failed programs and erases, bad blocks (totals; the model keeps no per-die ECC counters or read levels).  Replaces `nandctl` |
 | `heap [mark \| reset]` | allocations, frees, live and peak bytes, allocations since `heap mark`. Needs the global allocator wrapped in `heapstat::Counting`; otherwise it says so |
 | `gcstat` | free / open / full / bad blocks per die, the GC policy and its thresholds and whether background GC is wanted, the cheapest victim block, write amplification |
-| `qd` | queue sizes, outstanding and tracked in-flight commands per queue, the oldest one, PRP pool pages free |
 | `ctl` | every controller of the subsystem: kind, attached namespaces, ANA state per group; queue counts of this one |
 | `events` | queued asynchronous events (type, info, log page), requests waiting, masked types |
 | `fault read\|prog <die> [n]` | `prog`: the next program of n open (else free) blocks of the die fails; `read`: n mapped pages of the die read with more bit errors than the ECC corrects (`erase`: not modelled) |
@@ -152,7 +153,7 @@ the extended commands in `src/console/shell.rs`, tests `tests/shell_ext_tests.rs
 | `export [file]` | counters, difference since `snap` and namespaces as one JSON object (to a file with the `std` feature) |
 | `expect [!]<text> : <command>` | runs the command, `PASS` if its output has (with `!`: lacks) the text, else `FAIL` and the output; `expect` shows the tally, `expect reset` clears it |
 | `mem` | now also a `live use:` part: host RAM handed out, PRP pool, parked Execute completions, PMR writes not durable, commands tracked |
-| `fwslot`, `fwactivate <slot>`, `time`, `dumpstate` | |
+| `time`, `dumpstate` | |
 | `echo`, `repeat <n> <cmd>` (n <= 50), `alias [name "cmd; cmd"]`, `unalias`, `run <alias>` / `source` | `;` separates commands (not inside double quotes); 4 aliases of 12-character names and 64-character bodies; an alias cannot hide a command; no alias inside an alias; `repeat` does not nest |
 
 ### Command log
@@ -186,4 +187,4 @@ transport (UART, USB CDC, telnet).  With `defmt` a message goes to both; without
   transport and the log together and redraw the prompt; that was left out because the cancel safety of the USB and telnet reads is not verified.
 * Over telnet (no authentication) `dmesg` shows controller events to anyone who connects, as the rest of the shell does.
 
-`tasks` lists the nodes of a supervisor graph a board attached (`Ssd::attach_supervisor`, see `SUPERVISOR.md`); the host shell runs none, so there it says "no supervisor running".
+`tasks` lists the nodes of the supervisor graph the binary attached (`Ssd::attach_supervisor`, see `SUPERVISOR.md`).  The host shell runs NOR and the shell as nodes, and NOR is always attached (a simulated NOR in RAM, or `nor.bin` with `--dir`); a drive with no graph attached says "no supervisor running".

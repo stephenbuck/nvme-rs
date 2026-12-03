@@ -4,9 +4,9 @@
 //! Run:  cargo test --release --features sim --test planes_tests
 //!       cargo test --release --features sim,planes-2 --test planes_tests
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::ftl::Ftl;
-use ssd_dma_fw_embassy::nand::{gb_to_die, gb_to_plane, Nand};
+use nvme_rs::config::*;
+use nvme_rs::ftl::Ftl;
+use nvme_rs::nand::{gb_to_die, gb_to_plane, Nand};
 
 mod common;
 use common::bo;

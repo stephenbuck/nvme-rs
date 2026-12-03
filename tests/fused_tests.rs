@@ -5,9 +5,9 @@
 
 
 use embassy_futures::join::join;
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::{Op, Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::nvme::*;
+use nvme_rs::{Op, Ssd, Status};
 
 mod common;
 use common::run;
@@ -260,7 +260,7 @@ fn a_range_past_the_end_is_refused() {
 #[cfg(feature = "tcg")]
 mod opal {
     use super::*;
-    use ssd_dma_fw_embassy::opal::*;
+    use nvme_rs::opal::*;
 
     const SID: &[u8] = b"sid-secret";
 

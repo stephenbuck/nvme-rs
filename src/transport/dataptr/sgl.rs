@@ -22,6 +22,7 @@ use crate::dma_hw::{DescChain, DescStatus, DmaDesc};
 use crate::nvme::NvmeStatus;
 use crate::prp::{PageList, PoolPage};
 use crate::system::Ssd;
+#[cfg(feature = "host")]
 use crate::time::sleep_ns;
 use crate::util::bytes::{get_u32, get_u64};
 #[cfg_attr(not(feature = "host"), allow(unused_imports))]
@@ -211,7 +212,6 @@ impl Ssd {
         let d = DmaDesc { src: addr, dst: page.dev_addr(), len: bytes as u32, status: DescStatus::Pending };
         self.dma.transfer(DMA_CH_H2D, &DescChain::one(d)).await.map_err(|_| NvmeStatus::DATA_TRANSFER_ERROR)?;
         self.nvme.sgl.bump(|s| s.segment_fetches += 1);
-        sleep_ns(PRP_LIST_SETUP_NS + n as u64 * PRP_ENTRY_NS).await;
         Ok(page)
     }
 

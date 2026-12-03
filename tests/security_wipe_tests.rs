@@ -5,9 +5,9 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use ssd_dma_fw_embassy::opal::V;
-use ssd_dma_fw_embassy::types::{wipe, Wipe, Wiped};
-use ssd_dma_fw_embassy::Ssd;
+use nvme_rs::opal::V;
+use nvme_rs::types::{wipe, Wipe, Wiped};
+use nvme_rs::Ssd;
 
 mod common;
 use common::run;
@@ -29,7 +29,7 @@ fn passwords_do_not_stay_in_pages_after_security_send_and_receive() {
     let ssd = Ssd::new();
     // control: a command that is not a security command (a vendor one that only takes data) leaves its data in the pool
     // page and the host buffer, so the scan can see such data
-    ssd.vendor_register_admin_buf(0xD5, 0, |_, _, _| ssd_dma_fw_embassy::vendor::VendorDone::ok()).unwrap();
+    ssd.vendor_register_admin_buf(0xD5, 0, |_, _, _| nvme_rs::vendor::VendorDone::ok()).unwrap();
     run(&ssd, async {
         let _ = ssd.vendor_admin_cmd(0xD5, 0, [0; 4], PIN, 0).await;
     });
@@ -48,12 +48,12 @@ fn passwords_do_not_stay_in_pages_after_security_send_and_receive() {
         // take ownership: StartSession with the MSID, Set C_PIN_SID to PIN (the password is in the Security Send ComPacket)
         ssd.opal_take_ownership(PIN).await.unwrap();
         // authenticate with it (password in a Security Send, response read by Security Receive)
-        let s = ssd.opal_start_session(ssd_dma_fw_embassy::opal::UID_ADMIN_SP, false, Some((ssd_dma_fw_embassy::opal::UID_AUTH_SID, PIN))).await.unwrap();
-        let ok = ssd.opal_authenticate(&s, ssd_dma_fw_embassy::opal::UID_AUTH_SID, PIN).await.unwrap();
+        let s = ssd.opal_start_session(nvme_rs::opal::UID_ADMIN_SP, false, Some((nvme_rs::opal::UID_AUTH_SID, PIN))).await.unwrap();
+        let ok = ssd.opal_authenticate(&s, nvme_rs::opal::UID_AUTH_SID, PIN).await.unwrap();
         assert!(ok);
         ssd.opal_end_session(&s).await;
         // a wrong password too
-        let s = ssd.opal_start_session(ssd_dma_fw_embassy::opal::UID_ADMIN_SP, false, Some((ssd_dma_fw_embassy::opal::UID_AUTH_SID, PIN))).await.unwrap();
+        let s = ssd.opal_start_session(nvme_rs::opal::UID_ADMIN_SP, false, Some((nvme_rs::opal::UID_AUTH_SID, PIN))).await.unwrap();
         ssd.opal_end_session(&s).await;
     });
     let (dev, host) = copies(&ssd, PIN);
@@ -66,12 +66,12 @@ fn the_pages_are_zero_when_a_security_command_ends() {
     run(&ssd, async {
         ssd.opal_take_ownership(PIN).await.unwrap();
         // Security Receive for the Level 0 discovery: the response page must be clear afterwards
-        let d = ssd.security_receive(ssd_dma_fw_embassy::opal::SECP_TCG, 1, 512).await.unwrap();
+        let d = ssd.security_receive(nvme_rs::opal::SECP_TCG, 1, 512).await.unwrap();
         assert!(d.iter().any(|&b| b != 0));
     });
     // the PRP pool is zero: nothing of the discovery data, the ComPackets or the passwords is left in it
     let m = ssd.mem.borrow();
-    use ssd_dma_fw_embassy::config::*;
+    use nvme_rs::config::*;
     let pool = &m.dev[PRP_POOL_OFF..PRP_POOL_OFF + PRP_POOL_PAGES * PAGE_SIZE];
     assert!(pool.iter().all(|&b| b == 0), "{} non-zero bytes in the PRP pool", pool.iter().filter(|&&b| b != 0).count());
 }
@@ -109,7 +109,7 @@ fn wipe_helpers() {
 
 #[test]
 fn a_lone_security_send_leaves_no_copy_of_its_payload() {
-    use ssd_dma_fw_embassy::opal::{wrap_compacket, COMID_BASE, SECP_TCG};
+    use nvme_rs::opal::{wrap_compacket, COMID_BASE, SECP_TCG};
     let ssd = Ssd::new();
     // a ComPacket whose payload is not valid tokens (it carries the password bytes): rejected, still wiped
     let pkt = wrap_compacket(COMID_BASE, 0, 0, PIN);

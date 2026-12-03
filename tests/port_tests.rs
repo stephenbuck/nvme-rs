@@ -4,12 +4,12 @@
 
 use std::future::Future;
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::fabrics::sqe_nvm;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::port::*;
-use ssd_dma_fw_embassy::regs::*;
-use ssd_dma_fw_embassy::{sim, Ssd};
+use nvme_rs::config::*;
+use nvme_rs::fabrics::sqe_nvm;
+use nvme_rs::nvme::*;
+use nvme_rs::port::*;
+use nvme_rs::regs::*;
+use nvme_rs::{sim, Ssd};
 
 
 fn run<R>(p: &FabricsPort, body: impl Future<Output = R>) -> R {
@@ -117,7 +117,7 @@ fn a_controller_ends_with_its_association_and_its_id_is_reused() {
         let (a, _) = admin(&p, 5).await.unwrap();
         assert_eq!(p.dynamic_count(), 2);
         let (ctrl, l) = p.tcp_handle(a).unwrap();
-        let sqe = ssd_dma_fw_embassy::fabrics::sqe_prop_set(9, REG_CC, 0);
+        let sqe = nvme_rs::fabrics::sqe_prop_set(9, REG_CC, 0);
         let r = ctrl.tcp_exec(l, &sqe, &[], false, false).await.unwrap();
         assert_eq!(r.status, 0);
         drop(ctrl);
@@ -163,7 +163,7 @@ fn two_hosts_share_a_namespace_through_their_own_controllers() {
 #[cfg(feature = "rdma")]
 #[test]
 fn rdma_associations_get_their_own_controllers() {
-    use ssd_dma_fw_embassy::nvmerdma::*;
+    use nvme_rs::nvmerdma::*;
     let ssd = Ssd::new();
     let p = FabricsPort::new(&ssd);
     run(&p, async {

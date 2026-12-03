@@ -624,6 +624,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "nvme-rs"
+version = "0.1.0"
+dependencies = [
+ "crc",
+ "critical-section",
+ "defmt",
+ "embassy-executor",
+ "embassy-futures",
+ "embassy-supervisor",
+ "embassy-sync 0.8.0",
+ "embassy-time",
+ "embassy-time-driver",
+ "embassy-usb",
+ "embedded-hal 1.0.0",
+ "embedded-hal-async",
+ "embedded-io-async 0.7.0",
+ "embedded-storage",
+ "embedded-storage-async",
+ "getrandom",
+ "hmac",
+ "hybrid-array",
+ "lms-signature",
+ "pbkdf2",
+ "portable-atomic",
+ "redb",
+ "sha2",
+ "signature",
+ "zerocopy",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -748,37 +779,6 @@ name = "smallvec"
 version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
-
-[[package]]
-name = "ssd-dma-fw-embassy"
-version = "0.1.0"
-dependencies = [
- "crc",
- "critical-section",
- "defmt",
- "embassy-executor",
- "embassy-futures",
- "embassy-supervisor",
- "embassy-sync 0.8.0",
- "embassy-time",
- "embassy-time-driver",
- "embassy-usb",
- "embedded-hal 1.0.0",
- "embedded-hal-async",
- "embedded-io-async 0.7.0",
- "embedded-storage",
- "embedded-storage-async",
- "getrandom",
- "hmac",
- "hybrid-array",
- "lms-signature",
- "pbkdf2",
- "portable-atomic",
- "redb",
- "sha2",
- "signature",
- "zerocopy",
-]
 
 [[package]]
 name = "stable_deref_trait"

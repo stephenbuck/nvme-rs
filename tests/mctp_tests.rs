@@ -3,11 +3,11 @@
 //! Run:  cargo test --release --features sim --test mctp_tests
 
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::mctp::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::regs::*;
-use ssd_dma_fw_embassy::{sim, Ssd};
+use nvme_rs::config::*;
+use nvme_rs::mctp::*;
+use nvme_rs::nvme::*;
+use nvme_rs::regs::*;
+use nvme_rs::{sim, Ssd};
 
 mod common;
 use common::run;
@@ -221,7 +221,7 @@ fn health_status_polls_follow_the_drive() {
         ssd.nvme_set_temperature(Some(TEMP_CRIT_K + 5));
         let hb = ssd.host_alloc(PAGE_SIZE);
         ssd.host_fill(hb, PAGE_SIZE, 1);
-        assert_eq!(ssd.write(0, 1, hb).await, ssd_dma_fw_embassy::Status::Success); // the health check runs on completions
+        assert_eq!(ssd.write(0, 1, hb).await, nvme_rs::Status::Success); // the health check runs on completions
         let (_, _, d) = ssd.mi_cmd(EP, BMC, MI_SUBSYSTEM_HEALTH, 0, 0, &[]).await.unwrap();
         assert_eq!(d[2] as i32, TEMP_CRIT_K as i32 + 5 - 273);
         assert_ne!(d[1] & 2, 0, "temperature critical warning");
@@ -335,7 +335,7 @@ fn admin_commands_through_mi() {
         assert!(d.is_empty(), "no data on failure");
         // data towards the drive: Set Features timestamp
         let mut c = admin(OP_SET_FEATURES);
-        c.cdw10 = ssd_dma_fw_embassy::timestamp::FID_TIMESTAMP as u32;
+        c.cdw10 = nvme_rs::timestamp::FID_TIMESTAMP as u32;
         let ts = 1_700_000_000_000u64.to_le_bytes();
         let (st, _, dw3, _) = ssd.mi_admin_cmd(EP, BMC, &c, 8, &ts[..8]).await.unwrap();
         assert_eq!((st, dw3 >> 17), (MIS_SUCCESS, 0));

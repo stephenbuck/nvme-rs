@@ -9,11 +9,11 @@
 //!
 //! Run:  cargo test --release --features sim --test powersafe_tests
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::ftl::{Ftl, MountStats};
-use ssd_dma_fw_embassy::nand::{Nand, NandStatus, PowerCutReport};
-use ssd_dma_fw_embassy::sim;
-use ssd_dma_fw_embassy::Ssd;
+use nvme_rs::config::*;
+use nvme_rs::ftl::{Ftl, MountStats};
+use nvme_rs::nand::{Nand, NandStatus, PowerCutReport};
+use nvme_rs::sim;
+use nvme_rs::Ssd;
 
 mod common;
 use common::bo;
@@ -327,7 +327,7 @@ async fn write_pages(ssd: &Ssd, n: u32, byte: u8) {
     let buf = ssd.host_alloc(PAGE_SIZE);
     for lba in 0..n {
         ssd.host_fill(buf, PAGE_SIZE, byte.wrapping_add(lba as u8));
-        assert_eq!(ssd.write(lba as u64, 1, buf).await, ssd_dma_fw_embassy::Status::Success);
+        assert_eq!(ssd.write(lba as u64, 1, buf).await, nvme_rs::Status::Success);
     }
 }
 
@@ -345,7 +345,7 @@ fn power_fail_with_hold_up_flushes_the_buffered_writes_and_is_clean() {
         let r = ssd.power_fail().await;
         // I/O is refused once the signal was handled
         let buf = ssd.host_alloc(PAGE_SIZE);
-        assert_ne!(ssd.write(30, 1, buf).await, ssd_dma_fw_embassy::Status::Success);
+        assert_ne!(ssd.write(30, 1, buf).await, nvme_rs::Status::Success);
         r
     }));
     assert!(rep.plp && rep.in_budget, "{rep:?}");
@@ -355,7 +355,7 @@ fn power_fail_with_hold_up_flushes_the_buffered_writes_and_is_clean() {
         assert_eq!(ssd.smart_log(false).await.unwrap().unsafe_shutdowns, 0, "a flush within the budget is a clean shutdown");
         let buf = ssd.host_alloc(PAGE_SIZE);
         for lba in 0..24u64 {
-            assert_eq!(ssd.read(lba, 1, buf).await, ssd_dma_fw_embassy::Status::Success);
+            assert_eq!(ssd.read(lba, 1, buf).await, nvme_rs::Status::Success);
             assert_eq!(ssd.host_copy_out(buf, PAGE_SIZE), vec![0x40u8.wrapping_add(lba as u8); PAGE_SIZE]);
         }
     }));
@@ -366,8 +366,8 @@ fn a_flush_without_hold_up_makes_the_data_and_the_trims_durable() {
     let ssd = Ssd::new();
     sim::run(ssd.drive(async {
         write_pages(&ssd, 16, 0x10).await;
-        assert_eq!(ssd.trim(3, 4).await, ssd_dma_fw_embassy::Status::Success);
-        assert_eq!(ssd.flush().await, ssd_dma_fw_embassy::Status::Success);
+        assert_eq!(ssd.trim(3, 4).await, nvme_rs::Status::Success);
+        assert_eq!(ssd.flush().await, nvme_rs::Status::Success);
     }));
     let ssd = ssd.power_cycle();
     let f = ssd.ftl.get();

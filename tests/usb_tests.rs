@@ -4,9 +4,9 @@
 
 use embassy_futures::select::select;
 use embassy_time::Timer;
-use ssd_dma_fw_embassy::shell::ShellIo;
-use ssd_dma_fw_embassy::usb::*;
-use ssd_dma_fw_embassy::{sim, Ssd};
+use nvme_rs::shell::ShellIo;
+use nvme_rs::usb::*;
+use nvme_rs::{sim, Ssd};
 
 fn run<R>(ssd: &Ssd, body: impl std::future::Future<Output = R>) -> R {
     sim::run(ssd.drive(body))

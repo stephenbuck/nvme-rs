@@ -4,12 +4,12 @@
 
 use embassy_futures::select::select;
 use embassy_time::Timer;
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::fabrics::*;
-use ssd_dma_fw_embassy::net::TcpBridge;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::nvmetcp::*;
-use ssd_dma_fw_embassy::{sim, Ssd};
+use nvme_rs::config::*;
+use nvme_rs::fabrics::*;
+use nvme_rs::net::TcpBridge;
+use nvme_rs::nvme::*;
+use nvme_rs::nvmetcp::*;
+use nvme_rs::{sim, Ssd};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};

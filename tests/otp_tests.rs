@@ -3,11 +3,11 @@
 //! Run:  cargo test --release --features sim --test otp_tests
 
 
-use ssd_dma_fw_embassy::nvme::NvmeStatus;
-use ssd_dma_fw_embassy::otp::*;
-use ssd_dma_fw_embassy::time::now_ns;
-use ssd_dma_fw_embassy::vendor::*;
-use ssd_dma_fw_embassy::Ssd;
+use nvme_rs::nvme::NvmeStatus;
+use nvme_rs::otp::*;
+use nvme_rs::time::now_ns;
+use nvme_rs::vendor::*;
+use nvme_rs::Ssd;
 
 mod common;
 use common::run;

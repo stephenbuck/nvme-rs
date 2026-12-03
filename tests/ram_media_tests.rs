@@ -2,11 +2,11 @@
 //!
 //! Run:  cargo test --release --features sim --test ram_media_tests
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::media::{AnyMedia, Media};
-use ssd_dma_fw_embassy::nvme::NSID;
-use ssd_dma_fw_embassy::ram_media::RamMedia;
-use ssd_dma_fw_embassy::{NvmeVersion, Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::media::{AnyMedia, Media};
+use nvme_rs::nvme::NSID;
+use nvme_rs::ram_media::RamMedia;
+use nvme_rs::{NvmeVersion, Ssd, Status};
 
 mod common;
 use common::run;

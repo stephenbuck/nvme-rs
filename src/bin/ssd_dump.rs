@@ -26,8 +26,8 @@
 //! Layouts are those of `src/hw/file_otp.rs`, `file_nor.rs`, `file_nand.rs`; what the logical addresses mean comes from this build's `config.rs`, so the
 //! region counts are only given when the image has the geometry of this build.  Spec-style fields are decoded from memory of this firmware's own formats.
 
-use ssd_dma_fw_embassy::config as cfg;
-use ssd_dma_fw_embassy::util::crc::{crc32, crc32_parts};
+use nvme_rs::config as cfg;
+use nvme_rs::util::crc::{crc32, crc32_parts};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::File;
@@ -394,7 +394,7 @@ fn size_zero_factory(w: Option<(usize, u32, usize)>) -> bool {
 
 /// What the bytes of a stored firmware image say: header, payload CRC, and the signature trailer if there is one.
 fn describe_image(b: &[u8]) -> J {
-    let Some(info) = ssd_dma_fw_embassy::fwupdate::parse_fw_image(b) else {
+    let Some(info) = nvme_rs::fwupdate::parse_fw_image(b) else {
         return J::Obj(vec![("format", s("not a firmware image of this firmware (bad magic, length or payload CRC)"))]);
     };
     let size = info.size as usize;
@@ -402,20 +402,20 @@ fn describe_image(b: &[u8]) -> J {
         ("revision", s(String::from_utf8_lossy(&info.rev).trim().to_string())),
         ("requires_reset", J::Bool(info.requires_reset)),
         ("payload_bytes", n((size - 32) as u64)),
-        ("image_sha256", hex(&ssd_dma_fw_embassy::rot::sha256(&b[..size]))),
+        ("image_sha256", hex(&nvme_rs::rot::sha256(&b[..size]))),
     ];
     let t = &b[size..];
     if t.is_empty() {
         o.push(("signature", s("none")));
         return J::Obj(o);
     }
-    if t.len() != ssd_dma_fw_embassy::rot::TRAILER_LEN || &t[..8] != b"SSDSIG01" {
+    if t.len() != nvme_rs::rot::TRAILER_LEN || &t[..8] != b"SSDSIG01" {
         o.push(("signature", s("trailer present but not of the format of this firmware")));
         return J::Obj(o);
     }
     let svn = le32(t, 8);
-    let pk = &t[12..12 + ssd_dma_fw_embassy::rot::LMS_PUBKEY_LEN];
-    let sig = &t[12 + ssd_dma_fw_embassy::rot::LMS_PUBKEY_LEN..];
+    let pk = &t[12..12 + nvme_rs::rot::LMS_PUBKEY_LEN];
+    let sig = &t[12 + nvme_rs::rot::LMS_PUBKEY_LEN..];
     let mut m = b[..size].to_vec();
     m.extend_from_slice(&svn.to_le_bytes());
     o.push((
@@ -423,8 +423,8 @@ fn describe_image(b: &[u8]) -> J {
         J::Obj(vec![
             ("scheme", s("LMS / LM-OTS, SHA-256, H=5, w=8")),
             ("svn", n(svn)),
-            ("valid", J::Bool(ssd_dma_fw_embassy::rot::lms_verify(pk, &m, sig))),
-            ("key_sha256", hex(&ssd_dma_fw_embassy::rot::sha256(pk))),
+            ("valid", J::Bool(nvme_rs::rot::lms_verify(pk, &m, sig))),
+            ("key_sha256", hex(&nvme_rs::rot::sha256(pk))),
             ("note", s("valid says the signature matches the key in the trailer; whether the key is trusted depends on the ROTPK fuses (ssd-dump otp)")),
         ]),
     ));

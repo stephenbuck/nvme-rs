@@ -6,13 +6,13 @@
 //! Run:  cargo test --release --features sim --test supervisor_tests
 
 use embassy_time::Timer;
-use ssd_dma_fw_embassy::adc::*;
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::led::RecordingPin;
-use ssd_dma_fw_embassy::nor::*;
-use ssd_dma_fw_embassy::shell::SimTerminal;
-use ssd_dma_fw_embassy::supervisor::*;
-use ssd_dma_fw_embassy::{sim, Ssd, Status};
+use nvme_rs::adc::*;
+use nvme_rs::config::*;
+use nvme_rs::led::RecordingPin;
+use nvme_rs::nor::*;
+use nvme_rs::shell::SimTerminal;
+use nvme_rs::supervisor::*;
+use nvme_rs::{sim, Ssd, Status};
 
 fn cfg() -> AdcConfig {
     AdcConfig::rp2040_die(3300)

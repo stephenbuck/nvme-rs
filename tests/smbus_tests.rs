@@ -4,8 +4,8 @@
 
 use std::collections::VecDeque;
 
-use ssd_dma_fw_embassy::smbus::*;
-use ssd_dma_fw_embassy::{sim, Ssd};
+use nvme_rs::smbus::*;
+use nvme_rs::{sim, Ssd};
 
 const BMC7: u8 = 0x11; // the bus owner's 7-bit address
 const BMC_EID: u8 = 0x0B;
@@ -189,9 +189,9 @@ fn bus_time_is_modelled() {
     let n = f.len();
     let mut t = Script { steps: VecDeque::from([Step::Ev(TargetEvent::Write { addr: me, len: n }, f)]), answers: vec![] };
     let mut b = Bus::default();
-    let start = ssd_dma_fw_embassy::time::now_ns();
+    let start = nvme_rs::time::now_ns();
     run(&ssd, ssd.smbus_serve(&mut t, &mut b));
-    let us = (ssd_dma_fw_embassy::time::now_ns() - start) / 1000;
+    let us = (nvme_rs::time::now_ns() - start) / 1000;
     // at least the transmitted response at 100 kHz: > 10 bytes * 90 us
     assert!(us > 900, "{us} us");
 }

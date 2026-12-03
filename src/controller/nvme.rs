@@ -328,7 +328,7 @@ pub const ELPE: u8 = 15; // 16 error log entries (0's based)
 const MDTS_LOG2: u8 = MAX_XFER_BLOCKS.ilog2() as u8; // 2^MDTS * 4 KiB = MAX_XFER_BLOCKS pages (16: 64 KiB)
 
 pub const SERIAL: &[u8] = b"SSDEMU0000000001";
-pub const MODEL: &[u8] = b"Embassy NVMe SSD Emulator";
+pub const MODEL: &[u8] = crate::config::MODEL_NUMBER.as_bytes();
 pub const FIRMWARE: &[u8] = b"0.2.0";
 
 // ---- status ---------------------------------------------------------------------------------

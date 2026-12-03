@@ -1,9 +1,9 @@
-//! The shell's probing commands: `die`, `nandctl`, `heap`, `diff <x> <y>`, `zones changed|die`, `opal locks`, `compute queue`.
+//! The shell's probing commands: `die`, `nand`, `heap`, `diff <x> <y>`, `zones changed|die`, `opal locks`, `compute queue`.
 //!
 //! Run:  cargo test --release --features sim,shell --test shell_probe_tests
 
-use ssd_dma_fw_embassy::heapstat::Counting;
-use ssd_dma_fw_embassy::{sim, Ssd};
+use nvme_rs::heapstat::Counting;
+use nvme_rs::{sim, Ssd};
 
 #[global_allocator]
 static A: Counting<std::alloc::System> = Counting(std::alloc::System);
@@ -13,17 +13,18 @@ fn run<R>(ssd: &Ssd, body: impl std::future::Future<Output = R>) -> R {
 }
 
 #[test]
-fn nandctl_reports_the_flash() {
+fn nand_reports_the_flash() {
     let ssd = Ssd::new();
     run(&ssd, async {
         ssd.shell_exec("fill 1 0 64 inc confirm").await;
-        let n = ssd.shell_exec("nandctl").await;
+        let n = ssd.shell_exec("nand").await;
         assert!(n.contains("page reads") && n.contains("ECC corrected") && n.contains("program fails"), "{n}");
         assert!(!n.contains("programs 0 "), "the fill programmed pages: {n}");
         // a bit error the ECC corrects shows up in the counters
         ssd.shell_exec("inject read-error 0 3").await;
         ssd.shell_exec("read 1 0 1").await;
-        assert!(ssd.shell_exec("help nandctl").await.contains("nandctl"));
+        assert!(ssd.shell_exec("help nand").await.contains("ECC"));
+        assert!(ssd.shell_exec("nandctl").await.contains("command not found"), "merged into `nand`");
     });
 }
 
@@ -83,7 +84,7 @@ fn zones_changed_and_die() {
         assert_eq!(c.to_string(), again.to_string(), "reading does not clear the list");
         let d = ssd.shell_exec("zones die").await;
         assert!(d.contains("zone 0") && d.contains("no data"), "{d}");
-        ssd.zns_write(ssd_dma_fw_embassy::config::ZNS_ZONE_SIZE, &vec![7u8; 4096 * 3]).await.unwrap();
+        ssd.zns_write(nvme_rs::config::ZNS_ZONE_SIZE, &vec![7u8; 4096 * 3]).await.unwrap();
         let d = ssd.shell_exec("zones die").await;
         assert!(d.contains("zone 1") && d.contains("3 page(s)"), "{d}");
         #[cfg(feature = "zns-die-map")]
@@ -114,14 +115,27 @@ fn compute_queue_is_empty_when_nothing_is_parked() {
 }
 
 #[test]
-fn the_shell_binary_runs_no_supervisor_and_has_no_supervised_flag() {
+fn the_shell_binary_runs_its_services_under_the_supervisor_with_nor_attached() {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let Some(exe) = option_env!("CARGO_BIN_EXE_shell") else { return };
-    let mut c = Command::new(exe).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-    c.stdin.take().unwrap().write_all(b"tasks\n").unwrap();
-    let plain = String::from_utf8_lossy(&c.wait_with_output().unwrap().stdout).into_owned();
-    assert!(plain.contains("no supervisor running"), "{plain}");
+    let run = |input: &[u8]| {
+        let mut c = Command::new(exe).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        c.stdin.take().unwrap().write_all(input).unwrap();
+        let o = c.wait_with_output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    let out = run(b"tasks\nnor\nstatus\n");
+    assert!(!out.contains("no supervisor running"), "{out}");
+    assert!(out.contains("nor") && out.contains("shell"), "tasks lists both services:\n{out}");
+    assert!(out.contains("backend simulated NOR flash (RAM)"), "{out}");
+    assert!(out.contains("nor           attached"), "{out}");
+    // a power cut: the next session mounts the same NOR, which counts the cut as an unsafe shutdown
+    let out = run(b"cut now\nstatus\n");
+    assert!(out.contains("power cut; power cycling the drive"), "{out}");
+    assert!(out.contains("unsafe shutdowns 1"), "{out}");
+    assert!(out.contains("nor           attached"), "attached again after the cut:\n{out}");
     let flag = Command::new(exe).arg("--supervised").stdin(Stdio::null()).output().unwrap();
-    assert_eq!(flag.status.code(), Some(2), "`--supervised` is no longer an option");
+    assert_eq!(flag.status.code(), Some(2), "there is no separate supervised mode: it always is");
 }

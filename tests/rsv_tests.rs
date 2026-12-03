@@ -3,10 +3,10 @@
 //! Run:  cargo test --release --features sim --test rsv_tests
 
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::rsv::*;
-use ssd_dma_fw_embassy::{Op, Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::nvme::*;
+use nvme_rs::rsv::*;
+use nvme_rs::{Op, Ssd, Status};
 
 const A: u128 = 0xA;
 const B: u128 = 0xB;

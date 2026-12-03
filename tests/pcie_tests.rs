@@ -4,12 +4,12 @@
 
 
 use embassy_time::Instant;
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::msix::*;
-use ssd_dma_fw_embassy::pcie::*;
-use ssd_dma_fw_embassy::regs::*;
-use ssd_dma_fw_embassy::virt::NSEC;
-use ssd_dma_fw_embassy::{Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::msix::*;
+use nvme_rs::pcie::*;
+use nvme_rs::regs::*;
+use nvme_rs::virt::NSEC;
+use nvme_rs::{Ssd, Status};
 
 mod common;
 use common::run;

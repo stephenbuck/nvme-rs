@@ -3,10 +3,10 @@
 //! Run:  cargo test --release --features sim --test telemetry_tests
 
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::telemetry::*;
-use ssd_dma_fw_embassy::{Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::nvme::*;
+use nvme_rs::telemetry::*;
+use nvme_rs::{Ssd, Status};
 
 mod common;
 use common::run;
@@ -171,8 +171,8 @@ fn a_fatal_controller_status_is_captured() {
     let ssd = Ssd::new();
     run(&ssd, async {
         ssd.hold_in_reset();
-        ssd.reg_write32(ssd_dma_fw_embassy::regs::REG_CC, ssd_dma_fw_embassy::regs::CC_EN | (3 << 4)); // CSS 3 is not valid
-        assert_ne!(ssd.reg_read32(ssd_dma_fw_embassy::regs::REG_CSTS) & 2, 0);
+        ssd.reg_write32(nvme_rs::regs::REG_CC, nvme_rs::regs::CC_EN | (3 << 4)); // CSS 3 is not valid
+        assert_ne!(ssd.reg_read32(nvme_rs::regs::REG_CSTS) & 2, 0);
         ssd.ctrl_disable().await.unwrap();
         let asq = ssd.host_alloc(8 * 64);
         let acq = ssd.host_alloc(8 * 16);

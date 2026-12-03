@@ -7,7 +7,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::{Cell, RefCell};
 
-use ssd_dma_fw_embassy::Ssd;
+use nvme_rs::Ssd;
 
 thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
@@ -30,7 +30,7 @@ fn note(size: usize) {
         if on.get() {
             on.set(false);
             let bt = std::backtrace::Backtrace::force_capture().to_string();
-            let who: Vec<String> = bt.lines().filter(|l| l.contains("ssd_dma_fw_embassy::") && !l.contains("memory_probe")).map(|l| l.trim().trim_start_matches(|c: char| c.is_ascii_digit() || c == ':').trim().to_string()).take(3).collect();
+            let who: Vec<String> = bt.lines().filter(|l| l.contains("nvme_rs::") && !l.contains("memory_probe")).map(|l| l.trim().trim_start_matches(|c: char| c.is_ascii_digit() || c == ':').trim().to_string()).take(3).collect();
             let _ = BIG.try_with(|b| b.borrow_mut().push((size, who.join(" <- "))));
             on.set(true);
         }

@@ -4,10 +4,10 @@
 
 
 use embassy_time::Timer;
-use ssd_dma_fw_embassy::keepalive::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::regs::*;
-use ssd_dma_fw_embassy::{HostError, Ssd};
+use nvme_rs::keepalive::*;
+use nvme_rs::nvme::*;
+use nvme_rs::regs::*;
+use nvme_rs::{HostError, Ssd};
 
 mod common;
 use common::run;
@@ -111,7 +111,7 @@ fn a_missed_keep_alive_is_a_fatal_error_and_stops_all_commands() {
         assert!(matches!(ssd.admin_submit(AdminCmd::keep_alive()), Err(HostError::NotReady)));
         assert!(matches!(ssd.admin_submit(AdminCmd::identify(CNS_CONTROLLER, 0, 0)), Err(HostError::NotReady)));
         let hb = ssd.host_alloc(4096);
-        assert_eq!(ssd.submit(ssd_dma_fw_embassy::Op::Read, 0, 1, hb).err(), Some(HostError::NotReady));
+        assert_eq!(ssd.submit(nvme_rs::Op::Read, 0, 1, hb).err(), Some(HostError::NotReady));
         // it is counted once, however often it is looked at
         for _ in 0..3 {
             assert!(cfs(&ssd));
@@ -246,7 +246,7 @@ fn an_io_submission_after_the_deadline_is_refused_even_if_nobody_read_csts() {
         assert!(ssd.set_kato(200).await.is_success());
         Timer::after_millis(250).await;
         let hb = ssd.host_alloc(4096);
-        assert_eq!(ssd.submit(ssd_dma_fw_embassy::Op::Read, 0, 1, hb).err(), Some(HostError::NotReady));
+        assert_eq!(ssd.submit(nvme_rs::Op::Read, 0, 1, hb).err(), Some(HostError::NotReady));
         assert_eq!(ssd.keep_alive_expirations(), 1);
     });
 }

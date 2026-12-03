@@ -3,9 +3,9 @@
 //! Run:  cargo test --release --features sim --test hbs_tests
 
 
-use ssd_dma_fw_embassy::hbs::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::{AdminCmd, Ssd};
+use nvme_rs::hbs::*;
+use nvme_rs::nvme::*;
+use nvme_rs::{AdminCmd, Ssd};
 
 mod common;
 use common::run;

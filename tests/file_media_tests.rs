@@ -4,12 +4,12 @@
 
 use std::path::PathBuf;
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::file_nand::*;
-use ssd_dma_fw_embassy::ftl::Ftl;
-use ssd_dma_fw_embassy::nand::NandStatus;
-use ssd_dma_fw_embassy::nand_async::{AsyncNandDriver, Cached};
-use ssd_dma_fw_embassy::{NvmeVersion, Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::file_nand::*;
+use nvme_rs::ftl::Ftl;
+use nvme_rs::nand::NandStatus;
+use nvme_rs::nand_async::{AsyncNandDriver, Cached};
+use nvme_rs::{NvmeVersion, Ssd, Status};
 
 mod common;
 use common::bo;
@@ -34,8 +34,8 @@ fn page(tag: u32) -> Vec<u8> {
     (0..PAGE_SIZE).map(|i| (i as u32).wrapping_mul(31).wrapping_add(tag * 7) as u8).collect()
 }
 
-fn oob(lba: u32, seq: u64) -> ssd_dma_fw_embassy::nand::Oob {
-    ssd_dma_fw_embassy::nand::Oob { lba, seq, programmed: true, ..Default::default() }
+fn oob(lba: u32, seq: u64) -> nvme_rs::nand::Oob {
+    nvme_rs::nand::Oob { lba, seq, programmed: true, ..Default::default() }
 }
 
 #[test]
@@ -130,7 +130,7 @@ fn a_foreign_file_or_another_geometry_is_refused() {
     // change the page size in the header and fix the CRC the way a tool for another geometry would
     let mut h = std::fs::read(&t.0).unwrap();
     h[12..16].copy_from_slice(&8192u32.to_le_bytes());
-    let c = ssd_dma_fw_embassy::util::crc::crc32_parts(&[&h[..28]]);
+    let c = nvme_rs::util::crc::crc32_parts(&[&h[..28]]);
     h[28..32].copy_from_slice(&c.to_le_bytes());
     std::fs::write(&t.0, &h).unwrap();
     match FileNand::open(&t.0) {

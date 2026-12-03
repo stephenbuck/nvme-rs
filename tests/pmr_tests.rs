@@ -4,11 +4,11 @@
 //! Run:  cargo test --release --features sim,pmr --test pmr_tests
 
 use embassy_time::Timer;
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::pcie::{CMD_BME, CMD_MSE};
-use ssd_dma_fw_embassy::pmr::*;
-use ssd_dma_fw_embassy::regs::*;
-use ssd_dma_fw_embassy::Ssd;
+use nvme_rs::config::*;
+use nvme_rs::pcie::{CMD_BME, CMD_MSE};
+use nvme_rs::pmr::*;
+use nvme_rs::regs::*;
+use nvme_rs::Ssd;
 
 mod common;
 use common::run;
@@ -208,7 +208,7 @@ fn the_shell_shows_and_controls_the_region() {
 #[cfg(feature = "file-media")]
 mod file {
     use super::*;
-    use ssd_dma_fw_embassy::file_pmr::PmrFile;
+    use nvme_rs::file_pmr::PmrFile;
 
     fn path(name: &str) -> std::path::PathBuf {
         let p = std::env::temp_dir().join(format!("pmr_{}_{}.img", name, std::process::id()));
@@ -261,7 +261,7 @@ mod file {
 /// `ssd-dump pmr` knows the image size by its own constant (the binary does not link the library): they must agree.
 #[test]
 fn ssd_dump_uses_the_same_region_size() {
-    assert_eq!(ssd_dma_fw_embassy::pmr::PMR_SIZE, 128 * 1024);
+    assert_eq!(nvme_rs::pmr::PMR_SIZE, 128 * 1024);
     let src = include_str!("../src/bin/ssd_dump.rs");
     assert!(src.contains("const PMR_BYTES: usize = 128 * 1024;"));
 }

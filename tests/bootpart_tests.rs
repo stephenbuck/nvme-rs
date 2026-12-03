@@ -4,9 +4,9 @@
 //! Run:  cargo test --release --features sim,bootpart --test bootpart_tests
 
 use embassy_time::Timer;
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::{NvmeVersion, Ssd};
+use nvme_rs::config::*;
+use nvme_rs::nvme::*;
+use nvme_rs::{NvmeVersion, Ssd};
 
 mod common;
 use common::run;
@@ -189,5 +189,5 @@ fn controller_reset_clears_the_read_status_but_not_the_images() {
 #[test]
 fn block_size_constants() {
     assert_eq!(PAGE_SIZE, 4096);
-    assert_eq!(ssd_dma_fw_embassy::bootpart::BP_BYTES, PART);
+    assert_eq!(nvme_rs::bootpart::BP_BYTES, PART);
 }

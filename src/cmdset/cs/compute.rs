@@ -20,10 +20,10 @@
 //! * Identify: CNS 05h / 06h / 07h / 08h for both command sets, CNS 03h descriptors
 //! * Logs   : Program List 82h, Downloadable Program Types 83h, Memory Range Set List 84h
 //!
-//! Timing: a single *compute engine* runs one program at a time (a busy-until
-//! timeline like a NAND die): launch overhead `CP_SETUP_NS` plus `CP_STEP_NS`
-//! per executed step.  SLM accesses cost `SLM_SETUP_NS` plus bytes at
-//! `SLM_BYTES_PER_US`.  Data buffers move over the same DMA channels as I/O.
+//! The compute engine: a program runs when its Execute is dispatched (its effects are on the memory at once); its completion
+//! joins one queue shared by all controllers, in the order the arbitration of the submission queues gives (`cs_reschedule`),
+//! and `cs_task` posts the completions from the head.  Abort takes a queued Execute out.  [`Ssd::cs_hold_engine`] holds the
+//! queue (tests stack commands with it and read the order with [`Ssd::cs_queue`]).  Nothing here takes modelled time.
 //!
 //! Everything here exists from NVMe revision 2.0 on (`NvmeVersion::V2_0`).
 
@@ -34,7 +34,7 @@ use core::cell::{Cell, RefCell};
 use crate::config::*;
 use crate::nvme::*;
 use crate::system::Ssd;
-use crate::time::{now_ns, sleep_until_ns};
+use crate::time::now_ns;
 use crate::types::*;
 
 /// The memory a program sees: byte addressable, offsets from 0.
@@ -130,9 +130,8 @@ pub struct CsStats {
     /// Execute Program commands that ran a program, and how many of them faulted (bad access, endless loop).
     pub executes: u64,
     pub faults: u64,
-    /// Steps run and compute-engine time used (setup + steps).
+    /// Steps run.
     pub steps: u64,
-    pub engine_ns: u64,
     /// Subsystem Local Memory commands and the bytes they moved (a Copy counts its bytes once).
     pub slm_reads: u64,
     pub slm_writes: u64,
@@ -143,13 +142,12 @@ pub struct CsStats {
 
 /// Controller state of the computational command sets.  All of it is volatile:
 /// programs, range sets, activation and SLM contents are lost at power-on reset.
-/// An Execute whose program has run (its effects are on the memory) and whose completion is posted at `end`.  The worker that took the command is
-/// already free; `cs_task` posts the completion, and Abort can cancel it before then.
+/// An Execute whose program has run (its effects are on the memory) and whose completion waits in the engine's queue.  The worker
+/// that took the command is already free; `cs_task` posts the completion, and Abort can cancel it before then.
 pub struct Parked {
     pub sqe: Sqe,
-    /// When the compute engine started and finishes this program.
-    pub start: u64,
-    pub end: u64,
+    /// Aborted: posted next (with Command Abort Requested), even while the engine is held.
+    pub aborted: bool,
     pub status: Status,
     pub value: u64,
     pub pind: usize,
@@ -162,24 +160,27 @@ pub struct Parked {
     pub weights: [u32; 3],
 }
 
+/// The compute engine's VM backend, by name (the shell's `compute`): what runs downloaded programs.  Device-defined programs are native
+/// code in every build.
+pub const ENGINE_BACKEND: &str = if cfg!(feature = "cs-ebpf") { "eBPF interpreter (src/cmdset/cs/ebpf.rs)" } else { "none: device-defined programs only (feature cs-ebpf is off)" };
+
 /// `do_execute` returns this completion time when it has parked the command (the caller must not complete it).
 pub(crate) const PARKED: u64 = u64::MAX;
 
 pub struct CsState {
-    /// Programs that have run and are waiting for their completion time.
+    /// Programs that have run, their completions in the order the engine posts them.
     pub parked: RefCell<Vec<Parked>>,
+    /// The engine is held: nothing is posted from the queue but aborted commands (`Ssd::cs_hold_engine`).
+    pub hold: Cell<bool>,
     /// One wake-up signal per controller (each has its own `cs_task`).
     pub park_sig: [embassy_sync::signal::Signal<crate::fw::Rm, ()>; crate::subsystem::MAX_CONTROLLERS],
     /// The queue (controller, qid) whose program started last: round robin goes on from there.
     pub last_q: Cell<(usize, u16)>,
-    /// Scratch for `cs_reschedule` (kept so that it allocates only while it grows).
-    pub scratch: RefCell<Vec<usize>>,
+    /// Scratch for `cs_reschedule`: the entries left to place, and the new order (kept so that it allocates only while they grow).
+    pub scratch: RefCell<[Vec<usize>; 2]>,
     pub programs: RefCell<Vec<ProgramSlot>>,
     pub sets: RefCell<SmallVec<RangeSet, CP_MAX_RANGE_SETS>>,
     pub slm: RefCell<Vec<u8>>,
-    /// Compute engine / SLM busy-until timelines (ns).
-    pub cp_busy: Cell<u64>,
-    pub slm_busy: Cell<u64>,
     /// Host scratch buffer for the convenience API.
     pub host_buf: Cell<Option<u64>>,
     pub stats: Cell<CsStats>,
@@ -202,14 +203,13 @@ impl CsState {
         }
         CsState {
             parked: RefCell::new(Vec::new()),
+            hold: Cell::new(false),
             park_sig: core::array::from_fn(|_| embassy_sync::signal::Signal::new()),
             last_q: Cell::new((0, 0)),
-            scratch: RefCell::new(Vec::new()),
+            scratch: RefCell::new([Vec::new(), Vec::new()]),
             programs: RefCell::new(programs),
             sets: RefCell::new(SmallVec::new()),
             slm: RefCell::new(vec![0; if cfg!(feature = "cs") { SLM_SIZE } else { 0 }]), // not allocated without the feature
-            cp_busy: Cell::new(0),
-            slm_busy: Cell::new(0),
             host_buf: Cell::new(None),
             stats: Cell::new(CsStats::default()),
             #[cfg(feature = "cs-ebpf")]
@@ -988,14 +988,6 @@ impl Ssd {
 use crate::controller::fw::{fail, IoRes};
 
 impl Ssd {
-    /// Completion time of an SLM access of `bytes` (the memory serves one access at a time).
-    pub(crate) fn slm_time(&self, bytes: u64) -> u64 {
-        let start = now_ns().max(self.nvme.cs.slm_busy.get());
-        let end = start + SLM_SETUP_NS + crate::config::model(bytes * 1000 / SLM_BYTES_PER_US);
-        self.nvme.cs.slm_busy.set(end);
-        end
-    }
-
     /// Execute Program (CSI 04h, opcode 01h).
     pub(crate) async fn do_execute(&self, id: usize, sqe: &Sqe) -> IoRes {
         let c = &sqe.cdw;
@@ -1088,75 +1080,81 @@ impl Ssd {
             Ok((_, s)) | Err(s) => s,
         };
 
-        // The single compute engine serialises programs.
-        let start = now_ns().max(self.nvme.cs.cp_busy.get());
-        let end = start + CP_SETUP_NS + steps * CP_STEP_NS;
-        self.nvme.cs.cp_busy.set(end);
         self.nvme.cs.count(|s| {
             s.executes += 1;
             s.faults += outcome.is_err() as u64;
             s.steps += steps;
-            s.engine_ns += end - start;
         });
-        // The program has run; the worker is not held while the engine is "busy": the completion is parked until `end` (`cs_task`).
+        // The program has run; the worker is not held: the completion joins the engine's queue (`cs_task`).
         let (status, value) = match outcome {
             Ok((v, _)) => (Status::Success, v),
             // a faulting program (bad access, endless loop) fails the command
             Err(_) => (Status::Other(NvmeStatus::INTERNAL_ERROR), 0),
         };
         let (class, weights) = self.cs_class(sqe.qid);
-        self.nvme.cs.parked.borrow_mut().push(Parked { sqe: *sqe, start, end, status, value, pind, rsid, cix: self.cix, class, weights });
-        self.cs_reschedule(); // a program that has not started yet may be overtaken by this one
+        self.nvme.cs.parked.borrow_mut().push(Parked { sqe: *sqe, aborted: false, status, value, pind, rsid, cix: self.cix, class, weights });
+        self.cs_reschedule(); // the arbitration may put it ahead of what is queued
         (Status::Success, PARKED, 0)
     }
 
-    /// Posts the completions of Execute commands whose programs have finished (or were aborted).
+    /// Posts the completions of this controller's Execute commands: an aborted one at once, the others from the head of the engine's
+    /// queue unless the engine is held.
     pub async fn cs_task(&self) -> core::convert::Infallible {
-        use embassy_futures::select::select;
         loop {
-            let now = now_ns();
-            let due = {
-                let mut p = self.nvme.cs.parked.borrow_mut();
-                let first = p.iter().enumerate().filter(|(_, e)| e.cix == self.cix && e.end <= now).min_by_key(|(_, e)| e.end).map(|(i, _)| i);
-                first.map(|i| p.remove(i))
+            let next = {
+                let cs = &self.nvme.cs;
+                let mut p = cs.parked.borrow_mut();
+                let i = p.iter().position(|e| e.cix == self.cix && e.aborted).or_else(|| (!cs.hold.get() && p.first().is_some_and(|e| e.cix == self.cix)).then_some(0));
+                i.map(|i| p.remove(i))
             };
-            if let Some(e) = due {
-                {
-                    let mut progs = self.nvme.cs.programs.borrow_mut();
-                    progs[e.pind].running = progs[e.pind].running.saturating_sub(1);
-                }
-                if e.rsid != 0 {
-                    if let Some(s) = self.nvme.cs.sets.borrow_mut().iter_mut().find(|s| s.rsid == e.rsid) {
-                        s.running = s.running.saturating_sub(1);
-                    }
-                }
-                self.complete_r(&e.sqe, e.status, e.end, e.value).await;
+            let Some(e) = next else {
+                self.nvme.cs.park_sig[self.cix].wait().await;
                 continue;
+            };
+            if !e.aborted {
+                self.nvme.cs.last_q.set((e.cix, e.sqe.qid)); // round robin goes on after this queue
             }
-            let next = self.nvme.cs.parked.borrow().iter().filter(|e| e.cix == self.cix).map(|e| e.end).min();
-            match next {
-                None => self.nvme.cs.park_sig[self.cix].wait().await,
-                Some(t) => {
-                    select(sleep_until_ns(t), self.nvme.cs.park_sig[self.cix].wait()).await;
+            {
+                let mut progs = self.nvme.cs.programs.borrow_mut();
+                progs[e.pind].running = progs[e.pind].running.saturating_sub(1);
+            }
+            if e.rsid != 0 {
+                if let Some(s) = self.nvme.cs.sets.borrow_mut().iter_mut().find(|s| s.rsid == e.rsid) {
+                    s.running = s.running.saturating_sub(1);
                 }
             }
+            for s in self.nvme.cs.park_sig.iter() {
+                s.signal(()); // the head moved: it may be another controller's
+            }
+            self.complete_r(&e.sqe, e.status, now_ns(), e.value).await;
         }
     }
 
-    /// Abort of an Execute whose program is still on the compute engine (or queued behind it).  Its effects on the memory stay (the program
-    /// ran when it was dispatched); the command completes with Command Abort Requested now.  False: no such command (or it is already done).
+    /// Abort of an Execute still in the engine's queue.  Its effects on the memory stay (the program ran when it was dispatched); the
+    /// command completes with Command Abort Requested now.  False: no such command (or it is already done).
     pub(crate) fn cs_abort(&self, sqid: u16, cid: u16) -> bool {
-        let now = now_ns();
         let mut p = self.nvme.cs.parked.borrow_mut();
-        let Some(e) = p.iter_mut().find(|e| e.cix == self.cix && e.sqe.qid == sqid && e.sqe.cid == cid && e.end > now) else { return false };
-        // the engine is given back, and what was queued behind it moves up
-        e.start = e.start.min(now);
-        e.end = now;
+        let Some(e) = p.iter_mut().find(|e| e.cix == self.cix && e.sqe.qid == sqid && e.sqe.cid == cid && !e.aborted) else { return false };
+        e.aborted = true;
         e.status = Status::Other(NvmeStatus::ABORT_REQUESTED);
         e.value = 0;
         drop(p);
-        self.cs_reschedule();
+        self.nvme.cs.park_sig[self.cix].signal(());
         true
+    }
+
+    /// Hold the compute engine (`true`): Execute commands still run when dispatched, but their completions stay queued until it is released.
+    /// For tests and the shell: stack commands, look at the order ([`Ssd::cs_queue`]), abort one.
+    pub fn cs_hold_engine(&self, hold: bool) {
+        self.nvme.cs.hold.set(hold);
+        for s in self.nvme.cs.park_sig.iter() {
+            s.signal(());
+        }
+    }
+
+    /// The engine's queue, in the order the completions will be posted: (controller slot, submission queue, command id).
+    pub fn cs_queue(&self) -> Vec<(usize, u16, u16)> {
+        self.nvme.cs.parked.borrow().iter().filter(|e| !e.aborted).map(|e| (e.cix, e.sqe.qid, e.sqe.cid)).collect()
     }
 
     /// Arbitration class and weights of submission queue `qid` of this controller: (0, _) in round robin mode and for urgent queues.
@@ -1178,26 +1176,18 @@ impl Ssd {
         }
     }
 
-    /// Put the programs that have not started on the compute engine in the order the arbitration of the queues they came through gives, and
-    /// give them their times again (each keeps its length).  The effects of a program are on the memory from its dispatch, as before: what
-    /// the arbitration decides is when each one *completes*.
+    /// Put the queued completions in the order the arbitration of the queues they came through gives.
     ///
     /// Order: urgent queues first; then, in weighted round robin, `HPW+1` programs of the high class, `MPW+1` of the medium and `LPW+1` of the low
     /// per round (an empty class gives up its turn); within a class (and in plain round robin, where there is one class) the queues take turns, one
-    /// program each, going on after the queue that started last.  A queue's own programs stay in order.
+    /// program each, going on after the queue whose program was posted last.  A queue's own programs stay in order.
     pub(crate) fn cs_reschedule(&self) {
         let cs = &self.nvme.cs;
-        let now = now_ns();
         let mut p = cs.parked.borrow_mut();
-        // what has started (or finished) is not moved; the engine is free for the rest from the end of those, and not before now
-        let floor = p.iter().filter(|e| e.start <= now).map(|e| e.end).max().unwrap_or(0).max(now);
-        let mut left = core::mem::take(&mut *cs.scratch.borrow_mut());
+        let [mut left, mut order] = core::mem::take(&mut *cs.scratch.borrow_mut());
         left.clear();
-        left.extend((0..p.len()).filter(|&i| p[i].start > now));
-        if let Some(e) = p.iter().filter(|e| e.start <= now).max_by_key(|e| e.start) {
-            cs.last_q.set((e.cix, e.sqe.qid));
-        }
-        let mut t = floor;
+        left.extend(0..p.len());
+        order.clear();
         let (mut cls, mut credit) = (1usize, 0u32);
         let mut last = cs.last_q.get();
         while !left.is_empty() {
@@ -1222,29 +1212,39 @@ impl Ssd {
                 }
             };
             // round robin among the queues of the class: the first queue after `last` (in controller, queue order) that has a program waiting
-            let key = |p: &[Parked], i: usize| (p[i].cix, p[i].sqe.qid);
+            let key = |i: usize| (p[i].cix, p[i].sqe.qid);
             let pick = left
                 .iter()
                 .copied()
                 .filter(|&i| p[i].class == class)
                 .min_by_key(|&i| {
-                    let k = key(&p, i);
+                    let k = key(i);
                     // queues after `last` come first, then the ones up to and including it; ties (the same queue) keep arrival order
                     (k <= last, k, i)
                 })
                 .unwrap();
             left.retain(|&i| i != pick);
-            let d = p[pick].end - p[pick].start;
-            p[pick].start = t;
-            p[pick].end = t + d;
-            t += d;
-            last = key(&p, pick);
+            last = key(pick);
+            order.push(pick);
         }
-        cs.cp_busy.set(t);
+        // permute the queue into that order in place (entry k becomes the old entry order[k]), one cycle at a time, marking the placed
+        // positions with usize::MAX: no allocation per Execute
+        for start in 0..order.len() {
+            let mut j = start;
+            while order[j] != usize::MAX {
+                let src = order[j];
+                order[j] = usize::MAX;
+                if src == start {
+                    break; // the entry that started the cycle has travelled to j
+                }
+                p.swap(j, src);
+                j = src;
+            }
+        }
         drop(p);
-        *cs.scratch.borrow_mut() = left;
+        *cs.scratch.borrow_mut() = [left, order];
         for s in cs.park_sig.iter() {
-            s.signal(()); // the times changed: every controller's cs_task looks again
+            s.signal(()); // the order changed: every controller's cs_task looks again
         }
     }
 
@@ -1272,7 +1272,6 @@ impl Ssd {
                     s.slm_reads += 1;
                     s.slm_bytes += len as u64;
                 });
-                sleep_until_ns(self.slm_time(len as u64)).await;
                 if let Err(s) = self.dma_out(id, sqe, len).await {
                         return (s, 0, 0);
                 }
@@ -1293,7 +1292,7 @@ impl Ssd {
                     s.slm_writes += 1;
                     s.slm_bytes += len as u64;
                 });
-                (Status::Success, self.slm_time(len as u64), 0)
+                (Status::Success, now_ns(), 0)
             }
             Op::MemFill => {
                 if !in_range(sb, len) {
@@ -1308,7 +1307,7 @@ impl Ssd {
                     s.slm_fills += 1;
                     s.slm_bytes += len as u64;
                 });
-                (Status::Success, self.slm_time(len as u64), 0)
+                (Status::Success, now_ns(), 0)
             }
             _ => self.do_slm_copy(id, sqe).await,
         }
@@ -1369,7 +1368,7 @@ impl Ssd {
             s.slm_copies += 1;
             s.slm_bytes += total;
         });
-        (Status::Success, self.slm_time(2 * total), 0) // read + write
+        (Status::Success, now_ns(), 0)
     }
 }
 

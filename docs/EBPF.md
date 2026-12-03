@@ -23,7 +23,7 @@ command. Pointers are virtual addresses in four windows, every access range-chec
 | stack | `0x4000_0000_0000` | read/write | 512 bytes, R10 = top |
 
 A fault (out of bounds, bad helper argument) or running past the step limit (`CP_MAX_STEPS`) fails the command;
-the engine stays usable. Execution time is `CP_SETUP_NS + steps * CP_STEP_NS`, bulk helpers cost one step per 8 bytes.
+the engine stays usable. Steps are counted (`cs_stats().steps`); bulk helpers cost one step per 8 bytes.
 
 ## Verifier
 

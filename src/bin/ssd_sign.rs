@@ -17,9 +17,9 @@
 //!
 //! The signature covers the image and the SVN (`src/hw/rot.rs`); the scheme is written from memory of RFC 8554 and matches RFC 8554 Appendix F test case 2 (`tests/rot_tests.rs`, docs/OTP_ROT.md); the other vectors were not available.
 
-use ssd_dma_fw_embassy::fwupdate::{build_fw_image, parse_fw_image};
-use ssd_dma_fw_embassy::rot::lms::LmsKey;
-use ssd_dma_fw_embassy::rot::{lms_verify, sha256, LMS_PUBKEY_LEN, LMS_SIG_LEN, TRAILER_LEN};
+use nvme_rs::fwupdate::{build_fw_image, parse_fw_image};
+use nvme_rs::rot::lms::LmsKey;
+use nvme_rs::rot::{lms_verify, sha256, LMS_PUBKEY_LEN, LMS_SIG_LEN, TRAILER_LEN};
 use std::io::{Read, Write};
 
 fn hex(b: &[u8]) -> String {

@@ -3,13 +3,13 @@
 //! Run:  cargo test --release --features sim --test nvmerdma_tests
 
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::fabrics::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::nvmerdma::*;
-use ssd_dma_fw_embassy::regs::*;
-use ssd_dma_fw_embassy::time::now_ns;
-use ssd_dma_fw_embassy::Ssd;
+use nvme_rs::config::*;
+use nvme_rs::fabrics::*;
+use nvme_rs::nvme::*;
+use nvme_rs::nvmerdma::*;
+use nvme_rs::regs::*;
+use nvme_rs::time::now_ns;
+use nvme_rs::Ssd;
 
 mod common;
 use common::run;
@@ -429,7 +429,7 @@ fn receive_queue_credit_runs_out() {
         for cid in 100..(100 + AERL as u16 + 2) {
             ssd.rdma_send(qp, &rdma_capsule(&sqe_admin(OP_ASYNC_EVENT_REQUEST, cid, 0, 0, 0, 0, true), &[])).await.unwrap();
         }
-        ssd_dma_fw_embassy::time::sleep_ns(1_000_000).await;
+        nvme_rs::time::sleep_ns(1_000_000).await;
         let mut limited = 0;
         while let Some(r) = ssd.rdma_poll(qp).await.unwrap() {
             assert_eq!(r.status, st(NvmeStatus::AER_LIMIT));

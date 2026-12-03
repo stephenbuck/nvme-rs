@@ -62,7 +62,7 @@ other hard dependency (all 54 build), but a few features are useless without a p
 **Profiles.**  Features are additive, so a profile is a named list you enable with the defaults turned off:
 
 ```toml
-ssd-dma-fw-embassy = { version = "0.1", default-features = false, features = ["enterprise"] }
+nvme-rs = { version = "0.1", default-features = false, features = ["enterprise"] }
 ```
 
 | profile | contents |
@@ -85,7 +85,7 @@ test target and runs the ones that fit; it was **not** run, only compiled.
 `nsmgmt` (Namespace Management / Attachment), `format`, `firmware` (download / commit), `sanitize`, `selftest`, `directives`,
 `dbbuf`, `virt`, `migration`, `lockdown`, `lbastatus`, `telemetry`, `timestamp`, `keepalive`, `hctm`, `apst`, `ratelimit`,
 `compare`, `write-uncorrectable`, `dsm`, `write-zeroes`, `verify`, `copy`, `fused` (needs `compare`), `errrec`, `idlists`,
-`logpages`, `featmisc` (feature IDs 11h, 13h-15h, 17h-1Ch, 1Fh) are all in `default`.  Switched off, each removes its opcodes
+`logpages` are all in `default`.  The miscellaneous feature IDs (11h, 13h-15h, 17h-1Ch, 1Fh) are always built and always on.  Switched off, each removes its opcodes
 (Invalid Opcode), feature IDs (Invalid Field), log pages (Invalid Log Page), Identify CNS values, and its Identify Controller /
 Namespace bits (OACS, ONCS, LPA, CTRATT, FUSES, SANICAP, NSFEAT, EDSTT, HCTMA, APSTA, KAS), and the entries in the Commands
 Supported and Effects, Supported Log Pages and Feature Effects logs (`src/controller/optional.rs`).  The code stays compiled.

@@ -3,10 +3,10 @@
 //! Run:  cargo test --release --features sim --test sgl_tests
 
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::sgl::*;
-use ssd_dma_fw_embassy::{Op, Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::nvme::*;
+use nvme_rs::sgl::*;
+use nvme_rs::{Op, Ssd, Status};
 
 mod common;
 use common::run;
@@ -212,7 +212,7 @@ fn segment_entries_are_checked_like_the_first_descriptor() {
 fn too_many_pieces_is_refused_and_the_pool_is_whole_again() {
     let ssd = Ssd::new();
     run(&ssd, async {
-        let max = ssd_dma_fw_embassy::prp::PAGELIST_MAX_SEGS;
+        let max = nvme_rs::prp::PAGELIST_MAX_SEGS;
         let pages = ssd.host_alloc_pages(max + 9); // descending addresses: never adjacent
         // exactly the limit: 32 pieces of 128 bytes make one 4096 byte block
         let ok: Vec<(u64, u32)> = pages[..max].iter().map(|&p| (p, (PAGE_SIZE / max) as u32)).collect();

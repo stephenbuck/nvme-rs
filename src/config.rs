@@ -3,6 +3,14 @@
 //! Edit the constants to emulate a different drive class.  All times are in
 //! nanoseconds of *virtual* time (see [`crate::sim`]).
 
+// ---- identity --------------------------------------------------------------
+
+/// The product: what the firmware calls itself (the shell's banner and `config`).
+pub const PRODUCT_NAME: &str = "ssd-dma-fw";
+/// The model number hosts see: Identify Controller MN (bytes 24..64, at most 40 ASCII characters, space padded).
+pub const MODEL_NUMBER: &str = "Embassy NVMe SSD Emulator";
+const _: () = assert!(MODEL_NUMBER.len() <= 40, "Identify MN is 40 bytes");
+
 // ---- NAND geometry --------------------------------------------------------
 //
 // Size sets (cargo features `size-tiny` for the RP2040 / RP2350 without PSRAM, `size-psram` for a board with a few MiB of RAM, docs/RP2040.md): the geometry,
@@ -181,12 +189,6 @@ pub const CP_MAX_PROGRAM_BYTES: usize = 16 * 1024;
 pub const CP_LOAD_GRANULARITY_LOG2: u8 = 2;
 /// A program that runs more than this many VM steps is aborted.
 pub const CP_MAX_STEPS: u64 = 2_000_000;
-/// Compute engine timing: launch overhead and time per executed step (50 MIPS core).
-pub const CP_SETUP_NS: u64 = model(2_000);
-pub const CP_STEP_NS: u64 = model(20);
-/// Subsystem local memory timing: access overhead and bandwidth (8 GB/s).
-pub const SLM_SETUP_NS: u64 = model(1_000);
-pub const SLM_BYTES_PER_US: u64 = 8_000;
 /// Largest SLM Read/Write/Copy, Execute Program data buffer (one staging buffer).
 pub const SLM_MAX_XFER: usize = MAX_XFER_BLOCKS * PAGE_SIZE;
 /// Memory Copy: maximum source ranges per command.

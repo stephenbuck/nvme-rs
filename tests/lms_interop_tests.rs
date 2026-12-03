@@ -10,8 +10,8 @@
 use lms_signature::lms::{LmsSha256M32H5, Signature, SigningKey, VerifyingKey};
 use lms_signature::ots::LmsOtsSha256N32W8;
 use signature::{RandomizedSignerMut, Verifier};
-use ssd_dma_fw_embassy::rot::lms::LmsKey;
-use ssd_dma_fw_embassy::rot::{lms_verify, LMS_PUBKEY_LEN, LMS_SIG_LEN};
+use nvme_rs::rot::lms::LmsKey;
+use nvme_rs::rot::{lms_verify, LMS_PUBKEY_LEN, LMS_SIG_LEN};
 
 type Mode = LmsSha256M32H5<LmsOtsSha256N32W8>;
 

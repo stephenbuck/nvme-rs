@@ -7,12 +7,12 @@
 //! (add `-- --test-threads=4` on small machines: each test owns a ~36 MiB drive)
 
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::dma_hw::{GST_READY, IRQ_DONE, IRQ_ERR};
-use ssd_dma_fw_embassy::ftl::Ftl;
-use ssd_dma_fw_embassy::nand::{ppn_to_gb, Nand};
-use ssd_dma_fw_embassy::workload::{self, WlCfg};
-use ssd_dma_fw_embassy::{Op, Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::dma_hw::{GST_READY, IRQ_DONE, IRQ_ERR};
+use nvme_rs::ftl::Ftl;
+use nvme_rs::nand::{ppn_to_gb, Nand};
+use nvme_rs::workload::{self, WlCfg};
+use nvme_rs::{Op, Ssd, Status};
 
 // ---- helpers ---------------------------------------------------------------
 

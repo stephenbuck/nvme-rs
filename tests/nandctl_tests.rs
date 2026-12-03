@@ -3,12 +3,12 @@
 //!
 //! Run:  cargo test --release --features sim --test nandctl_tests
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::ftl::Ftl;
-use ssd_dma_fw_embassy::nand::NandStatus;
-use ssd_dma_fw_embassy::nand_driver::NandDriver;
-use ssd_dma_fw_embassy::nandctl::*;
-use ssd_dma_fw_embassy::onfi::*;
+use nvme_rs::config::*;
+use nvme_rs::ftl::Ftl;
+use nvme_rs::nand::NandStatus;
+use nvme_rs::nand_driver::NandDriver;
+use nvme_rs::nandctl::*;
+use nvme_rs::onfi::*;
 
 mod common;
 use common::bo;
@@ -47,7 +47,7 @@ fn prog(c: &mut NandCtl<SimChip>, gb: usize, p: usize, tag: u32) -> NandStatus {
     bo(c.program(ppn(gb, p), &page(tag), tag, 1000 + tag as u64))
 }
 
-fn read(c: &mut NandCtl<SimChip>, gb: usize, p: usize) -> (Vec<u8>, ssd_dma_fw_embassy::nand::ReadResult) {
+fn read(c: &mut NandCtl<SimChip>, gb: usize, p: usize) -> (Vec<u8>, nvme_rs::nand::ReadResult) {
     let mut b = vec![0u8; PAGE_SIZE];
     let r = bo(c.read(ppn(gb, p), &mut b));
     (b, r)
@@ -396,10 +396,10 @@ fn an_ftl_runs_on_the_controller_with_errors_and_remounts_after_a_power_cut() {
 
 #[test]
 fn the_whole_firmware_runs_on_the_nand_controller() {
-    use ssd_dma_fw_embassy::{Ssd, Status};
-    use ssd_dma_fw_embassy::NvmeVersion;
+    use nvme_rs::{Ssd, Status};
+    use nvme_rs::NvmeVersion;
     let c = NandCtl::attach(chips(VENDOR_A, 31, &[7])).unwrap();
-    let ssd = Ssd::with_media(ssd_dma_fw_embassy::media::AnyMedia::other(Ftl::new(c)), NvmeVersion::default());
+    let ssd = Ssd::with_media(nvme_rs::media::AnyMedia::other(Ftl::new(c)), NvmeVersion::default());
     common::run(&ssd, async {
         let hb = ssd.host_alloc(8 * PAGE_SIZE);
         for round in 0..30u8 {

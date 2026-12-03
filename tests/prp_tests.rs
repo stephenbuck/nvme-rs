@@ -4,12 +4,12 @@
 //! Run:  cargo test --release --features sim --test prp_tests
 
 
-use ssd_dma_fw_embassy::config::*;
+use nvme_rs::config::*;
 #[cfg(all(feature = "kv", feature = "zns"))]
-use ssd_dma_fw_embassy::kv::kv_cdw;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::prp::*;
-use ssd_dma_fw_embassy::{AdminCmd, NvmeVersion, Op, Ssd, Status};
+use nvme_rs::kv::kv_cdw;
+use nvme_rs::nvme::*;
+use nvme_rs::prp::*;
+use nvme_rs::{AdminCmd, NvmeVersion, Op, Ssd, Status};
 
 mod common;
 use common::run;

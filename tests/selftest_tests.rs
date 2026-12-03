@@ -3,10 +3,10 @@
 //! Run:  cargo test --release --features sim --test selftest_tests
 
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::selftest::*;
-use ssd_dma_fw_embassy::{Op, Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::nvme::*;
+use nvme_rs::selftest::*;
+use nvme_rs::{Op, Ssd, Status};
 
 mod common;
 use common::run;

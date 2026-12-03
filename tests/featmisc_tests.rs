@@ -3,19 +3,19 @@
 //!
 //! Run:  cargo test --release --features sim --test featmisc_tests
 
-use ssd_dma_fw_embassy::admin::{is_misc_fid, MISC_FIDS};
-use ssd_dma_fw_embassy::eg_event::*;
-use ssd_dma_fw_embassy::iocs_profile::*;
-use ssd_dma_fw_embassy::lba_status_attrs::*;
-use ssd_dma_fw_embassy::nops::*;
-use ssd_dma_fw_embassy::ns_label::*;
-use ssd_dma_fw_embassy::performance::*;
-use ssd_dma_fw_embassy::plm::*;
-use ssd_dma_fw_embassy::power_loss::*;
-use ssd_dma_fw_embassy::sanitize_config::*;
-use ssd_dma_fw_embassy::spinup::*;
-use ssd_dma_fw_embassy::nvme::CW_SPARE;
-use ssd_dma_fw_embassy::{sim, AdminCmd, NvmeStatus, Ssd};
+use nvme_rs::admin::{is_misc_fid, MISC_FIDS};
+use nvme_rs::eg_event::*;
+use nvme_rs::iocs_profile::*;
+use nvme_rs::lba_status_attrs::*;
+use nvme_rs::nops::*;
+use nvme_rs::ns_label::*;
+use nvme_rs::performance::*;
+use nvme_rs::plm::*;
+use nvme_rs::power_loss::*;
+use nvme_rs::sanitize_config::*;
+use nvme_rs::spinup::*;
+use nvme_rs::nvme::CW_SPARE;
+use nvme_rs::{sim, AdminCmd, NvmeStatus, Ssd};
 
 const SET: u32 = 1; // NVM set 1, endurance group 1
 

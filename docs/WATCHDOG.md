@@ -24,10 +24,10 @@ its gate (`|| GRAPH.all_fresh()`) holds.  Stopping the node stops the feeding: u
 ```rust
 // embassy-stm32
 struct Iwdg(embassy_stm32::wdg::IndependentWatchdog<'static, embassy_stm32::peripherals::IWDG1>);
-impl ssd_dma_fw_embassy::watchdog::Watchdog for Iwdg { fn feed(&mut self) { self.0.pet(); } }
+impl nvme_rs::watchdog::Watchdog for Iwdg { fn feed(&mut self) { self.0.pet(); } }
 // embassy-rp
 struct Wdt(embassy_rp::watchdog::Watchdog);
-impl ssd_dma_fw_embassy::watchdog::Watchdog for Wdt { fn feed(&mut self) { self.0.feed(); } }
+impl nvme_rs::watchdog::Watchdog for Wdt { fn feed(&mut self) { self.0.feed(); } }
 ```
 Start the peripheral (`IndependentWatchdog::new(p.IWDG1, 2_000_000)` / `Watchdog::start(Duration)`) before spawning the feeder and
 choose a timeout well above `WD_PERIOD_NS` and the longest legitimate pause of the executor. Whether the watchdog keeps running in

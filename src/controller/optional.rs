@@ -36,7 +36,6 @@ pub const fn fid_enabled(fid: u8) -> bool {
         crate::power::FID_APST => cfg!(feature = "apst"),
         crate::ratelimit::FID_RATE_LIMIT => cfg!(feature = "ratelimit"),
         crate::errrec::FID_LBA_RANGE_TYPE | crate::errrec::FID_ERROR_RECOVERY | crate::errrec::FID_READ_RECOVERY_LEVEL => cfg!(feature = "errrec"),
-        f if crate::admin::is_misc_fid(f) => cfg!(feature = "featmisc"),
         #[cfg(feature = "fdp")]
         f if crate::fdp::is_fdp_fid(f) => true,
         #[cfg(not(feature = "fdp"))]

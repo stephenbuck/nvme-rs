@@ -3,12 +3,12 @@
 //! Run:  cargo test --release --features sim,pciem --test pciem_tests
 
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::pciem::*;
-use ssd_dma_fw_embassy::fabrics::SUBNQN;
-use ssd_dma_fw_embassy::regs::*;
-use ssd_dma_fw_embassy::time::sleep_ns;
-use ssd_dma_fw_embassy::Ssd;
+use nvme_rs::config::*;
+use nvme_rs::pciem::*;
+use nvme_rs::fabrics::SUBNQN;
+use nvme_rs::regs::*;
+use nvme_rs::time::sleep_ns;
+use nvme_rs::Ssd;
 
 const HBASE: u64 = 0x1_0000_0000;
 const ASQ: u64 = HBASE + 0x1000;

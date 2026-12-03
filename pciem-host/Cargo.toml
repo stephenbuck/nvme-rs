@@ -7,7 +7,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-ssd-dma-fw-embassy = { path = "..", features = ["sim", "pciem-linux"] }
+nvme-rs = { path = "..", features = ["sim", "pciem-linux"] }
 # real wall-clock time for the firmware's timers (the crate's own `sim` clock is virtual)
 embassy-time = { version = "0.5", features = ["std", "generic-queue-8"] }
 embassy-futures = "0.1"

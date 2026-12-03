@@ -62,7 +62,6 @@ Request: minimize firmware code size, including "move test-only functions (e.g. 
 | hctm | -264 |
 | migration | -336 |
 | directives | -352 |
-| featmisc | -456 |
 (Sorted by saving.  Features under about +300 B are lost in noise; negatives are inlining side effects, not real growth.)
 
 Symbol view (largest items, `nm --size-sort`): two **async state machines dominate**, `admin_process` (~104 KB) and `process` (the I/O command path, ~50 KB).  They are huge because every admin or I/O opcode's

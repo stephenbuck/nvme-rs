@@ -24,10 +24,10 @@ use embedded_alloc::LlffHeap as Heap;
 use panic_probe as _;
 use static_cell::StaticCell;
 
-use ssd_dma_fw_embassy::ftl::Ftl;
-use ssd_dma_fw_embassy::nor_nand::{HalNor, NorNand, NOR_NAND_BYTES};
-use ssd_dma_fw_embassy::dma_hw::DmaCopy;
-use ssd_dma_fw_embassy::{tasks, NvmeVersion, Ssd};
+use nvme_rs::ftl::Ftl;
+use nvme_rs::nor_nand::{HalNor, NorNand, NOR_NAND_BYTES};
+use nvme_rs::dma_hw::DmaCopy;
+use nvme_rs::{tasks, NvmeVersion, Ssd};
 
 #[global_allocator]
 static HEAP: Heap = Heap::empty();
@@ -66,6 +66,9 @@ impl DmaCopy for RpDma {
         // SAFETY: both slices are in SRAM (the bus memory is on the heap), which the DMA reaches, and the transfer is complete when
         // `block_on` returns, before the borrows end.
         embassy_futures::block_on(unsafe { embassy_rp::dma::copy(self.0.reborrow(), src, dst) })
+    }
+    fn name(&self) -> &'static str {
+        "rp2040 DMA channel 0"
     }
 }
 
@@ -112,7 +115,7 @@ async fn main(spawner: Spawner) {
             Ftl::new(NorNand::format(flash, MEDIA_OFFSET).expect("format"))
         }
     };
-    let ssd: &'static Ssd = SSD.init(Ssd::with_media(ssd_dma_fw_embassy::media::AnyMedia::other(ftl), NvmeVersion::default()));
+    let ssd: &'static Ssd = SSD.init(Ssd::with_media(nvme_rs::media::AnyMedia::other(ftl), NvmeVersion::default()));
     ssd.dma.set_copier(Box::new(RpDma(p.DMA_CH0))); // before the engine tasks run
     tasks::spawn_all(spawner, ssd);
     // the activity LED (GPIO 25): embassy-rp's `Output` is an embedded-hal `OutputPin`, which the LED task drives as it is

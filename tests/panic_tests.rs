@@ -4,9 +4,9 @@
 
 use std::future::Future;
 
-use ssd_dma_fw_embassy::nor::*;
-use ssd_dma_fw_embassy::panicrec::*;
-use ssd_dma_fw_embassy::{sim, Ssd};
+use nvme_rs::nor::*;
+use nvme_rs::panicrec::*;
+use nvme_rs::{sim, Ssd};
 
 const FLASH: usize = 4 * 1024 * 1024 + 4096 * 8; // the NOR layout of the other tests with room above it
 

@@ -4,12 +4,11 @@
 
 use std::future::Future;
 
-use ssd_dma_fw_embassy::compute::*;
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::ebpf::asm::*;
-use ssd_dma_fw_embassy::ebpf::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::{sim, Ssd};
+use nvme_rs::compute::*;
+use nvme_rs::ebpf::asm::*;
+use nvme_rs::ebpf::*;
+use nvme_rs::nvme::*;
+use nvme_rs::{sim, Ssd};
 
 fn run_ssd<R>(ssd: &Ssd, body: impl Future<Output = R>) -> R {
     sim::run(ssd.drive(body))
@@ -510,9 +509,8 @@ fn program_types_log_lists_ebpf() {
     });
 }
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
-fn execution_time_scales_with_steps() {
+fn steps_are_counted() {
     let ssd = Ssd::new();
     run_ssd(&ssd, async {
         ssd.cp_load_program(4, PTYPE_EBPF, None, &encode(&[mov64_imm(0, 1), exit()])).await.unwrap();
@@ -520,12 +518,13 @@ fn execution_time_scales_with_steps() {
         ssd.cp_load_program(5, PTYPE_EBPF, None, &encode(&long)).await.unwrap();
         ssd.cp_activate(4).await.unwrap();
         ssd.cp_activate(5).await.unwrap();
-        let t0 = ssd_dma_fw_embassy::time::now_ns();
+        let s0 = ssd.cs_stats().steps;
         ssd.cp_execute(4, RangeSel::Ranges(&[(0, 8)]), &[], 0, 0).await.unwrap();
-        let t1 = ssd_dma_fw_embassy::time::now_ns();
+        let s1 = ssd.cs_stats().steps;
         ssd.cp_execute(5, RangeSel::Ranges(&[(0, 8)]), &[], 0, 0).await.unwrap();
-        let t2 = ssd_dma_fw_embassy::time::now_ns();
-        assert!((t2 - t1) > (t1 - t0) + 1500 * CP_STEP_NS);
+        let s2 = ssd.cs_stats().steps;
+        assert_eq!(s1 - s0, 2);
+        assert_eq!(s2 - s1, 1 + 1000 * 2 + 1, "mov, then 1000 rounds of sub + jne, then exit");
     });
 }
 

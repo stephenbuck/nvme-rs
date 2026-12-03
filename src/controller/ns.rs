@@ -31,7 +31,6 @@ use core::cell::RefCell;
 use crate::config::*;
 use crate::nvme::*;
 use crate::system::Ssd;
-use crate::time::sleep_until_ns;
 
 /// One allocated NVM namespace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -818,7 +817,7 @@ impl Ssd {
             self.rsv_forget_ns(e.nsid);
         }
         // hold host I/O off and let running commands finish, then deallocate the extents
-        let t = self.drain_for_erase().await;
+        self.drain_for_erase().await;
         if kv.is_some() {
             #[cfg(feature = "nswp")]
             self.nvme.nswp.forget(NSID_KV);
@@ -827,7 +826,6 @@ impl Ssd {
             self.rsv_forget_ns(NSID_KV);
             self.kv_stop().await; // the store forgets every key
         }
-        let mut trimmed = 0u64;
         for (base, n) in removed() {
             self.fw.unpoison(base, n);
         }
@@ -835,9 +833,6 @@ impl Ssd {
             let mut ftl = self.ftl.lock().await;
             for (base, n) in removed() {
                 for l in base..base + n {
-                    if ftl.is_mapped(l as u32) {
-                        trimmed += 1;
-                    }
                     ftl.trim(l as u32);
                 }
             }
@@ -862,7 +857,6 @@ impl Ssd {
                 self.nvme.err.forget_ns(NSID_KV);
             }
         }
-        sleep_until_ns(t + trimmed * TRIM_PER_LBA_NS).await;
         self.nvme.format_busy_clear();
         for e in targets.iter() {
             if e.attach_count() > 0 {

@@ -4,12 +4,12 @@
 
 use std::future::Future;
 
-use ssd_dma_fw_embassy::boot::*;
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::fwupdate::*;
-use ssd_dma_fw_embassy::nor::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::{sim, Ssd};
+use nvme_rs::boot::*;
+use nvme_rs::config::*;
+use nvme_rs::fwupdate::*;
+use nvme_rs::nor::*;
+use nvme_rs::nvme::*;
+use nvme_rs::{sim, Ssd};
 
 fn flash() -> SimNor {
     SimNor::new(4 * 1024 * 1024 + 4096 * 8)

@@ -2,9 +2,9 @@
 //!
 //! Run:  cargo test --release --features sim,shell --test opal_psid_tests
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::opal::*;
-use ssd_dma_fw_embassy::{Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::opal::*;
+use nvme_rs::{Ssd, Status};
 
 mod common;
 use common::run;
@@ -92,7 +92,7 @@ fn block_sid_refuses_sid_until_power_cycle_but_not_psid() {
             ssd.opal_take_ownership(SID).await.unwrap();
             let l = ssd.opal_discovery().await.unwrap();
             assert!(l.sid_owned && !l.sid_blocked);
-            assert_eq!(ssd.opal_block_sid().await, ssd_dma_fw_embassy::nvme::NvmeStatus::SUCCESS);
+            assert_eq!(ssd.opal_block_sid().await, nvme_rs::nvme::NvmeStatus::SUCCESS);
             assert!(ssd.opal_discovery().await.unwrap().sid_blocked);
             // SID authentication is refused, even with the right password, and no try is counted against it
             for _ in 0..TRY_LIMIT + 2 {

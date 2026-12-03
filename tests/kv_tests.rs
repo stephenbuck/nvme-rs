@@ -8,11 +8,11 @@
 
 
 use embassy_futures::join::join;
-use ssd_dma_fw_embassy::compute::{RangeSel, DP_SUM32};
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::kv::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::{Op, Ssd, Status};
+use nvme_rs::compute::{RangeSel, DP_SUM32};
+use nvme_rs::config::*;
+use nvme_rs::kv::*;
+use nvme_rs::nvme::*;
+use nvme_rs::{Op, Ssd, Status};
 
 mod common;
 use common::run;

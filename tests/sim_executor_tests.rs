@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use embassy_time::{Duration, Instant, Timer};
-use ssd_dma_fw_embassy::{sim, Ssd};
+use nvme_rs::{sim, Ssd};
 
 static TICKS: AtomicU64 = AtomicU64::new(0);
 static LAST_US: AtomicU64 = AtomicU64::new(0);

@@ -20,7 +20,7 @@
 //! ```ignore
 //! // host-side simulation (feature "sim")
 //! let ssd = Ssd::new();
-//! ssd_dma_fw_embassy::sim::run(ssd.drive(async {
+//! nvme_rs::sim::run(ssd.drive(async {
 //!     let buf = ssd.host_alloc(4096);
 //!     ssd.host_fill(buf, 4096, 0xAB);
 //!     assert_eq!(ssd.write(100, 1, buf).await, Status::Success);
@@ -52,7 +52,7 @@ pub mod util;
 pub mod wire;
 pub mod heapstat;
 
-// Every module is also available at the crate root (`ssd_dma_fw_embassy::ftl`, `crate::ftl`), whatever directory it lives in.
+// Every module is also available at the crate root (`nvme_rs::ftl`, `crate::ftl`), whatever directory it lives in.
 pub use hw::*;
 pub use transport::*;
 pub use cmdset::*;

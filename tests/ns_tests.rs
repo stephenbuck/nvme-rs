@@ -7,11 +7,11 @@
 use std::future::Future;
 
 use embassy_futures::join::join;
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::nor::*;
-use ssd_dma_fw_embassy::ns::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::{sim, AdminCmd, Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::nor::*;
+use nvme_rs::ns::*;
+use nvme_rs::nvme::*;
+use nvme_rs::{sim, AdminCmd, Ssd, Status};
 
 mod common;
 use common::run;
@@ -265,7 +265,7 @@ fn attach_and_detach_rules() {
 
         // controller lists: must hold controller 0, ascending, non-empty
         assert_eq!(ssd.ns_attach_ids(n, false, &[]).await.unwrap_err(), NvmeStatus::CONTROLLER_LIST_INVALID);
-        assert_eq!(ssd.ns_attach_ids(n, false, &[ssd_dma_fw_embassy::virt::NSEC + 1]).await.unwrap_err(), NvmeStatus::CONTROLLER_LIST_INVALID);
+        assert_eq!(ssd.ns_attach_ids(n, false, &[nvme_rs::virt::NSEC + 1]).await.unwrap_err(), NvmeStatus::CONTROLLER_LIST_INVALID);
         assert_eq!(ssd.ns_attach_ids(n, false, &[0, 0]).await.unwrap_err(), NvmeStatus::CONTROLLER_LIST_INVALID);
         assert_eq!(ssd.ns_attach_ids(n, false, &[1, 0]).await.unwrap_err(), NvmeStatus::CONTROLLER_LIST_INVALID);
         // unallocated, fixed and out of range namespaces
@@ -774,11 +774,11 @@ fn shell_creates_the_key_value_namespace() {
     let ssd = Ssd::new();
     run(&ssd, async {
         let s = ssd.shell_exec("ns").await;
-        assert!(s.contains(&format!("nsid 4  key-value, {KV_CAPACITY} bytes ({})  gen 0", ssd_dma_fw_embassy::kv::KV_BACKEND)), "{s}");
+        assert!(s.contains(&format!("nsid 4  key-value, {KV_CAPACITY} bytes ({})  gen 0", nvme_rs::kv::KV_BACKEND)), "{s}");
         assert!(ssd.shell_exec("ns create 30000 kv").await.contains("create failed: Namespace Identifier Unavailable"), "there is one already");
         assert!(ssd.shell_exec("ns delete 4 confirm").await.contains("deleted namespace 4"));
         let s = ssd.shell_exec("ns create 30000 kv").await;
-        assert!(s.contains(&format!("created key-value namespace 4 (30000 bytes of keys + values, {})", ssd_dma_fw_embassy::kv::KV_BACKEND)), "{s}");
+        assert!(s.contains(&format!("created key-value namespace 4 (30000 bytes of keys + values, {})", nvme_rs::kv::KV_BACKEND)), "{s}");
         assert!(ssd.shell_exec("ns").await.contains("key-value, 30000 bytes"));
         assert!(ssd.shell_exec("kv").await.contains("namespace 4: capacity 30000 bytes"));
     });

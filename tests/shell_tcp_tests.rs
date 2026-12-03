@@ -2,7 +2,7 @@
 //!
 //! Run:  cargo test --release --features sim,shell,tcp --test shell_tcp_tests
 
-use ssd_dma_fw_embassy::{sim, Ssd};
+use nvme_rs::{sim, Ssd};
 
 fn run<R>(ssd: &Ssd, body: impl std::future::Future<Output = R>) -> R {
     sim::run(ssd.drive(body))
@@ -67,8 +67,8 @@ fn discover_lists_the_subsystem_and_connections_are_labelled() {
         // a discovery connection that stays open is labelled
         let c = ssd.tcp_accept();
         ssd.tcp_init(c, false, false, 3).await.unwrap();
-        let data = ssd_dma_fw_embassy::fabrics::connect_data([1; 16], 0xFFFF, ssd_dma_fw_embassy::discovery::DISCOVERY_NQN, "nqn.2024-01.org.example:x");
-        let r = ssd.tcp_exec(c, &ssd_dma_fw_embassy::fabrics::sqe_connect(0, 0, 7, 0), &data, false, false).await.unwrap();
+        let data = nvme_rs::fabrics::connect_data([1; 16], 0xFFFF, nvme_rs::discovery::DISCOVERY_NQN, "nqn.2024-01.org.example:x");
+        let r = ssd.tcp_exec(c, &nvme_rs::fabrics::sqe_connect(0, 0, 7, 0), &data, false, false).await.unwrap();
         assert_eq!(r.status, 0);
         assert!(ssd.shell_exec("tcp").await.contains("discovery"));
         assert!(ssd.shell_exec("tcp selftest confirm").await.contains("discovery log lists the subsystem: ok"));
@@ -77,8 +77,8 @@ fn discover_lists_the_subsystem_and_connections_are_labelled() {
 
 #[test]
 fn host_allow_list_and_digest_policy() {
-    use ssd_dma_fw_embassy::nvme::NvmeStatus;
-    use ssd_dma_fw_embassy::nvmetcp::TcpError;
+    use nvme_rs::nvme::NvmeStatus;
+    use nvme_rs::nvmetcp::TcpError;
     let ssd = Ssd::new();
     run(&ssd, async {
         assert!(ssd.shell_exec("fabrics bogus").await.contains("usage"));

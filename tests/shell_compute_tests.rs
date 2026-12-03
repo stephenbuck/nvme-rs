@@ -2,7 +2,7 @@
 //!
 //! Run:  cargo test --release --features sim,shell --test shell_compute_tests
 
-use ssd_dma_fw_embassy::{sim, Ssd};
+use nvme_rs::{sim, Ssd};
 
 fn run<R>(ssd: &Ssd, body: impl std::future::Future<Output = R>) -> R {
     sim::run(ssd.drive(body))

@@ -9,10 +9,10 @@ use common::bo;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::ftl::Ftl;
-use ssd_dma_fw_embassy::media::Media;
-use ssd_dma_fw_embassy::nor_nand::{BlockingNor, NorFail, NorNand, OpenError, NOR_NAND_BYTES};
+use nvme_rs::config::*;
+use nvme_rs::ftl::Ftl;
+use nvme_rs::media::Media;
+use nvme_rs::nor_nand::{BlockingNor, NorFail, NorNand, OpenError, NOR_NAND_BYTES};
 
 const PG: usize = 256;
 const SEC: usize = 4096;

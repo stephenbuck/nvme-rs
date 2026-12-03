@@ -5,12 +5,12 @@
 
 use std::path::PathBuf;
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::file_drive::*;
-use ssd_dma_fw_embassy::file_otp::OtpFile;
-use ssd_dma_fw_embassy::otp::{BackingError, Lifecycle, OtpBacking, OtpStats, OTP_WORDS};
-use ssd_dma_fw_embassy::zns::ZoneState;
-use ssd_dma_fw_embassy::{sim, NvmeVersion, Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::file_drive::*;
+use nvme_rs::file_otp::OtpFile;
+use nvme_rs::otp::{BackingError, Lifecycle, OtpBacking, OtpStats, OTP_WORDS};
+use nvme_rs::zns::ZoneState;
+use nvme_rs::{sim, NvmeVersion, Ssd, Status};
 
 mod common;
 
@@ -172,13 +172,13 @@ fn the_file_refuses_to_clear_a_blown_fuse() {
 #[cfg(feature = "nor-media")]
 #[test]
 fn smart_and_saved_features_come_back_from_the_nor_file() {
-    use ssd_dma_fw_embassy::file_nor::FileNor;
+    use nvme_rs::file_nor::FileNor;
     let d = Dir::new("nor");
     {
         let ssd = open(&d);
         sim::run(drive_files(&ssd, &d.files(), async {
             // a saved feature (Set Features with the Save bit) is in the NOR file when the command completes
-            let c = ssd.admin(ssd_dma_fw_embassy::AdminCmd::set_features(ssd_dma_fw_embassy::nvme::FID_ASYNC_EVENT_CFG, 0x3, true)).await;
+            let c = ssd.admin(nvme_rs::AdminCmd::set_features(nvme_rs::nvme::FID_ASYNC_EVENT_CFG, 0x3, true)).await;
             assert!(c.status.is_success(), "{:?}", c.status);
             let hb = ssd.host_alloc(PAGE_SIZE);
             ssd.host_fill(hb, PAGE_SIZE, 1);
@@ -188,13 +188,13 @@ fn smart_and_saved_features_come_back_from_the_nor_file() {
         .unwrap()
     }
     let len = std::fs::metadata(&d.files().nor).unwrap().len() as usize;
-    assert_eq!(len, ssd_dma_fw_embassy::file_nor::FILE_NOR_SIZE);
+    assert_eq!(len, nvme_rs::file_nor::FILE_NOR_SIZE);
     let ssd = open(&d);
     sim::run(drive_files(&ssd, &d.files(), async {
         let log = ssd.smart_log(false).await.unwrap();
         assert!(log.host_write_cmds >= 1, "SMART counters were restored: {log:?}");
         assert_eq!(log.unsafe_shutdowns, 0, "the shutdown was clean");
-        let c = ssd.admin(ssd_dma_fw_embassy::AdminCmd::get_features(ssd_dma_fw_embassy::nvme::FID_ASYNC_EVENT_CFG, 0)).await;
+        let c = ssd.admin(nvme_rs::AdminCmd::get_features(nvme_rs::nvme::FID_ASYNC_EVENT_CFG, 0)).await;
         assert_eq!(c.dw0 & 0xFF, 0x3, "the saved feature is back after a restart");
     }))
     .unwrap();
@@ -208,10 +208,10 @@ fn smart_and_saved_features_come_back_from_the_nor_file() {
 #[cfg(feature = "nor-media")]
 #[test]
 fn a_signed_update_survives_a_restart_of_a_secure_drive() {
-    use ssd_dma_fw_embassy::fwupdate::*;
-    use ssd_dma_fw_embassy::otp::*;
-    use ssd_dma_fw_embassy::rot::lms::LmsKey;
-    use ssd_dma_fw_embassy::rot::*;
+    use nvme_rs::fwupdate::*;
+    use nvme_rs::otp::*;
+    use nvme_rs::rot::lms::LmsKey;
+    use nvme_rs::rot::*;
     let d = Dir::new("signed");
     let mut k = LmsKey::new([77; 32], [0x5A ^ 77; 16]);
     let img = build_fw_image("4.0.0", 0, &(0..900).map(|i| (i as u8).wrapping_mul(3)).collect::<Vec<u8>>());

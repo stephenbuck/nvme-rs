@@ -6,11 +6,11 @@
 use std::future::Future;
 
 use embassy_time::Timer;
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::fwupdate::*;
-use ssd_dma_fw_embassy::nor::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::{sim, AdminCmd, Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::fwupdate::*;
+use nvme_rs::nor::*;
+use nvme_rs::nvme::*;
+use nvme_rs::{sim, AdminCmd, Ssd, Status};
 
 const FLASH: usize = 4 * 1024 * 1024 + 4096 * 8; // log + 3 image slots of 1 MiB, with room
 
@@ -414,7 +414,7 @@ fn power_cut_during_commit_fails_the_command_and_leaves_no_half_image() {
 /// ANA states, and the change counts, survive a restart on the same flash: a state that was set by hand stays set.
 #[test]
 fn ana_states_and_change_counts_survive_a_restart() {
-    use ssd_dma_fw_embassy::ana::*;
+    use nvme_rs::ana::*;
     let f = flash();
     let count = boot_with(&f, |ssd| async move {
         assert_eq!(ssd.ana_state(0, 1), Some(ANA_OPTIMIZED));
@@ -443,7 +443,7 @@ fn ana_states_and_change_counts_survive_a_restart() {
 /// A damaged ANA record is ignored (every path optimized), not half applied.
 #[test]
 fn a_damaged_ana_record_is_ignored() {
-    use ssd_dma_fw_embassy::ana::*;
+    use nvme_rs::ana::*;
     let f = flash();
     sim::run(async {
         let mut s = NorStore::mount(f.clone(), NorLayout::new::<SimNor>()).await.unwrap();

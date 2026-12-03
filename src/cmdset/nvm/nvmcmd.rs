@@ -73,7 +73,7 @@ impl Ssd {
         drop(p);
         drop(ftl);
         self.lba_status_changed();
-        (Status::Success, now_ns() + sqe.nblocks as u64 * TRIM_PER_LBA_NS)
+        (Status::Success, now_ns())
     }
 
     /// Write Zeroes.  CDW12 bit 25 (DEAC): deallocate instead of programming zeros (they read as zeros).
@@ -86,7 +86,7 @@ impl Ssd {
                 ftl.trim((sqe.lba + i) as u32);
             }
             self.fw.unpoison(sqe.lba, n);
-            return (Status::Success, now + n * TRIM_PER_LBA_NS);
+            return (Status::Success, now);
         }
         let fmt = self.ns_fmt(sqe.nsid);
         static ZERO: [u8; PAGE_SIZE] = [0; PAGE_SIZE];
@@ -279,7 +279,7 @@ impl Ssd {
                 self.nvme.mig.log(sqe.nsid, slba - base, n);
             }
         }
-        (Status::Success, now_ns() + total * TRIM_PER_LBA_NS)
+        (Status::Success, now_ns())
     }
 
     /// The read-everything-then-write part of Simple Copy, through the copy staging area (no await: the area is ours).

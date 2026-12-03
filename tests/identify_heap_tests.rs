@@ -5,10 +5,10 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::ns::ns_name;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::{sim, AdminCmd, Ssd};
+use nvme_rs::config::*;
+use nvme_rs::ns::ns_name;
+use nvme_rs::nvme::*;
+use nvme_rs::{sim, AdminCmd, Ssd};
 
 thread_local! {
     static COUNT: Cell<u64> = const { Cell::new(0) };
@@ -30,7 +30,7 @@ fn note() {
             if !bt.contains("sim::advance_to_next") && !bt.contains("media::Media>::") {
                 if std::env::var_os("ALLOC_BT").is_some() {
                     // debugging aid: where does the allocation come from?
-                    let lines: Vec<&str> = bt.lines().filter(|l| (l.contains("ssd_dma_fw_embassy") || l.contains("at ./src")) && !l.contains("identify_heap_tests")).take(8).collect();
+                    let lines: Vec<&str> = bt.lines().filter(|l| (l.contains("nvme_rs") || l.contains("at ./src")) && !l.contains("identify_heap_tests")).take(8).collect();
                     eprintln!("ALLOC from: {lines:#?}");
                 }
                 let _ = COUNT.try_with(|c| c.set(c.get() + 1));
@@ -65,7 +65,7 @@ type LogCase = (String, Setup, Box<dyn Fn(u64) -> AdminCmd>);
 /// (name, setup, payload, command builder) of one admin command with data in.
 type InputCase = (&'static str, Setup, Vec<u8>, Box<dyn Fn(u64) -> AdminCmd>);
 /// (name, op, nsid, lba, blocks, command dwords, payload) of one NVM command.
-type NvmCase = (&'static str, ssd_dma_fw_embassy::Op, u32, u64, u32, [u32; 16], Vec<u8>);
+type NvmCase = (&'static str, nvme_rs::Op, u32, u64, u32, [u32; 16], Vec<u8>);
 
 fn allocs<R>(f: impl FnOnce() -> R) -> (R, u64) {
     COUNT.with(|c| c.set(0));
@@ -227,13 +227,13 @@ fn admin_command_output_stays_off_the_heap() {
     ] {
         cases.push((format!("get log page {n}"), Setup::None, Box::new(log(lid))));
     }
-    cases.push(("get features APST".into(), Setup::None, Box::new(feat(ssd_dma_fw_embassy::power::FID_APST, 0))));
-    cases.push(("get features timestamp".into(), Setup::None, Box::new(feat(ssd_dma_fw_embassy::timestamp::FID_TIMESTAMP, 0))));
-    cases.push(("get features HMB".into(), Setup::None, Box::new(feat(ssd_dma_fw_embassy::hmb::FID_HMB, 0))));
-    cases.push(("get features host behavior".into(), Setup::None, Box::new(feat(ssd_dma_fw_embassy::hbs::FID_HOST_BEHAVIOR, 0))));
-    cases.push(("get features rate limit".into(), Setup::None, Box::new(feat(ssd_dma_fw_embassy::ratelimit::FID_RATE_LIMIT, 0))));
-    cases.push(("get features host id".into(), Setup::None, Box::new(feat(ssd_dma_fw_embassy::rsv::FID_HOST_ID, 1))));
-    cases.push(("directive receive identify".into(), Setup::None, Box::new(raw(ssd_dma_fw_embassy::directive::OP_DIRECTIVE_RECEIVE, 1, 23, 1))));
+    cases.push(("get features APST".into(), Setup::None, Box::new(feat(nvme_rs::power::FID_APST, 0))));
+    cases.push(("get features timestamp".into(), Setup::None, Box::new(feat(nvme_rs::timestamp::FID_TIMESTAMP, 0))));
+    cases.push(("get features HMB".into(), Setup::None, Box::new(feat(nvme_rs::hmb::FID_HMB, 0))));
+    cases.push(("get features host behavior".into(), Setup::None, Box::new(feat(nvme_rs::hbs::FID_HOST_BEHAVIOR, 0))));
+    cases.push(("get features rate limit".into(), Setup::None, Box::new(feat(nvme_rs::ratelimit::FID_RATE_LIMIT, 0))));
+    cases.push(("get features host id".into(), Setup::None, Box::new(feat(nvme_rs::rsv::FID_HOST_ID, 1))));
+    cases.push(("directive receive identify".into(), Setup::None, Box::new(raw(nvme_rs::directive::OP_DIRECTIVE_RECEIVE, 1, 23, 1))));
     cases.push(("security receive info".into(), Setup::None, Box::new(raw(OP_SECURITY_RECEIVE, 0, 0, 512))));
     cases.push(("security receive level 0".into(), Setup::None, Box::new(raw(OP_SECURITY_RECEIVE, 0, (1 << 24) | (1 << 8), 512))));
     cases.push(("migration receive".into(), Setup::Suspended, Box::new(raw(OP_MIGRATION_RECEIVE, 0, 0, 4096))));
@@ -281,7 +281,7 @@ fn le32(v: u32) -> [u8; 4] {
 
 #[test]
 fn admin_command_data_input_stays_off_the_heap() {
-    use ssd_dma_fw_embassy::{hbs, power, ratelimit, rsv, timestamp};
+    use nvme_rs::{hbs, power, ratelimit, rsv, timestamp};
     let set = |fid: u8, cdw11: u32| move |buf| AdminCmd { opcode: OP_SET_FEATURES, cdw10: fid as u32, cdw11, prp1: buf, ..Default::default() };
     let mut rate = [0u8; ratelimit::RATE_BYTES];
     rate[0..4].copy_from_slice(&le32(1000));
@@ -331,7 +331,7 @@ fn admin_command_data_input_stays_off_the_heap() {
 // ---- I/O paths ---------------------------------------------------------------------------------------------------
 
 /// Allocations while the controller serves one I/O command (after a warm-up of the same command).
-fn io_allocs(op: ssd_dma_fw_embassy::Op, lba: u64, n: u32) -> (String, u64) {
+fn io_allocs(op: nvme_rs::Op, lba: u64, n: u32) -> (String, u64) {
     let ssd = Ssd::new();
     sim::run(ssd.drive(async {
         let buf = ssd.host_alloc(64 * 4096);
@@ -348,7 +348,7 @@ fn io_allocs(op: ssd_dma_fw_embassy::Op, lba: u64, n: u32) -> (String, u64) {
 
 #[test]
 fn io_commands_stay_off_the_heap() {
-    use ssd_dma_fw_embassy::Op;
+    use nvme_rs::Op;
     let mut rep = Vec::new();
     for n in [1u32, 8, 32] {
         rep.push((format!("write {n} blocks"), io_allocs(Op::Write, 100, n)));
@@ -371,7 +371,7 @@ fn io_commands_stay_off_the_heap() {
 /// A mixed workload on fresh and used LBAs; prints where every allocation came from (ALLOC_BT=1) and its total.
 #[test]
 fn io_workload_stays_off_the_heap() {
-    use ssd_dma_fw_embassy::Op;
+    use nvme_rs::Op;
     let ssd = Ssd::new();
     let n = sim::run(ssd.drive(async {
         let buf = ssd.host_alloc(64 * 4096);
@@ -381,10 +381,10 @@ fn io_workload_stays_off_the_heap() {
             async move {
                 for i in 0..40u64 {
                     let l = base + i * 4;
-                    assert_eq!(ssd.write(l, 1, buf).await, ssd_dma_fw_embassy::Status::Success);
-                    assert_eq!(ssd.write(l + 1, 8, buf).await, ssd_dma_fw_embassy::Status::Success);
-                    assert_eq!(ssd.read(l, 1, buf).await, ssd_dma_fw_embassy::Status::Success);
-                    assert_eq!(ssd.read(l + 1, 8, buf).await, ssd_dma_fw_embassy::Status::Success);
+                    assert_eq!(ssd.write(l, 1, buf).await, nvme_rs::Status::Success);
+                    assert_eq!(ssd.write(l + 1, 8, buf).await, nvme_rs::Status::Success);
+                    assert_eq!(ssd.read(l, 1, buf).await, nvme_rs::Status::Success);
+                    assert_eq!(ssd.read(l + 1, 8, buf).await, nvme_rs::Status::Success);
                     if i % 8 == 0 {
                         let _ = ssd.flush().await;
                         let _ = ssd.trim(l, 2).await;
@@ -408,7 +408,7 @@ fn io_workload_stays_off_the_heap() {
 }
 
 /// Allocations for one NVM command with raw dwords (after one warm-up of the same command); the host buffer holds `payload`.
-fn nvm_allocs(op: ssd_dma_fw_embassy::Op, nsid: u32, lba: u64, n: u32, cdw: [u32; 16], payload: &[u8]) -> (String, u64) {
+fn nvm_allocs(op: nvme_rs::Op, nsid: u32, lba: u64, n: u32, cdw: [u32; 16], payload: &[u8]) -> (String, u64) {
     let ssd = Ssd::new();
     sim::run(ssd.drive(async {
         let buf = ssd.host_alloc(64 * 4096);
@@ -427,7 +427,7 @@ fn nvm_allocs(op: ssd_dma_fw_embassy::Op, nsid: u32, lba: u64, n: u32, cdw: [u32
 
 #[test]
 fn nvm_commands_stay_off_the_heap() {
-    use ssd_dma_fw_embassy::Op;
+    use nvme_rs::Op;
     let mut copy = vec![0u8; 4096];
     copy[8..16].copy_from_slice(&0u64.to_le_bytes());
     copy[16..18].copy_from_slice(&3u16.to_le_bytes()); // 4 blocks from LBA 0
@@ -443,7 +443,7 @@ fn nvm_commands_stay_off_the_heap() {
         ("write uncorrectable", Op::WriteUncorrectable, 1, 20, 2, [0; 16], page.clone()),
         ("compare", Op::Compare, 1, 0, 8, [0; 16], vec![0u8; 16 * 4096]),
         ("copy", Op::Copy, 1, 32, 0, one, copy),
-        ("zns read", Op::Read, ssd_dma_fw_embassy::nvme::NSID_ZNS, 0, 1, [0; 16], page.clone()),
+        ("zns read", Op::Read, nvme_rs::nvme::NSID_ZNS, 0, 1, [0; 16], page.clone()),
     ];
     let mut bad = Vec::new();
     for (name, op, nsid, lba, n, cdw, payload) in &cases {
@@ -497,15 +497,15 @@ fn command_sets_stay_off_the_heap() {
         m!("slm fill", ssd.slm_fill(0, 4096));
         m!("slm copy", ssd.slm_copy(8192, &[(0, 4096)]));
         let d = ssd.sgl_build(&[(buf, 4096), (buf + 4096, 4096)], 2);
-        m!("sgl read", ssd.execute_sgl(1, ssd_dma_fw_embassy::Op::Read, 1, 0, 2, [0; 16], d));
-        m!("sgl write", ssd.execute_sgl(1, ssd_dma_fw_embassy::Op::Write, 1, 0, 2, [0; 16], d));
+        m!("sgl read", ssd.execute_sgl(1, nvme_rs::Op::Read, 1, 0, 2, [0; 16], d));
+        m!("sgl write", ssd.execute_sgl(1, nvme_rs::Op::Write, 1, 0, 2, [0; 16], d));
         rows
     }));
     let mut bad = Vec::new();
     for (n, fw, all) in &rows {
         eprintln!("SURVEY {n}: {fw} firmware allocations ({all} with host helpers)");
         // the KV commands' own path allocates nothing; what the backend does is its own (redb allocates per transaction)
-        let backend = n.starts_with("kv ") && ssd_dma_fw_embassy::kv::KV_BACKEND.starts_with("redb");
+        let backend = n.starts_with("kv ") && nvme_rs::kv::KV_BACKEND.starts_with("redb");
         if *fw != 0 && !backend {
             bad.push(format!("{n}: {fw}"));
         }
@@ -521,13 +521,13 @@ fn concurrent_copies_share_the_staging_area() {
         let buf = ssd.host_alloc(16 * 4096);
         for (lba, byte) in [(0u64, 0x11u8), (8, 0x22)] {
             ssd.host_copy_in(buf, &vec![byte; 4 * 4096]);
-            assert_eq!(ssd.write(lba, 4, buf).await, ssd_dma_fw_embassy::Status::Success);
+            assert_eq!(ssd.write(lba, 4, buf).await, nvme_rs::Status::Success);
         }
         let (d1, d2) = (ssd.host_alloc(4096), ssd.host_alloc(4096));
         let (a, b) = embassy_futures::join::join(ssd.copy(32, &[(0, 4)], d1), ssd.copy(48, &[(8, 4)], d2)).await;
-        assert_eq!((a, b), (ssd_dma_fw_embassy::Status::Success, ssd_dma_fw_embassy::Status::Success));
+        assert_eq!((a, b), (nvme_rs::Status::Success, nvme_rs::Status::Success));
         for (lba, byte) in [(32u64, 0x11u8), (48, 0x22)] {
-            assert_eq!(ssd.read(lba, 4, buf).await, ssd_dma_fw_embassy::Status::Success);
+            assert_eq!(ssd.read(lba, 4, buf).await, nvme_rs::Status::Success);
             assert!(ssd.host_copy_out(buf, 4 * 4096).iter().all(|&x| x == byte), "copy to {lba}");
         }
     }));
@@ -538,7 +538,7 @@ fn concurrent_copies_share_the_staging_area() {
 /// Events are logged while the store overflows and the log is read out; none of it may allocate.
 #[test]
 fn persistent_event_log_stays_off_the_heap() {
-    use ssd_dma_fw_embassy::pel::{LID_PEL, LSP_ESTABLISH, LSP_READ, LSP_RELEASE, PEL_MAX_BYTES};
+    use nvme_rs::pel::{LID_PEL, LSP_ESTABLISH, LSP_READ, LSP_RELEASE, PEL_MAX_BYTES};
     let ssd = Ssd::new();
     let n = sim::run(ssd.drive(async {
         let buf = ssd.host_alloc(8192);
@@ -634,7 +634,7 @@ fn feature_commands_stay_off_the_heap() {
 /// saved features.  Each step is counted from a cold start (no warm-up of that step), firmware side only.
 #[test]
 fn features_stay_off_the_heap() {
-    use ssd_dma_fw_embassy::{Op, Status};
+    use nvme_rs::{Op, Status};
     let ssd = Ssd::new();
     let rows = sim::run(ssd.drive(async {
         let mut rows: Vec<(&str, u64)> = Vec::new();
@@ -704,7 +704,7 @@ fn features_stay_off_the_heap() {
         for _ in 0..4 {
             let st = m!("self-test short, to the end", async {
                 let st = ssd.self_test_start(false, None).await;
-                ssd_dma_fw_embassy::time::sleep_ns(200_000_000).await;
+                nvme_rs::time::sleep_ns(200_000_000).await;
                 st
             });
             assert!(st.is_success(), "{st:?}");
@@ -753,7 +753,7 @@ fn namespace_processing_stays_off_the_heap() {
         let r = m!("delete the default namespace", ssd.ns_delete(1));
         assert!(r.is_ok(), "{r:?}");
         let mut ids = Vec::new();
-        let lb = ssd_dma_fw_embassy::config::LOGICAL_BLOCKS as u64;
+        let lb = nvme_rs::config::LOGICAL_BLOCKS as u64;
         for (k, blocks) in [lb / 4, lb / 8, lb / 16, lb / 32].into_iter().enumerate() {
             let r = m!(format!("create #{k}"), ssd.ns_create(blocks));
             ids.push(r.unwrap_or_else(|e| panic!("create #{k} ({blocks} blocks): {e:?}")));
@@ -894,7 +894,7 @@ fn garbage_collection_stays_off_the_heap() {
         // fill the logical space (warm-up, not counted)
         for lba in (0..LOGICAL_BLOCKS as u64).step_by(MAX_XFER_BLOCKS) {
             let n = (LOGICAL_BLOCKS as u64 - lba).min(MAX_XFER_BLOCKS as u64) as u32; // the last write stops at the end
-            assert_eq!(ssd.write(lba, n, buf).await, ssd_dma_fw_embassy::Status::Success);
+            assert_eq!(ssd.write(lba, n, buf).await, nvme_rs::Status::Success);
         }
         let gc0 = ssd.ftl.borrow().stats().gc_runs;
         COUNT.with(|c| c.set(0));
@@ -903,7 +903,7 @@ fn garbage_collection_stays_off_the_heap() {
         for _ in 0..12000 {
             x = x.wrapping_mul(1664525).wrapping_add(1013904223);
             let lba = (x >> 8) as u64 % LOGICAL_BLOCKS as u64;
-            assert_eq!(ssd.write(lba, 1, buf).await, ssd_dma_fw_embassy::Status::Success);
+            assert_eq!(ssd.write(lba, 1, buf).await, nvme_rs::Status::Success);
         }
         ssd.quiesce().await;
         ON.with(|o| o.set(false));
@@ -918,7 +918,7 @@ fn garbage_collection_stays_off_the_heap() {
 /// Write Uncorrectable, Dataset Management.
 #[test]
 fn protection_information_stays_off_the_heap() {
-    use ssd_dma_fw_embassy::pi::PiParams;
+    use nvme_rs::pi::PiParams;
     let ssd = Ssd::new();
     let n = sim::run(ssd.drive(async {
         assert_eq!(ssd.format_nvm_pi(1, 1, 1, false, 0).await, NvmeStatus::SUCCESS);
@@ -933,9 +933,9 @@ fn protection_information_stays_off_the_heap() {
                 COUNT.with(|c| c.set(0));
                 ON.with(|o| o.set(true));
             }
-            assert_eq!(ssd.write_md(1, 0, 8, data, 0, gen).await, ssd_dma_fw_embassy::Status::Success);
-            assert_eq!(ssd.read_md(1, 0, 8, data, md, chk).await, ssd_dma_fw_embassy::Status::Success);
-            assert_eq!(ssd.verify_md(1, 0, 8, chk).await, ssd_dma_fw_embassy::Status::Success);
+            assert_eq!(ssd.write_md(1, 0, 8, data, 0, gen).await, nvme_rs::Status::Success);
+            assert_eq!(ssd.read_md(1, 0, 8, data, md, chk).await, nvme_rs::Status::Success);
+            assert_eq!(ssd.verify_md(1, 0, 8, chk).await, nvme_rs::Status::Success);
             let _ = ssd.write_md(1, 8, 8, data, md, chk).await;
             let _ = ssd.write_zeroes(0, 4, false).await;
             let _ = ssd.write_uncorrectable(4, 2).await;

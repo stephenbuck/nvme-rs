@@ -6,10 +6,10 @@
 use std::cell::RefCell;
 
 use embassy_futures::join::join;
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::nvme::*;
-use ssd_dma_fw_embassy::vendor::*;
-use ssd_dma_fw_embassy::{AdminCmd, NvmeVersion, Op, Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::nvme::*;
+use nvme_rs::vendor::*;
+use nvme_rs::{AdminCmd, NvmeVersion, Op, Ssd, Status};
 
 mod common;
 use common::run;
@@ -415,9 +415,9 @@ fn buffer_handlers_get_the_input_and_fill_the_reply() {
     assert_eq!(ssd.vendor_register_admin_buf(0x10, 0, |_, _, _| VendorDone::ok()), Err(VendorError::NotVendorRange));
     let d = pat(100, 5);
     let (out, dw0) = run(&ssd, async {
-        let t0 = ssd_dma_fw_embassy::time::now_ns();
+        let t0 = nvme_rs::time::now_ns();
         let r = ssd.vendor_admin_cmd(0xD7, 0, [0; 4], &d, 100).await.unwrap();
-        assert!(ssd_dma_fw_embassy::time::now_ns() - t0 >= 30_000);
+        assert!(nvme_rs::time::now_ns() - t0 >= 30_000);
         r
     });
     let mut rev = d.clone();

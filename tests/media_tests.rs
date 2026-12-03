@@ -6,12 +6,12 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use ssd_dma_fw_embassy::config::*;
-use ssd_dma_fw_embassy::ftl::{FtlError, FtlStats};
-use ssd_dma_fw_embassy::media::{self, AnyMedia, MFut, Media};
-use ssd_dma_fw_embassy::nand::NandStats;
-use ssd_dma_fw_embassy::nvme::NSID;
-use ssd_dma_fw_embassy::{NvmeVersion, Ssd, Status};
+use nvme_rs::config::*;
+use nvme_rs::ftl::{FtlError, FtlStats};
+use nvme_rs::media::{self, AnyMedia, MFut, Media};
+use nvme_rs::nand::NandStats;
+use nvme_rs::nvme::NSID;
+use nvme_rs::{NvmeVersion, Ssd, Status};
 
 mod common;
 use common::run;
@@ -216,7 +216,7 @@ fn background_work_and_format_are_media_calls() {
         }
         ssd.quiesce().await;
         assert!(n.borrow().background > 0, "garbage collection runs through Media::background");
-        assert_eq!(ssd.format_nvm(1).await, ssd_dma_fw_embassy::nvme::NvmeStatus::SUCCESS);
+        assert_eq!(ssd.format_nvm(1).await, nvme_rs::nvme::NvmeStatus::SUCCESS);
         assert!(n.borrow().format > 0);
     });
 }

@@ -2,7 +2,7 @@
 //!
 //! Run:  cargo test --release --features sim --test bch_tests
 
-use ssd_dma_fw_embassy::bch::*;
+use nvme_rs::bch::*;
 
 fn rnd(x: &mut u64) -> u64 {
     *x ^= *x << 13;
