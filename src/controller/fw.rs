@@ -723,7 +723,7 @@ impl Ssd {
                     self.mem.borrow_mut().dev[off..off + PAGE_SIZE].copy_from_slice(&page);
                     if res.is_err() {
                         status = Status::MediaError; // uncorrectable: nothing to send
-                        t_err = now + self.nvme.err.recovery_ns(sqe.nsid); // the controller tried to recover it first (RRL, TLER)
+                        t_err = now;
                     } else {
                         ready[i] = Some(now);
                     }

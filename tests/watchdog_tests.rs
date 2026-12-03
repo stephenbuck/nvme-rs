@@ -95,48 +95,40 @@ fn a_dropped_guard_leaves_nothing_behind() {
     assert_eq!(ssd.watchdog_stats().busy, 0);
 }
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
+/// Run `cmd` while the media is held, long enough for several watchdog checks; then let it finish.  The guard the command holds is
+/// what the checks see: returns the stuck slot they reported.
+async fn stuck_while_media_held<F: Future>(ssd: &Ssd, cmd: F) -> Option<usize> {
+    let media = ssd.ftl.lock().await;
+    let mut seen = None;
+    let watch = async {
+        for _ in 0..5 {
+            Timer::after_millis(WD_PERIOD_NS / MS).await;
+            seen = seen.or(ssd.watchdog_stats().stuck);
+        }
+        drop(media);
+    };
+    embassy_futures::join::join(cmd, watch).await;
+    seen
+}
+
 #[test]
 fn the_worker_path_is_covered() {
     // with a limit shorter than any command, a command in progress at a check is "stuck": proves the guard is placed
     let ssd = Ssd::new();
     ssd.watchdog_set_limit(1);
     let wd = SimWatchdog::new(10_000 * MS);
-    let hb = ssd.host_alloc(16 * PAGE_SIZE);
-    let mut seen = None;
-    run(&ssd, &wd, async {
-        ssd.host_fill(hb, 16 * PAGE_SIZE, 1);
-        let end = now_ns() + 1000 * MS;
-        let mut i = 0u64;
-        while now_ns() < end {
-            ssd.write((i * 16) % 4096, 16, hb).await;
-            i += 1;
-            if let Some(s) = ssd.watchdog_stats().stuck {
-                seen = Some(s);
-            }
-        }
-    });
+    let hb = ssd.host_alloc(PAGE_SIZE);
+    let seen = run(&ssd, &wd, stuck_while_media_held(&ssd, ssd.write(0, 1, hb)));
     assert!(ssd.watchdog_stats().withheld > 0);
     assert!(seen.is_some_and(|s| s < SSD_NUM_CTX), "{seen:?}");
 }
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn the_admin_path_is_covered() {
     let ssd = Ssd::new();
     ssd.watchdog_set_limit(1);
     let wd = SimWatchdog::new(10_000 * MS);
-    let hb = ssd.host_alloc(PAGE_SIZE);
-    let mut seen = None;
-    run(&ssd, &wd, async {
-        let end = now_ns() + 1000 * MS;
-        while now_ns() < end {
-            let _ = ssd.admin(AdminCmd::identify(1, 0, hb)).await;
-            if let Some(s) = ssd.watchdog_stats().stuck {
-                seen = Some(s);
-            }
-        }
-    });
+    let seen = run(&ssd, &wd, stuck_while_media_held(&ssd, ssd.admin(AdminCmd::format_nvm(1, 0, 0))));
     assert!(ssd.watchdog_stats().withheld > 0);
     assert_eq!(seen, Some(WD_ADMIN));
 }

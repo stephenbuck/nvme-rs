@@ -15,8 +15,8 @@
 //! | Log page 15h | BPINFO (the rest of the page is zero here) |
 //!
 //! **Read.**  A BPRSEL write while a read is in progress is ignored.  Otherwise it checks the request (non-zero size, inside the partition, a buffer inside the
-//! host memory window, BPMBL set) and sets BRS to 1; the bytes are copied to the host buffer at once and BRS becomes 2 after a modelled flash time
-//! ([`BP_READ_BASE_NS`] + [`BP_READ_NS_PER_4K`] per 4 KiB); a bad request sets BRS to 3.  It works with CC.EN = 0.  A controller reset or NSSR clears BRS to 0 (and a read
+//! host memory window, BPMBL set) and sets BRS to 1; the bytes are copied to the host buffer at once and BRS becomes 2 at
+//! the next read of BPINFO; a bad request sets BRS to 3.  It works with CC.EN = 0.  A controller reset or NSSR clears BRS to 0 (and a read
 //! that was in flight is dropped); the partitions and the active id survive.  The area after an image up to the partition size reads as zero.
 //!
 //! **Write.**  The downloaded bytes must cover one contiguous range from offset 0 (a partition image is opaque host data: no header and no root-of-trust
@@ -43,9 +43,6 @@ pub const CA_ACTIVATE_BOOT: u8 = 7;
 /// Partition size in 128 KiB units (BPINFO.BPSZ).
 pub const BP_UNITS: u32 = 1;
 pub const BP_BYTES: usize = BP_UNITS as usize * 128 * 1024;
-/// Modelled flash time of a boot partition read.
-pub const BP_READ_BASE_NS: u64 = crate::config::model(50_000);
-pub const BP_READ_NS_PER_4K: u64 = crate::config::model(20_000);
 
 pub const BRS_NONE: u32 = 0;
 pub const BRS_BUSY: u32 = 1;
@@ -56,7 +53,6 @@ pub struct BootPart {
     parts: RefCell<[Vec<u8>; 2]>,
     active: Cell<u8>,
     brs: Cell<u32>,
-    done_at: Cell<u64>,
     sel: Cell<u32>,
     mbl: Cell<u64>,
     reads: Cell<u32>,
@@ -68,7 +64,6 @@ impl BootPart {
             parts: RefCell::new([Vec::new(), Vec::new()]),
             active: Cell::new(0),
             brs: Cell::new(BRS_NONE),
-            done_at: Cell::new(0),
             sel: Cell::new(0),
             mbl: Cell::new(0),
             reads: Cell::new(0),
@@ -76,7 +71,7 @@ impl BootPart {
     }
 
     fn brs_now(&self) -> u32 {
-        if self.brs.get() == BRS_BUSY && now_ns() >= self.done_at.get() {
+        if self.brs.get() == BRS_BUSY {
             self.brs.set(BRS_DONE);
         }
         self.brs.get()
@@ -187,7 +182,6 @@ impl Ssd {
         };
         self.host_copy_in(mbl, &data);
         b.reads.set(b.reads.get() + 1);
-        b.done_at.set(now_ns() + BP_READ_BASE_NS + (size as u64 / 4096) * BP_READ_NS_PER_4K);
         b.brs.set(BRS_BUSY);
     }
 

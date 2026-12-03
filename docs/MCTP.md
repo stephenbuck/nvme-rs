@@ -9,7 +9,7 @@ No BMC or `nvme-mi` tool has been tried against this.
 ## Transport
 
 * The SMBus binding is in `docs/SMBUS.md`; the PCIe VDM binding is not modelled.  A bus owner hands packets to `Ssd::mctp_deliver(&[u8])` and takes the
-  endpoint's packets from `Ssd::mctp_poll()`.  Each packet costs `MCTP_PKT_NS` (2 us), each NVMe-MI command `MCTP_MI_NS` (20 us).
+  endpoint's packets from `Ssd::mctp_poll()`.
 * Packet: 4 byte header (version 1, destination EID, source EID, SOM / EOM / sequence / tag owner / tag), then up to *MTU*
   payload bytes (64 by default, 64..=1024 by Configuration Set).  The endpoint is a responder: it accepts request packets (TO = 1)
   for its EID or the null EID, reassembles by (source, tag), drops anything out of sequence, oversized, misaddressed or without a SOM,

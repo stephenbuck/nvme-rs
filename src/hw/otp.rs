@@ -3,7 +3,7 @@
 //! [`OTP_WORDS`] words of 32 bits.  A fuse can be blown (0 to 1) and never cleared.  The array survives every
 //! reset, power cycle, Format and Sanitize (it is not media state), and is only changed through
 //! [`Ssd::otp_program`] / [`Ssd::otp_advance_lifecycle`] (the manufacturing interface, also reachable with the
-//! vendor admin commands C9h / CAh / CCh).  Programming takes [`OTP_BLOW_NS`] per word.
+//! vendor admin commands C9h / CAh / CCh).  Programming completes at once.
 //!
 //! ## Map
 //! | words | what | notes |
@@ -29,11 +29,8 @@
 use core::cell::{Cell, RefCell};
 
 use crate::system::Ssd;
-use crate::time::sleep_ns;
 
 pub const OTP_WORDS: usize = 64;
-/// Time to blow the fuses of one word.
-pub const OTP_BLOW_NS: u64 = crate::config::model(50_000);
 
 pub const W_LIFECYCLE: usize = 0;
 pub const W_CONFIG: usize = 1;
@@ -427,10 +424,9 @@ impl Ssd {
         Ok(self.nvme.otp.word(word))
     }
 
-    /// Blow the fuses in `mask` (already blown ones stay blown).  Takes [`OTP_BLOW_NS`] of virtual time.
+    /// Blow the fuses in `mask` (already blown ones stay blown).
     pub async fn otp_program(&self, word: usize, mask: u32) -> Result<u32, OtpError> {
         let v = self.nvme.otp.program(word, mask)?;
-        sleep_ns(OTP_BLOW_NS).await;
         Ok(v)
     }
 
@@ -449,7 +445,6 @@ impl Ssd {
     /// Move to the next lifecycle state (see the module documentation for the prerequisites).
     pub async fn otp_advance_lifecycle(&self, to: Lifecycle) -> Result<(), OtpError> {
         self.nvme.otp.advance(to)?;
-        sleep_ns(OTP_BLOW_NS).await;
         Ok(())
     }
 

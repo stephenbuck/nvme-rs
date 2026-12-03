@@ -4,7 +4,7 @@
 //! |----------|--------|-------------------|
 //! | CAP.PMRS | bit 56 | 1 |
 //! | PMRCAP | E00h | RDS (bit 3) and WDS (bit 4) = 1, BIR (7:5) = 4, PMRTU (9:8) = 0 (500 ms units), PMRWBM (13:10) = [`PMRWBM_READ`], PMRTO (23:16) = 1, CMSS (24) = 0 |
-//! | PMRCTL | E04h | EN (bit 0).  Writing 1 makes the region ready after [`PMR_READY_NS`] of virtual time; writing 0 makes it not ready at once |
+//! | PMRCTL | E04h | EN (bit 0).  Writing 1 makes the region ready, writing 0 not ready, at once |
 //! | PMRSTS | E08h | ERR (7:0) = 0, NRDY (8), HSTS (11:9) = 0 (healthy), CBAI (12): CMSE was set with an unusable base address |
 //! | PMREBS | E0Ch | PMRSZU (3:0) = 1 (KiB), RBB (4) = 0, PMRWBZ (31:8) = 0: there is no elasticity buffer to report; the host flushes explicitly |
 //! | PMRSWTP | E10h | PMRSWTU (3:0) = 2 (MB/s), PMRSWTV (31:8) = [`PMR_MBPS`] |
@@ -56,8 +56,6 @@ pub const PMRCAP_VALUE: u32 = (1 << 3) | (1 << 4) | (4 << 5) | (PMRWBM_READ << 1
 pub const PMR_SIZE: usize = 128 * 1024;
 /// Sustained write throughput advertised in PMRSWTP, MB/s.
 pub const PMR_MBPS: u32 = 2_000;
-/// Time from PMRCTL.EN = 1 to PMRSTS.NRDY = 0.
-pub const PMR_READY_NS: u64 = crate::config::model(1_000_000);
 /// BAR4 before the host assigns it.
 pub const BAR4_DEFAULT: u64 = 0xF008_0000;
 /// Un-persisted writes remembered when the region is lossy.
@@ -141,7 +139,6 @@ pub struct PmrState {
     lossy: Cell<bool>,
     ctl: Cell<u32>,
     /// Virtual time at which the region becomes ready (0 = not enabled).
-    ready_at: Cell<u64>,
     msc: Cell<u64>,
     sts: Cell<u32>,
     bar_lo: Cell<u32>,
@@ -168,7 +165,6 @@ impl PmrState {
             undo: RefCell::new(UndoLog::new()),
             lossy: Cell::new(false),
             ctl: Cell::new(0),
-            ready_at: Cell::new(0),
             msc: Cell::new(0),
             sts: Cell::new(0),
             bar_lo: Cell::new(BAR4_DEFAULT as u32),
@@ -285,8 +281,8 @@ impl PmrState {
         self.lose_unflushed();
     }
 
-    fn ready(&self, now: u64) -> bool {
-        self.ctl.get() & PMRCTL_EN != 0 && now >= self.ready_at.get()
+    fn ready(&self) -> bool {
+        self.ctl.get() & PMRCTL_EN != 0
     }
 }
 
@@ -302,7 +298,7 @@ impl Ssd {
         Some(match off {
             REG_PMRCAP => PMRCAP_VALUE,
             REG_PMRCTL => p.ctl.get(),
-            REG_PMRSTS => p.sts.get() | if p.ready(crate::time::now_ns()) { 0 } else { PMRSTS_NRDY },
+            REG_PMRSTS => p.sts.get() | if p.ready() { 0 } else { PMRSTS_NRDY },
             REG_PMREBS => 1, // PMRSZU = KiB, no elasticity buffer
             REG_PMRSWTP => 2 | PMR_MBPS << 8,
             REG_PMRMSCL => p.msc.get() as u32,
@@ -317,11 +313,7 @@ impl Ssd {
         match off {
             REG_PMRCAP | REG_PMRSTS | REG_PMREBS | REG_PMRSWTP => {} // read only
             REG_PMRCTL => {
-                let was = p.ctl.get() & PMRCTL_EN != 0;
                 p.ctl.set(v & PMRCTL_EN);
-                if v & PMRCTL_EN != 0 && !was {
-                    p.ready_at.set(crate::time::now_ns() + PMR_READY_NS);
-                }
             }
             REG_PMRMSCL => self.pmr_set_msc(p.msc.get() & !0xFFFF_FFFF | (v & (PMRMSC_CMSE | 0xFFFF_F000)) as u64),
             REG_PMRMSCU => self.pmr_set_msc(p.msc.get() & 0xFFFF_FFFF | (v as u64) << 32),
@@ -347,7 +339,6 @@ impl Ssd {
     pub(crate) fn pmr_reset(&self) {
         let p = &self.nvme.pmr;
         p.ctl.set(0);
-        p.ready_at.set(0);
         p.msc.set(0);
         p.sts.set(0);
     }
@@ -412,7 +403,7 @@ impl Ssd {
         if base == 0 || addr < base || addr >= base + PMR_SIZE as u64 {
             return None;
         }
-        if !self.pcie_mem_enabled() || !c.ready(crate::time::now_ns()) || !matches!(len, 1 | 2 | 4 | 8) || addr + len as u64 > base + PMR_SIZE as u64 {
+        if !self.pcie_mem_enabled() || !c.ready() || !matches!(len, 1 | 2 | 4 | 8) || addr + len as u64 > base + PMR_SIZE as u64 {
             return Some(None);
         }
         c.bump(|s| s.mmio_reads += 1);
@@ -430,7 +421,7 @@ impl Ssd {
         if base == 0 || addr < base || addr >= base + PMR_SIZE as u64 {
             return None;
         }
-        if !self.pcie_mem_enabled() || !c.ready(crate::time::now_ns()) || !matches!(len, 1 | 2 | 4 | 8) || addr + len as u64 > base + PMR_SIZE as u64 {
+        if !self.pcie_mem_enabled() || !c.ready() || !matches!(len, 1 | 2 | 4 | 8) || addr + len as u64 > base + PMR_SIZE as u64 {
             return Some(false);
         }
         c.bump(|s| s.mmio_writes += 1);

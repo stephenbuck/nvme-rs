@@ -137,7 +137,7 @@ fn custom_admin_handlers() {
     ssd.vendor_register_admin_buf(0xD1, 0, |_, c, _| {
         SEEN.with(|s| s.borrow_mut().push((c.opcode, c.nsid, c.cdw)));
         let sum: u64 = c.data_in.iter().map(|&b| b as u64).sum();
-        VendorDone::ok().with_dw0(sum).with_busy(50_000)
+        VendorDone::ok().with_dw0(sum)
     })
     .unwrap();
     // D2: controller to host, always offers 100 bytes; reads controller state
@@ -162,11 +162,8 @@ fn custom_admin_handlers() {
     assert_eq!(ssd.vendor_register_admin_buf(OP_FORMAT_NVM, 0, |_, _, _| VendorDone::ok()), Err(VendorError::NotVendorRange));
     run(&ssd, async {
         let d = pat(1000, 3);
-        let t0 = embassy_time::Instant::now();
         let (_, dw0) = ssd.vendor_admin_cmd(0xD1, 5, [1, 2, 3, 4], &d, 0).await.unwrap();
-        let took = embassy_time::Instant::now().as_micros() - t0.as_micros();
         assert_eq!(dw0 as u64, d.iter().map(|&b| b as u64).sum::<u64>());
-        assert!(took >= 50, "handler time not charged: {took} us");
         SEEN.with(|s| {
             let s = s.borrow();
             assert_eq!(s.len(), 1);
@@ -295,16 +292,14 @@ fn custom_io_handler_and_sanitize() {
         for (i, b) in o.iter_mut().enumerate().take(n) {
             *b = c.data_in[n - 1 - i];
         }
-        VendorDone::ok().with_out(n).with_dw0(c.cdw[12] as u64 | (c.cdw[13] as u64) << 32).with_busy(20_000)
+        VendorDone::ok().with_out(n).with_dw0(c.cdw[12] as u64 | (c.cdw[13] as u64) << 32)
     })
     .unwrap();
     assert_eq!(ssd.vendor_register_io_buf(0x7F, 0, |_, _, _| VendorDone::ok()), Err(VendorError::NotVendorRange));
     assert_eq!(ssd.vendor_register_io_buf(0xA3, 0, |_, _, _| VendorDone::ok()), Err(VendorError::Duplicate));
     run(&ssd, async {
         let d = pat(300, 2);
-        let t0 = embassy_time::Instant::now();
         let (o, dw) = ssd.vendor_io_cmd(0xA3, NSID, [7, 9, 0, 0], &d, 300).await.unwrap();
-        assert!(embassy_time::Instant::now().as_micros() - t0.as_micros() >= 20);
         assert_eq!(o, d.iter().rev().copied().collect::<Vec<_>>());
         assert_eq!(dw, 7 | 9u64 << 32); // 64-bit result in CQE DW0-1
         let (_, io) = ssd.commands_effects().await.unwrap();
@@ -390,13 +385,13 @@ fn vendor_features() {
 #[test]
 fn buffer_handlers_get_the_input_and_fill_the_reply() {
     let ssd = Ssd::new();
-    // admin: reply is the input reversed (in a buffer cut to the transfer length), DW0 = sum of the input, busy 30 us
+    // admin: reply is the input reversed (in a buffer cut to the transfer length), DW0 = sum of the input
     ssd.vendor_register_admin_buf(0xD7, 0, |_, c, out| {
         let n = c.data_in.len().min(out.len());
         for (i, b) in out.iter_mut().enumerate().take(n) {
             *b = c.data_in[n - 1 - i];
         }
-        VendorDone::ok().with_out(n).with_dw0(c.data_in.iter().map(|&b| b as u64).sum()).with_busy(30_000)
+        VendorDone::ok().with_out(n).with_dw0(c.data_in.iter().map(|&b| b as u64).sum())
     })
     .unwrap();
     ssd.vendor_register_io_buf(0xB7, CE_LBCC, |_, c, out| {
@@ -415,10 +410,7 @@ fn buffer_handlers_get_the_input_and_fill_the_reply() {
     assert_eq!(ssd.vendor_register_admin_buf(0x10, 0, |_, _, _| VendorDone::ok()), Err(VendorError::NotVendorRange));
     let d = pat(100, 5);
     let (out, dw0) = run(&ssd, async {
-        let t0 = nvme_rs::time::now_ns();
-        let r = ssd.vendor_admin_cmd(0xD7, 0, [0; 4], &d, 100).await.unwrap();
-        assert!(nvme_rs::time::now_ns() - t0 >= 30_000);
-        r
+        ssd.vendor_admin_cmd(0xD7, 0, [0; 4], &d, 100).await.unwrap()
     });
     let mut rev = d.clone();
     rev.reverse();

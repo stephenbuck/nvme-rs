@@ -71,7 +71,7 @@ five-command sequence: each time the table after restart is one the sequence pas
 - Contiguous extents only, no defragmentation: free space split by a deleted middle namespace cannot hold one larger namespace.
 - No thin provisioning, protection information, multiple LBA formats, NMIC sharing (one controller), ANA groups, NVM sets or
   endurance groups.
-- Deleting a large namespace holds all host I/O off for the time to deallocate it (`TRIM_PER_LBA_NS` per mapped block).
+- Deleting a namespace holds host I/O off while its blocks are deallocated.
 - No Namespace Management *Get* or Capabilities, no Format on creation (CDW10 field reserved bits are not rejected).
 - No per-namespace wear or write-amplification accounting: the FTL is shared.
 - Zoned, KV and Compute namespaces cannot be created or deleted.

@@ -44,8 +44,8 @@ revisions: NSID 2 / 3, Load Program, Program Activation Management, Memory Range
 Set Management, Execute Program, SLM Read/Write/Fill/Copy, the Program List /
 Downloadable Program Types / Memory Range Set List logs, per-command-set Identify
 and effects logs.  Four built-in programs (CRC-32, count byte, fill, sum) plus
-downloadable eBPF programs (verifier and interpreter, `ebpf.rs`), with a compute-engine
-timing model.  Design, my assumptions and what is not implemented:
+downloadable eBPF programs (verifier and interpreter, `ebpf.rs`), run by one arbitrated
+compute engine.  Design, my assumptions and what is not implemented:
 **`docs/COMPUTE.md`**.
 
 ## Key Value command set (NVMe 2.0+)
@@ -295,7 +295,7 @@ docs/PANIC.md      panic record saved in NOR flash and shown at the next boot
 docs/FILEMEDIA.md     file-backed media: the flash in a host file
 docs/NANDCTL.md       NAND controller layer: channel driver, BCH, read retry, suspend, multi-plane, cache
 docs/PERFORMANCE.md   where the NAND time goes: channel schedule, measurements, open items
-docs/PLANES.md        planes per die (features planes-2, planes-4): per-plane NAND timing, lane write points
+docs/PLANES.md        planes per die (features planes-2, planes-4): independent planes, lane write points
 docs/BBT.md           bad-block table: factory and grown bad blocks
 docs/POWER_SAFETY.md  power-loss safety: torn writes, FTL checkpoint and journal, bounded mount, power-fail protection
 docs/PRODUCTION.md  what a production controller would still need

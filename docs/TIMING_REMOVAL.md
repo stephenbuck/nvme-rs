@@ -65,9 +65,9 @@ Slowest suites (seconds inside the test binary): `atomicity_tests` 8.24, `zns_pe
 |---:|---:|---:|
 | 335840 | 0 | 103088 |
 
-## Step 2: the model behind the `timing-model` feature, off
+## Step 2: the model behind a feature, off
 
-Every modelled delay is `config::model(ns)`: `ns` with the `timing-model` feature, 0 without it.  The `profile-970pro` and
+Every modelled delay was `config::model(ns)`: `ns` with the `timing-model` feature, 0 without it.  The `profile-970pro` and
 `profile-zn540` features turn it on.  With the feature on, the build and all 1138 tests are as before.
 
 Without it, 73 tests need the model (they measure modelled speed, or use modelled time to put a command in flight, to tear a
@@ -119,3 +119,68 @@ What is left of the 0.5 ms is the server's socket polling (`net.rs` sleeps 200 u
 | no model | 335308 (-532) | 0 | 103088 |
 
 The constants are 0 but the code that uses them is still there: step 3 deletes it.
+
+## Step 3: the model deleted
+
+The media interface lost its times (no issue time in, no done time out), the firmware path its waits, the write cache became
+state instead of time (and was then removed: a write is on the flash when it completes), power cuts tear by operation count, and
+the compute engine is an arbitrated queue.  Then the rest went: `config::model`, every modelled-delay constant, the
+`timing-model`, `profile-970pro` and `profile-zn540` features and `docs/PROFILES.md`.  What the host sees:
+
+* waits that were deadlines (CSTS.RDY after enable and reset, PMR ready, boot partition read, link retrain, power-state exit,
+  firmware activation, OTP programming) complete at once;
+* vendor handlers have no busy time (`VendorDone::with_busy` is gone);
+* Read Recovery Level and TLER are kept and reported and change nothing: an unrecoverable read fails at once;
+* Performance Characteristics (Get Features 1Ch) reports 0 for the read, program and erase times and bandwidths; the Sanitize
+  log's block-erase estimate is 1 s.
+
+The 73 tests that needed the model were rewritten (a held media lock, `cs_hold_engine` or `self_test_hold` puts a command in
+flight; cuts are counted in operations) or, where they only measured modelled speed, deleted.
+
+### Test suite
+
+| | model | step 2 | model deleted |
+|---|---:|---:|---:|
+| wall time | 51.8 s | 36.0 s | **18.9 s** (-64 %) |
+| CPU time (user + system) | 75.4 s | 52.7 s | **27.7 s** (-63 %) |
+| suites / tests | 113 / 1138 | 113 / 1061 (+73 ignored) | 113 / 1134, none ignored |
+
+The suites grew in between (Opal persistence, power-fail sources, vfio-user, NOR partitions), so the last column runs more code
+than the first, not less.
+
+### Simulated workloads
+
+| workload | wall IOPS model | step 2 | model deleted | change | polls/cmd |
+|---|---:|---:|---:|---:|---:|
+| 4K random write QD1 | 68957 | 74770 | 187442 | x2.7 | 8.01 → 3.00 |
+| 4K random write QD8 | 55669 | 91157 | 206586 | x3.7 | 7.84 → 1.13 |
+| 4K random read QD1 | 59529 | 57964 | 124809 | x2.1 | 9.00 → 4.00 |
+| 4K random read QD8 | 42549 | 69380 | 131889 | x3.1 | 8.77 → 1.13 |
+| 64K sequential write QD4 | 18829 | 18624 | 51464 | x2.7 | 8.13 → 1.13 |
+| 64K sequential read QD4 | 4571 | 8519 | 24045 | x5.3 | 61.00 → 16.13 |
+
+No alarms and no clock jumps per command any more (step 2 still had the background timers firing during writes).  Single
+runs vary by about 20 %.
+
+### NVMe/TCP over loopback, QD1 4 KiB, real time
+
+| media | op | p50 us | p99 us | IOPS |
+|---|---|---:|---:|---:|
+| RAM disk (`nvmf-server`) | write | 874 → 455 | 1445 → 674 | 1121 → 2191 (+95 %) |
+| RAM disk (`nvmf-server`) | read | 882 → 463 | 1510 → 616 | 1096 → 2278 (+108 %) |
+| NAND | write | 877 → 455 | 1488 → 645 | 1111 → 2233 (+101 %) |
+| NAND | read | 1034 → 482 | 1945 → 677 | 930 → 2065 (+122 %) |
+
+The rest of the 0.45 ms is still the server's socket polling (`net.rs` sleeps 200 us when idle).
+
+### RP2350 firmware (`boards/pico2`)
+
+The board gained services since the baseline (the supervisor, NOR partitions and backings, power fail, Opal persistence), so its
+size against the baseline says little.  The last step on its own, same tree before and after:
+
+| | text | data | bss |
+|---|---:|---:|---:|
+| before the last deletions | 359292 | 0 | 103692 |
+| model deleted | 358660 (-632) | 0 | 103412 (-280) |
+
+Most of the model's code went in the earlier step-3 commits, which also added the operation-count cuts and the compute queue.

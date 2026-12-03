@@ -29,13 +29,13 @@ specification, not checked against it.
 
 * **Enable** (EN 0 to 1). CC / AQA / ASQ / ACQ are validated: CSS must be 0 (or 6 from 2.0), MPS and AMS 0, each admin
   queue at least 2 entries, ASQ and ACQ non-zero, 4 KiB aligned and inside host memory. Anything else sets **CSTS.CFS**
-  and the controller never becomes ready. Otherwise **RDY rises `CTRL_READY_NS` (20 ms) later**. Until then the host API
+  and the controller never becomes ready. Otherwise **RDY rises** at the next read of CSTS. Until then the host API
   refuses commands (`HostError::NotReady`; `Ssd::admin` returns an Internal Error completion without queueing).
 * **Disable** (EN 1 to 0) is a **controller reset**. Commands already running finish, parked Asynchronous Event
   Requests are completed with *Command Abort Requested*, then I/O queues are deleted (the host must create them
   again), features return to their defaults (saved ones are applied again when NOR is attached), vendor features return to
   their defaults, queued and masked asynchronous events are dropped, INTMS clears, the Timestamp counter restarts from 0,
-  and held completions are delivered. RDY falls after `CTRL_RESET_NS` (5 ms) and CFS clears. **Media, namespaces, SMART,
+  and held completions are delivered. Then RDY falls and CFS clears. **Media, namespaces, SMART,
   logs and the write cache contents are kept.** A disable of a controller that never became ready (bad enable values) resets at
   once.
 * **Shutdown** (CC.SHN = 1 normal, 2 abrupt). SHST = 1, running commands finish, the write cache drains to NAND, a clean

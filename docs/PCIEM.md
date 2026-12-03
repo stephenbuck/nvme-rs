@@ -45,8 +45,7 @@ runs the firmware tasks (`dispatcher`, `workers`, `admin_task`, DMA engines, `bg
 2. It tests register behaviour (CC / CSTS handshake, queue creation, MSI-X) against a real driver rather than the in-crate host model.
 
 ## Open questions and risks
-- **Latency / blocking reads.** An MMIO read stalls the host CPU until userspace answers; the model's firmware timing (`DOORBELL_NS`, `FW_FETCH_NS`) is
-  virtual, so a real-time run needs these decoupled from wall clock.
+- **Latency / blocking reads.** An MMIO read stalls the host CPU until userspace answers.
 - **Ring capacity (256 events)** and a single response path: a burst of doorbell writes while the process is busy could back-pressure the host.
 - **DMA granularity.** `DMA` copies one IOVA range per ioctl; the DMA engine's descriptor chains (up to 48) would become one ioctl each, plus PRP list reads.
   `DMA_INDIRECT` might replace PRP walking in the kernel, which would bypass this crate's PRP model: unclear and not documented.

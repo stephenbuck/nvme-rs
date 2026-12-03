@@ -401,7 +401,6 @@ impl SimAdc {
 #[cfg(feature = "host")]
 impl AdcChannel for SimAdc {
     async fn read(&mut self) -> Result<u16, AdcError> {
-        sleep_ns(ADC_CONV_NS).await;
         let mut s = self.0.borrow_mut();
         s.reads += 1;
         if s.fail {

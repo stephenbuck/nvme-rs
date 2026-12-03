@@ -1642,7 +1642,6 @@ impl Ssd {
             ["stats"] => {
                 let t = self.tcp_stats();
                 w!(o, "PDUs in {}  out {}   bytes in {}  out {}\ncommands {}  connects {}  R2T {}  termination requests {}  digest errors {}\n", t.pdus_in, t.pdus_out, t.bytes_in, t.bytes_out, t.commands, t.connects, t.r2ts, t.term_reqs, t.digest_errors);
-                w!(o, "model: {} ns per PDU, {} ps per byte on the wire\n", crate::nvmetcp::TCP_PDU_NS, crate::nvmetcp::TCP_WIRE_PS_PER_BYTE);
             }
             ["close", which] => {
                 let ids: Vec<u16> = if *which == "all" {

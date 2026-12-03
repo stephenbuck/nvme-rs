@@ -10,9 +10,9 @@ below is from memory and unchecked, and nothing was compiled or run on a second 
 * **The state is single-threaded by type.**  `Rc` 54 sites, `RefCell` 305, `Cell` 382, no atomics in the firmware, no `unsafe impl Send/Sync`.  So `&'static Ssd` is `!Send` and `!Sync`: it cannot be handed to a second core's
   executor, and the compiler would refuse.  That is a safety net worth keeping while this is explored.
 * **Eight command workers, one dispatcher, two DMA engine tasks, bg, admin, IRQ coalescer** share one `Ssd`.  They interleave at `.await` points only.
-* **The media is synchronous.**  `ftl.read(lba, buf, now) -> (ready_time, result)` and `ftl.write(..)` run to completion on the CPU and return the virtual time at which the NAND would be done; the worker then sleeps until
-  then.  There is no media request / completion message today, and `Ftl` is `Rc<RefCell<Ftl>>` borrowed across about 25 call sites (fw.rs 6, nvmcmd.rs 7, admin.rs 5, fdp.rs 5, ns.rs 3, shell 7, others 1 each).
-* **The timing model has one firmware "core"**: command fetch is serialised through `fw.busy_until` at `FW_FETCH_NS` = 1.5 us (+ 0.8 us to complete).  It models no CPU cost beyond that and no second core.
+* **The media is synchronous.**  `ftl.read(lba, buf)` and `ftl.write(..)` run to completion on the CPU (they used to return the time the modelled NAND would be done;
+  the timing model has since been removed, docs/TIMING_REMOVAL.md).  There is no media request / completion message today, and `Ftl` is `Rc<RefCell<Ftl>>` borrowed across about 25 call sites (fw.rs 6, nvmcmd.rs 7, admin.rs 5, fdp.rs 5, ns.rs 3, shell 7, others 1 each).
+* **No CPU cost is modelled**: the firmware path takes no virtual time (the former timing model charged 2.3 us of firmware time per command on one "core").
 * **Multiple controllers already exist** (docs/MULTICTRL.md, SR-IOV): several `Ssd`s over one `Rc<Subsystem>`.  They share state through `Rc`, so they are also single-core today.
 
 ## 2. Is the CPU the bottleneck?  A rough measurement
@@ -29,7 +29,7 @@ Inside the 31,000: the `join` of the firmware tasks and the signal waits are abo
 `process` about 3 %, the FTL and NAND model about 2 %.  The mapped-read path is not dominated by any one function.
 
 Extrapolation (a guess, not a measurement): 31,000 instructions at about 1 to 1.5 cycles per instruction is 31,000 to 47,000 cycles, which on a 480 MHz Cortex-M7 is **65 to 100 us per command, or roughly 10 to 15 K IOPS for one core**, before the
-real NAND driver, ECC, PCIe / transport handling and interrupts are added (none of which exist here).  The model's constants (`T_READ_NS` 50 us, 4 dies: ceiling about 80 K IOPS; firmware 2.3 us per command) therefore make the **NAND the bottleneck in the
+real NAND driver, ECC, PCIe / transport handling and interrupts are added (none of which exist here).  The former timing model's constants (tR 50 us, 4 dies: ceiling about 80 K IOPS; firmware 2.3 us per command) therefore made the **NAND the bottleneck in the
 simulation and the CPU the bottleneck on a Cortex-M-class part**, by a factor that is plausibly 30 or more on the firmware term.  If that holds, a second core is worth considering; the simulator's numbers cannot show it today.
 The first deliverable of any multi-core work should be a Cortex-M cycle measurement (DWT cycle counter) of the same path.
 

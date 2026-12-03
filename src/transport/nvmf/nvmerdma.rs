@@ -14,9 +14,8 @@
 //!
 //! **Mapping.**  Same as the TCP transport (see `nvmetcp.rs`): a queue pair becomes the admin queue (qid 0) or I/O
 //! queue (qid 1..) by its Fabrics Connect, commands go through the normal admin path or the I/O submission queue, and
-//! data is staged in a 64 KiB bounce buffer in host memory per queue pair.  The RDMA READ / WRITE are timed
-//! ([`RDMA_OP_NS`] plus [`RDMA_PS_PER_BYTE`], 100 Gb/s) and move bytes between the registered region and the bounce
-//! buffer.
+//! data is staged in a 64 KiB bounce buffer in host memory per queue pair.  The RDMA READ / WRITE move bytes between the
+//! registered region and the bounce buffer.
 //!
 //! **Simplifications.**  The admin Connect also enables the controller; Property Set CC.EN = 0 resets the controller
 //! and drops every I/O queue pair.  A queue pair handles commands in arrival order, one at a time (apart from a
@@ -36,13 +35,9 @@ use crate::fabrics::*;
 use crate::nvme::*;
 use crate::regs::*;
 use crate::system::Ssd;
-use crate::time::sleep_ns;
 
 /// Controller receive queue size (CRQSIZE): commands the controller accepts at once on one queue pair.
 pub const RDMA_CRQSIZE: u16 = QUEUE_DEPTH as u16;
-/// Firmware cost of one verb (SEND / READ / WRITE) and wire time per byte (100 Gb/s).
-pub const RDMA_OP_NS: u64 = crate::config::model(2_000);
-pub const RDMA_PS_PER_BYTE: u64 = crate::config::model(80);
 
 /// CM private data of a connection request: RECFMT u16, QID u16, HRQSIZE u16, HSQSIZE u16, CNTLID u16.
 pub const CM_REQ_LEN: usize = 32;
@@ -288,7 +283,6 @@ impl Ssd {
             s.sends_in += 1;
             s.commands += 1;
         });
-        sleep_ns(RDMA_OP_NS + capsule.len() as u64 * RDMA_PS_PER_BYTE / 1000).await;
         let mut sqe = [0u8; 64];
         sqe.copy_from_slice(&capsule[..64]);
         self.rdma_command(&q, sqe, &capsule[64..]).await;
@@ -446,7 +440,6 @@ impl Ssd {
                 }
                 if host_to_ctrl {
                     // RDMA READ of the host's buffer
-                    sleep_ns(RDMA_OP_NS + dlen as u64 * RDMA_PS_PER_BYTE / 1000).await;
                     data = self.host_copy_out(key_addr, dlen);
                     self.nvme.rdma.bump(|s| {
                         s.rdma_reads += 1;
@@ -492,7 +485,6 @@ impl Ssd {
         if st.is_success() && out_len > 0 && !host_to_ctrl && key_addr != 0 {
             // RDMA WRITE into the host's buffer
             let d = self.host_copy_out(bounce, out_len.min(dlen));
-            sleep_ns(RDMA_OP_NS + d.len() as u64 * RDMA_PS_PER_BYTE / 1000).await;
             self.host_copy_in(key_addr, &d);
             self.nvme.rdma.bump(|s| {
                 s.rdma_writes += 1;

@@ -12,14 +12,13 @@
 //! Firmware extends the controller by *registering handlers* in these ranges (at the
 //! default `Ssd::new` there are a few built in, below).  Handlers are plain functions
 //! (`fn` pointers, no captured state; this module allocates nothing):
-//! `fn(&Ssd, &VendorReq, &mut [u8]) -> VendorDone` ([`VendorBufFn`]); they model their
-//! service time with `busy_ns`, which the command then spends before completing.  The
+//! `fn(&Ssd, &VendorReq, &mut [u8]) -> VendorDone` ([`VendorBufFn`]).  The
 //! registry is a set of fixed tables indexed by opcode / identifier.  Registrations are
 //! firmware code, not media state: they are lost on [`Ssd::power_cycle`] and must be
 //! registered again (the built-ins come back by themselves).
 //!
 //! **Buffers.**  An admin command moves its data through one PRP pool page (see
-//! `transport/prp.rs`), held for the transfer and for the handler's `busy_ns`; an I/O command
+//! `transport/prp.rs`), held for the transfer; an I/O command
 //! uses the worker's staging buffer.  The reply is built in the controller's copy area.
 //! Handlers cannot await and must not touch `Ssd::mem` (it is borrowed while they run).
 //! State a handler needs lives in statics or in the `Ssd` it is given.
@@ -62,7 +61,6 @@ use core::cell::{Cell, RefCell};
 use crate::config::*;
 use crate::nvme::*;
 use crate::system::Ssd;
-use crate::time::{now_ns, sleep_ns};
 use crate::types::*;
 
 pub const VENDOR_ADMIN_MIN: u8 = 0xC0;
@@ -108,22 +106,17 @@ pub struct VendorDone {
     pub dw0: u64,
     /// Bytes of `out` that are valid (cut to the transfer length; ignored if `status` is an error).
     pub out_len: usize,
-    pub busy_ns: u64,
 }
 
 impl VendorDone {
     pub fn ok() -> Self {
-        VendorDone { status: NvmeStatus::SUCCESS, dw0: 0, out_len: 0, busy_ns: 0 }
+        VendorDone { status: NvmeStatus::SUCCESS, dw0: 0, out_len: 0 }
     }
     pub fn err(s: NvmeStatus) -> Self {
         VendorDone { status: s, ..Self::ok() }
     }
     pub fn with_dw0(mut self, v: u64) -> Self {
         self.dw0 = v;
-        self
-    }
-    pub fn with_busy(mut self, ns: u64) -> Self {
-        self.busy_ns = ns;
         self
     }
     pub fn with_out(mut self, n: usize) -> Self {
@@ -323,10 +316,10 @@ fn vnd_otp_program(ssd: &Ssd, c: &VendorReq, _: &mut [u8]) -> VendorDone {
         let m = crate::util::bytes::get_u32(&c.data_in, i * 4);
         match ssd.nvme.otp.program(first + i, m) {
             Ok(v) => last = v,
-            Err(e) => return VendorDone::err(otp_status(e)).with_busy(i as u64 * crate::otp::OTP_BLOW_NS),
+            Err(e) => return VendorDone::err(otp_status(e)),
         }
     }
-    VendorDone::ok().with_dw0(last as u64).with_busy(n as u64 * crate::otp::OTP_BLOW_NS)
+    VendorDone::ok().with_dw0(last as u64)
 }
 
 #[cfg(feature = "otp")]
@@ -358,7 +351,7 @@ fn vnd_otp_lifecycle(ssd: &Ssd, c: &VendorReq, _: &mut [u8]) -> VendorDone {
         _ => return VendorDone::err(NvmeStatus::INVALID_FIELD),
     };
     match ssd.nvme.otp.advance_pub(to) {
-        Ok(()) => VendorDone::ok().with_dw0(to.to_u8() as u64).with_busy(crate::otp::OTP_BLOW_NS),
+        Ok(()) => VendorDone::ok().with_dw0(to.to_u8() as u64),
         Err(e) => VendorDone::err(otp_status(e)),
     }
 }
@@ -382,7 +375,7 @@ fn vnd_rot_attest(ssd: &Ssd, c: &VendorReq, out: &mut [u8]) -> VendorDone {
 fn status_echo(_: &Ssd, c: &VendorReq, _: &mut [u8]) -> VendorDone {
     let w = c.cdw[12];
     let st = NvmeStatus { sct: ((w >> 8) & 7) as u8, sc: (w & 0xFF) as u8, dnr: w >> 31 != 0 };
-    VendorDone { status: st, dw0: c.cdw[13] as u64, out_len: 0, busy_ns: 0 }
+    VendorDone { status: st, dw0: c.cdw[13] as u64, out_len: 0 }
 }
 
 /// The statistics structure cut to `out` (no heap); returns the bytes written.
@@ -515,9 +508,6 @@ impl Ssd {
             hi[base..base + n].copy_from_slice(&out[..n]);
             (r, n)
         };
-        if r.busy_ns > 0 {
-            sleep_ns(r.busy_ns).await;
-        }
         let mut status = r.status;
         let mut n_out = 0u64;
         if n > 0 {
@@ -569,7 +559,7 @@ impl Ssd {
                 return (s, 0, 0);
             }
         }
-        let (r_status, r_dw0, r_busy, n) = {
+        let (r_status, r_dw0, n) = {
             // the input is in the worker's staging buffer, the reply is built in the copy area (no await in between)
             let o = self.buf_off(id);
             let mut m = self.mem.borrow_mut();
@@ -578,9 +568,8 @@ impl Ssd {
             let r = h(self, &VendorReq { opcode, nsid: sqe.nsid, cdw: sqe.cdw, data_in: &lo[o..o + len_in] }, out);
             let n = if r.status.is_success() && dir & 2 != 0 { r.out_len.min(len) } else { 0 };
             lo[o..o + n].copy_from_slice(&out[..n]);
-            (r.status, r.dw0, r.busy_ns, n)
+            (r.status, r.dw0, n)
         };
-        let t = if r_busy > 0 { now_ns() + r_busy } else { 0 };
         let mut n_out = 0u64;
         let mut status = Status::Other(r_status);
         if r_status.is_success() {
@@ -600,7 +589,7 @@ impl Ssd {
                 s.errors += 1;
             }
         });
-        (status, t, r_dw0)
+        (status, 0, r_dw0)
     }
 
     /// Vendor log page (C0h-FFh) into the zeroed page `o`: its length, `None` if not registered.

@@ -14,7 +14,6 @@ SFLGS / SWARN.  The constants are at the top of the file.  No BMC, `nvme-mi` too
 | MCTP over SMBus | A bus owner writes `[0Fh, count, src addr<<1\|1, MCTP packet, PEC]` to the drive's MCTP address; the frame is checked (command, count, source bit, PEC) and the packet goes to `mctp_deliver`.  Responses are sent by the drive as a bus **master** write to the last source address seen (`smbus_peer`).  Everything the MCTP / NVMe-MI endpoint does (control commands, NVMe-MI commands, admin tunnel) works unchanged. |
 | NVMe-MI basic management command | SMBus block read at 0x6A, command code 0 (or none): `[6, SFLGS, SWARN, CTEMP, PDLU, 0, 0, PEC]`.  SFLGS: drive not ready (CSTS.RDY clear), port 0 link active (PCIe link up), reset not required / drive functional (no CSTS.CFS).  SWARN: critical warning bits 0-4, **inverted** (a clear bit means the condition exists).  CTEMP: C, 7Fh = 127 or more, C4h = -60 or less.  PDLU: percentage used.  Works with the controller disabled. |
 | PEC | CRC-8, polynomial 07h, over the address byte(s) and the whole transfer. |
-| Bus timing | `SMBUS_NS_PER_BYTE` = 90 us (100 kHz) per byte, charged in `smbus_serve`. |
 
 ## Bus access: Embassy
 

@@ -34,4 +34,3 @@ It models **independent plane operation**: the planes of a die work at the same 
 
 `cargo test --features sim,planes-2`.  The shell shows it: `config` prints the plane count and lanes, `lba` shows the plane of a page, `gc` the lane
 count.  Expect higher sequential write bandwidth (up to `PLANES` times, until the channel bus or the host link limits it) and shorter GC and format times.
-The default timing figures (`T_PROG_NS` and the profiles) are per page and are not changed by the plane count.

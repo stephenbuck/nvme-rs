@@ -25,10 +25,8 @@
 use alloc::vec::Vec;
 use core::cell::Cell;
 
-use crate::config::*;
 use crate::regs::{CSTS_CFS, REG_CSTS};
 use crate::system::Ssd;
-use crate::time::sleep_ns;
 
 /// SMBus command code of the MCTP binding.
 pub const MCTP_SMBUS_CMD: u8 = 0x0F;
@@ -261,18 +259,15 @@ impl Ssd {
                     continue;
                 }
             };
-            sleep_ns(SMBUS_NS_PER_BYTE * 4).await;
             match ev {
                 TargetEvent::Write { addr, len } => self.smbus_write(addr, &buf[..len.min(buf.len())]).await,
                 TargetEvent::WriteRead { addr, len } => {
                     if let Some(r) = self.smbus_read(addr, &buf[..len.min(buf.len())]) {
-                        sleep_ns(SMBUS_NS_PER_BYTE * r.len() as u64).await;
                         let _ = target.respond(&r).await;
                     }
                 }
             }
             while let Some((dest, f)) = self.smbus_tx_next() {
-                sleep_ns(SMBUS_NS_PER_BYTE * (f.len() as u64 + 1)).await;
                 match ctl.write(dest, &f).await {
                     Ok(()) => self.smbus.bump(|x| x.tx_frames += 1),
                     Err(_) => self.smbus.bump(|x| x.tx_failed += 1),

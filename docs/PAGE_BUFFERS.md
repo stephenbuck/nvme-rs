@@ -70,10 +70,10 @@ Fit rules:
 ### Risks of leaning harder on the pool (to check before moving more code there)
 
 1. **Hold-and-wait.**  `prp.rs` documents "a worker holds at most one pool page at a time, so the pool cannot deadlock", but `admin_identify` acquires a page for the structure
-   and then calls `prp_resolve`, which acquires a second page for a PRP list (the code even comments on it), and the vendor admin handler now holds one for its whole `busy_ns`.
+   and then calls `prp_resolve`, which acquires a second page for a PRP list (the code even comments on it), and the vendor admin handler holds one for its whole transfer.
    With 4 pages that is safe only as long as at most one admin command is in flight and I/O workers release their list page without waiting for anything else.  Admin commands
-   do appear to run one at a time, but the doc comment is now wrong, and nothing in the code enforces it.  A test with a slow vendor handler plus PRP-list I/O would settle it.
-2. **Starvation.**  A held page for `busy_ns` (vendor commands) leaves 3 pages to the I/O workers' PRP list fetches (`SSD_NUM_CTX` workers).  Counted in `PrpStats::pool_waits`: measure first.
+   do appear to run one at a time, but the doc comment is now wrong, and nothing in the code enforces it.  A test with a vendor command plus PRP-list I/O would settle it.
+2. **Starvation.**  A page held by a vendor admin command leaves 3 pages to the I/O workers' PRP list fetches (`SSD_NUM_CTX` workers).  Counted in `PrpStats::pool_waits`: measure first.
 3. **Synchronous code cannot wait.**  A `try_acquire` variant would have to fail some command; the scratch / copy areas are safer there.
 4. **Stack, not heap, is the other option and it has its own cost.**  `HEAP.md` already notes that stack use grew (per-worker futures carry stack arrays).  A `[u8; 4096]` local in a sync
    function is fine; in an `async fn` it is part of the future if held across an `await`, which multiplies by the worker count.

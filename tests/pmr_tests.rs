@@ -15,11 +15,11 @@ use common::run;
 
 const CBA: u64 = BAR4_DEFAULT;
 
-/// Enable memory space and the region, and wait for it to be ready.
+/// Enable memory space and the region (ready at once).
 async fn up(ssd: &Ssd) {
     ssd.pcie_cfg_write(0x04, (CMD_MSE | CMD_BME) as u32);
     assert!(ssd.pmr_enable(CBA));
-    Timer::after_micros(PMR_READY_NS / 1000 + 10).await;
+    embassy_futures::yield_now().await;
 }
 
 #[test]

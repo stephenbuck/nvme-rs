@@ -352,8 +352,6 @@ pub struct DmaHw {
     pub bus_master: bool,
     /// Chains touching host memory that fail with a bus error (PCIe error injection).
     pub fail_host_next: u32,
-    /// The link is retraining until this time: transfers wait.
-    pub hold_until_ns: u64,
 }
 
 impl Default for DmaHw {
@@ -372,15 +370,14 @@ impl DmaHw {
             link_mbps: HOST_LINK_MBPS,
             bus_master: true,
             fail_host_next: 0,
-            hold_until_ns: 0,
         }
     }
 
     /// Controller reset: clears all registers, then reports READY.
     pub fn reset(&mut self) {
-        let (l, b, f, h) = (self.link_mbps, self.bus_master, self.fail_host_next, self.hold_until_ns);
+        let (l, b, f) = (self.link_mbps, self.bus_master, self.fail_host_next);
         *self = Self::new();
-        (self.link_mbps, self.bus_master, self.fail_host_next, self.hold_until_ns) = (l, b, f, h); // the link is not the DMA block's
+        (self.link_mbps, self.bus_master, self.fail_host_next) = (l, b, f); // the link is not the DMA block's
         self.global_status = GST_READY;
     }
 

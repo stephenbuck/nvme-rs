@@ -190,7 +190,6 @@ impl Ssd {
     /// A packet arrives from the bus.
     pub async fn mctp_deliver(&self, pkt: &[u8]) {
         let m = &self.mctp;
-        sleep_ns(MCTP_PKT_NS).await;
         if !cfg!(feature = "mctp") {
             return; // no MCTP endpoint: packets are never answered
         }
@@ -315,7 +314,6 @@ impl Ssd {
         if ror != 0 {
             return None;
         }
-        sleep_ns(MCTP_MI_NS).await;
         let (status, resp3, data) = match nmimt {
             NMIMT_MI_COMMAND => self.mi_command(&body[4..]),
             NMIMT_ADMIN => self.mi_admin(&body[4..]).await,

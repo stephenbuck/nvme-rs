@@ -16,11 +16,11 @@
 //! `Ssd::reg_read32/64` and `reg_write32/64` are the MMIO accesses.  Everything the host does with the
 //! emulator goes through Rust calls, not through queue memory, so the registers are the *control plane*:
 //!
-//! * **Enable** (CC.EN 0 to 1) validates CC / AQA / ASQ / ACQ, then CSTS.RDY rises after `CTRL_READY_NS`
+//! * **Enable** (CC.EN 0 to 1) validates CC / AQA / ASQ / ACQ, then CSTS.RDY rises at the next read of CSTS
 //!   (CAP.TO says 500 ms).  A bad value sets CSTS.CFS and the controller never becomes ready.
 //! * **Disable** (CC.EN 1 to 0) is a controller reset: running commands finish, then I/O queues are
 //!   deleted, features go back to their defaults (saved ones are applied), parked Asynchronous Event
-//!   Requests are aborted, interrupt masks clear; RDY falls after `CTRL_RESET_NS`.  Media, namespaces,
+//!   Requests are aborted, interrupt masks clear; then RDY falls.  Media, namespaces,
 //!   SMART and logs are kept.
 //! * **Shutdown** (CC.SHN) finishes the commands, drains the write cache, stores the clean-shutdown mark
 //!   in NOR if attached, and ends with CSTS.SHST = 2.  A following power cycle is then not an unsafe shutdown.
@@ -96,7 +96,6 @@ pub struct RegState {
     nssro: Cell<bool>,
     shst: Cell<u8>,
     rdy: Cell<bool>,
-    ready_at: Cell<u64>,
     resetting: Cell<bool>,
     /// Shutdown complete and nothing happened since.
     clean: Cell<bool>,
@@ -125,7 +124,6 @@ impl RegState {
             nssro: Cell::new(false),
             shst: Cell::new(0),
             rdy: Cell::new(true),
-            ready_at: Cell::new(0),
             resetting: Cell::new(false),
             clean: Cell::new(false),
             reset_req: Cell::new(false),
@@ -144,7 +142,7 @@ impl RegState {
 
     /// CSTS.RDY, with the enable delay applied.
     fn rdy_now(&self) -> bool {
-        if !self.rdy.get() && self.en() && !self.cfs.get() && !self.resetting.get() && now_ns() >= self.ready_at.get() {
+        if !self.rdy.get() && self.en() && !self.cfs.get() && !self.resetting.get() {
             self.rdy.set(true);
         }
         self.rdy.get()
@@ -391,7 +389,6 @@ impl Ssd {
             r.cc.set(v & !(3 << 14));
             if now_en {
                 if self.cc_valid() {
-                    r.ready_at.set(now_ns() + CTRL_READY_NS);
                     r.shst.set(0);
                     r.clean.set(false);
                     self.trace("CC.EN = 1");
@@ -495,7 +492,6 @@ impl Ssd {
                 self.trace("controller reset");
                 self.wait_idle().await;
                 self.controller_reset();
-                sleep_ns(CTRL_RESET_NS).await;
                 let r = &self.regs;
                 r.rdy.set(false);
                 r.cfs.set(false);

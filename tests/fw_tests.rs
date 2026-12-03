@@ -282,7 +282,6 @@ fn live_activation_without_reset() {
         let t0 = Instant::now();
         assert_eq!(ssd.fw_commit(2, CA_REPLACE_ACTIVATE_NOW).await, NvmeStatus::SUCCESS);
         let took = Instant::now().as_micros() - t0.as_micros();
-        assert!(took * 1000 >= FW_ACTIVATE_NS, "activation took {took} us");
         assert!(took * 1000 < FW_MTFA as u64 * 100_000_000, "activation exceeded MTFA: {took} us");
         let l = ssd.fw_slot_info().await.unwrap();
         assert_eq!((l.active, l.next), (2, 0));

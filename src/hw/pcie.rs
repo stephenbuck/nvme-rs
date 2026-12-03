@@ -23,8 +23,7 @@
 //! **Link.**  The link trains to Gen3 x4 ([`LINK_MAX_SPEED`] / [`LINK_MAX_WIDTH`] are the capabilities: Gen4 x4).  Usable bandwidth is
 //! `lanes x per-lane rate x MPS / (MPS + 26)` (8b/10b for Gen1/2, 128b/130b above, 26 bytes of TLP, framing and DLLP overhead per
 //! TLP); it is reported, transfers take no modelled time.  [`Ssd::pcie_set_target_link`] + [`Ssd::pcie_retrain`] (or Link Control bit 5)
-//! change the link; DMA waits [`RETRAIN_NS`] and Link Status shows "training" meanwhile.  Read request size (MRRS) and
-//! completion credits do not change the timing.
+//! change the link at once.  Read request size (MRRS) and completion credits are reported and change nothing.
 //!
 //! **Bus mastering.**  With command bit 2 clear, or in D3hot, a DMA chain that touches host memory ends in a bus error, so the
 //! command completes with Data Transfer Error.  The function starts enumerated (memory space and bus master on) because the other
@@ -45,7 +44,6 @@ use core::cell::Cell;
 use crate::msix::NVEC;
 use crate::regs::*;
 use crate::system::Ssd;
-use crate::time::now_ns;
 
 pub const DEVICE_ID: u16 = 0x5F00;
 pub const BAR0_SIZE: u64 = 16 * 1024;
@@ -60,7 +58,6 @@ pub const LINK_MAX_SPEED: u8 = 4;
 pub const LINK_MAX_WIDTH: u8 = 4;
 pub const LINK_DEFAULT_SPEED: u8 = 3;
 pub const MPS_SUPPORTED: u16 = 2; // 512 bytes
-pub const RETRAIN_NS: u64 = crate::config::model(100_000);
 pub const CMD_MSE: u16 = 1 << 1;
 pub const CMD_BME: u16 = 1 << 2;
 
@@ -260,7 +257,7 @@ impl Ssd {
             o if o == CAP_PCIE + 8 => p.devctl.get() as u32 | (p.devsta.get() as u32) << 16,
             o if o == CAP_PCIE + 0xC => LINK_MAX_SPEED as u32 | (LINK_MAX_WIDTH as u32) << 4 | 3 << 10, // ASPM L0s and L1
             o if o == CAP_PCIE + 0x10 => {
-                let training = now_ns() < self.dma.hw.borrow().hold_until_ns;
+                let training = false; // retraining is instant
                 p.linkctl.get() as u32 | ((p.speed.get() as u32 | (p.width.get() as u32) << 4 | (training as u32) << 11 | 1 << 13) << 16)
             }
             _ => 0,
@@ -498,12 +495,11 @@ impl Ssd {
         });
     }
 
-    /// Retrain to the target link: DMA stalls for [`RETRAIN_NS`].
+    /// Retrain to the target link.
     pub fn pcie_retrain(&self) {
         let p = &self.nvme.pcie;
         p.speed.set(p.tgt_speed.get());
         p.width.set(p.tgt_width.get());
-        self.dma.hw.borrow_mut().hold_until_ns = now_ns() + RETRAIN_NS;
         p.bump(|s| s.retrains += 1);
         self.pcie_apply();
     }

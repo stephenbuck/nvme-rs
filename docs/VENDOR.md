@@ -36,13 +36,12 @@ must not touch `Ssd::mem`.
 ```rust
 ssd.vendor_register_admin_buf(0xD1, CE_CCC, |ssd, c, out| {
     out[..3].copy_from_slice(&[1, 2, 3]);
-    VendorDone::ok().with_out(3).with_dw0(7).with_busy(50_000)   // 50 us of controller time
+    VendorDone::ok().with_out(3).with_dw0(7)
 })?;
 ```
 
-`VendorReq { opcode, nsid, cdw, data_in: &[u8] }`; `VendorDone { status, dw0: u64, out_len, busy_ns }`: `ok()`, `err(status)`, `with_out`, `with_dw0`,
-`with_busy`.  The earlier closure form (`vendor_register_admin` / `_io` / `_log` with `VendorCmd` / `VendorResp`, `Rc<dyn Fn>`) was removed.
-`busy_ns` is charged as simulated time. DW0 is 32 bit on admin and 64 bit (DW0-1) on I/O. I/O handlers take the
+`VendorReq { opcode, nsid, cdw, data_in: &[u8] }`; `VendorDone { status, dw0: u64, out_len }`: `ok()`, `err(status)`, `with_out`, `with_dw0`.  The earlier closure form (`vendor_register_admin` / `_io` / `_log` with `VendorCmd` / `VendorResp`, `Rc<dyn Fn>`) was removed.
+DW0 is 32 bit on admin and 64 bit (DW0-1) on I/O. I/O handlers take the
 NSID rules of other commands (0, FFFFFFFFh or a valid NSID; otherwise Invalid Namespace) and are rejected
 while a Sanitize runs. The `effects` argument is merged into the Commands Supported and Effects log
 (CSUPP is always set). Features take an optional validator `fn(&Ssd, u32) -> Result<(), NvmeStatus>`.

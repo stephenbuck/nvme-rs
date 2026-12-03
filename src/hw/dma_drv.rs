@@ -29,7 +29,6 @@ use embassy_sync::signal::Signal;
 
 use crate::dma_hw::*;
 use crate::sync::FifoLock;
-use crate::time::{now_ns, sleep_until_ns};
 
 pub const DMA_CH_H2D: usize = 0;
 pub const DMA_CH_D2H: usize = 1;
@@ -121,10 +120,6 @@ impl DmaSystem {
         ch: usize,
         descs: &[DmaDesc],
     ) -> Result<(), DmaError> {
-        let hold = self.hw.borrow().hold_until_ns;
-        if hold > now_ns() {
-            sleep_until_ns(hold).await; // the link is retraining
-        }
         let _turn = self.lock[ch].lock().await; // wait in the channel queue
 
         {

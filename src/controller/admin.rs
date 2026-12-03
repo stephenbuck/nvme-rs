@@ -1235,8 +1235,8 @@ impl Ssd {
         } else {
             (SSTAT_NEVER, 0)
         };
-        // Estimated block-erase time: the dies erase in parallel.
-        let tbee = (BLOCKS_PER_DIE as u64 * T_ERASE_NS).div_ceil(1_000_000_000).max(1) as u32;
+        // Estimated block-erase time, in seconds: the least that can be reported (an erase takes no modelled time)
+        let tbee = 1;
         SanitizeLog {
             sprog,
             sstat: code | if sm.gde { SSTAT_GDE } else { 0 },

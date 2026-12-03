@@ -8,7 +8,6 @@ use nvme_rs::fabrics::*;
 use nvme_rs::nvme::*;
 use nvme_rs::nvmerdma::*;
 use nvme_rs::regs::*;
-use nvme_rs::time::now_ns;
 use nvme_rs::Ssd;
 
 mod common;
@@ -210,11 +209,9 @@ fn io_write_and_read_through_keyed_regions() {
         let rmr = ssd.rdma_reg_mr(len as u32, false, true);
         let d = pat(len, 5);
         ssd.host_copy_in(wmr.addr, &d);
-        let t0 = now_ns();
         let r = ssd.rdma_exec(io, &sqe_nvm_keyed(0x01, 10, NSID, 0, 15, &wmr, len as u32, false), &[]).await.unwrap();
         assert_eq!(r.status, 0);
         assert_eq!((r.sqid, r.cid), (1, 10));
-        assert!(now_ns() - t0 >= len as u64 * RDMA_PS_PER_BYTE / 1000, "the RDMA READ took wire time");
         let r = ssd.rdma_exec(io, &sqe_nvm_keyed(0x02, 11, NSID, 0, 15, &rmr, len as u32, false), &[]).await.unwrap();
         assert_eq!(r.status, 0);
         assert_eq!(ssd.host_copy_out(rmr.addr, len), d);

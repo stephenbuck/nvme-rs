@@ -132,7 +132,7 @@ the extended commands in `src/console/shell.rs`, tests `tests/shell_ext_tests.rs
 | `fabrics auth host <nqn> <secret>\|del <nqn>\|ctrl <secret>\|none\|require on\|off` | DH-HMAC-CHAP secrets and policy (docs/NVMETCP.md); secrets are never printed |
 | `tcp [conns]` | (features `tcp`, `host`) open NVMe/TCP connections: id, admin or I/O queue, digests, commands waiting for data |
 | `tcp discover` | what `nvme discover` would list: the discovery log read over a loopback connection |
-| `tcp stats` | PDU, byte, command, R2T, termination and digest-error counters, and the timing model constants |
+| `tcp stats` | PDU, byte, command, R2T, termination and digest-error counters |
 | `tcp close <id\|all>` | close one connection or all (I/O connections first; closing the admin connection ends the association) |
 | `tcp selftest confirm [hdgst] [ddgst]` | loopback session: handshake, admin Connect, Identify (checks the NQN), I/O Connect, write / read back / restore LBA 0.  Then reads the discovery log.  Deletes I/O queue pair 1 and needs no association to be open |
 | `compute slm write <off> <hex>`, `slm read <off> <len>` | (features `cs`, `host`) write bytes to subsystem local memory; hexdump up to 256 bytes |

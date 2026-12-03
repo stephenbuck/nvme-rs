@@ -94,7 +94,6 @@ impl NorFlash for FileNor {
             self.f.write_all(&zeros).map_err(|_| NorError::Failed)?;
         }
         self.f.sync_data().map_err(|_| NorError::Failed)?;
-        sleep_ns((t - f) as u64 / SECTOR as u64 * NOR_ERASE_NS).await;
         Ok(())
     }
 
@@ -116,7 +115,6 @@ impl NorFlash for FileNor {
         self.f.seek(SeekFrom::Start(o as u64)).map_err(|_| NorError::Failed)?;
         self.f.write_all(&cur).map_err(|_| NorError::Failed)?;
         self.f.sync_data().map_err(|_| NorError::Failed)?;
-        sleep_ns(bytes.len() as u64 * NOR_PROG_BYTE_NS).await;
         Ok(())
     }
 }

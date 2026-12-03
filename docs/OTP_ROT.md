@@ -7,7 +7,7 @@ Geometry, lifecycle names and vendor opcodes are **my own**; the LMS code is wri
 64 words x 32 bits. Fuses only go 0 -> 1. Survives reset, power cycle, Format and Sanitize. Map: lifecycle (thermometer), configuration (secure boot, debug lock,
 rollback protection, key revocation), region locks, two ROTPK hashes, device UID, UDS (never readable), unary security version, OEM data.
 Lifecycle Blank -> Manufacturing -> Provisioned (needs UID + UDS) -> Secured (needs ROTPK 0; identity and keys frozen) -> Rma (terminal).
-Programming takes `OTP_BLOW_NS` per word. Vendor admin: C9h program (in), CAh read (out), CCh lifecycle (none).
+Programming completes at once. Vendor admin: C9h program (in), CAh read (out), CCh lifecycle (none).
 
 ## Root of trust (`rot`)
 - Signed images: payload + `"SSDSIG01"` | SVN | LMS public key (56 B) | LMS/LM-OTS signature (SHA-256, H = 5, w = 8). The key is trusted only if its hash matches an unrevoked ROTPK fuse.

@@ -10,7 +10,7 @@ One byte per block: `GOOD`, `FACTORY`, `GROWN`, `RESERVED`.  Two reserved blocks
 
 ## Attach
 
-`BbtNand::attach(inner, t)` looks for the newest valid table.  Found: no scan.  Not found (a new drive): read the marker of every block (timed: `2 * BLOCKS_PER_DIE * T_READ_NS`), build the table, write it.  A die with fewer than `MIN_GOOD_PERCENT` (75) good blocks is refused (`BbtError::TooManyBad`).
+`BbtNand::attach(inner, t)` looks for the newest valid table.  Found: no scan.  Not found (a new drive): read the marker of every block, build the table, write it.  A die with fewer than `MIN_GOOD_PERCENT` (75) good blocks is refused (`BbtError::TooManyBad`).
 
 ## In service
 

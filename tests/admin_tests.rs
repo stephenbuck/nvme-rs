@@ -707,8 +707,6 @@ fn format_nvm() {
         assert_eq!(write_fill(&ssd, 0, 8, 0x77, hb).await, Status::Success);
         let c = ssd.admin(AdminCmd::format_nvm(NSID, 0, 1)).await;
         assert_eq!(c.status, NvmeStatus::SUCCESS);
-        assert!(c.latency_ns >= T_ERASE_NS); // waited for the physical erases
-        println!("format (erase) admin latency = {:.2} ms", c.latency_ns as f64 / 1e6);
         assert_eq!(ssd.identify_namespace(NSID).await.unwrap().nuse, 0);
         let bad = ssd.ftl.borrow().nand_stats().bad_blocks as usize;
         let meta = ssd.ftl.borrow().meta_stats().meta_blocks as usize; // the checkpoint's blocks are not free

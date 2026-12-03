@@ -20,7 +20,7 @@ All of these are on by default.  Turn them off with `default-features = false` a
 | `nor-media` | `NorNand`: the drive's media on a NOR flash (`docs/PICO2.md`) | the driver is absent |
 | `nand-async` | `AsyncNandDriver` (interrupt / DMA completion) and the `BlockOn` adapter under the synchronous FTL; stalls the executor per NAND operation (`docs/MEDIA.md`) | the trait and adapter are absent |
 | `bootpart` | NVMe Boot Partitions: BPINFO / BPRSEL / BPMBL, Firmware Commit CA 6 / 7, log page 15h (`docs/BOOTPART.md`); not in the profiles | CAP.BPS = 0, registers read 0, log 15h is zero |
-| `planes-2`, `planes-4` | 2 or 4 planes per die: per-plane NAND timing and lane write points in the FTL (`docs/PLANES.md`) | one plane |
+| `planes-2`, `planes-4` | 2 or 4 planes per die: independent planes and lane write points in the FTL (`docs/PLANES.md`) | one plane |
 | `size-tiny`, `size-psram` | small size sets of `config.rs` for RAM-poor boards (`docs/PICO2.md`) | the default full-size model |
 | `telnet` | Telnet console over a TCP stream (`TelnetStream` + `TelnetConsole`); implies `shell`; no authentication | module, state and `telnet` command are compiled out |
 | `usb` | USB CDC-ACM console (`UsbSerial` + `UsbConsole`); implies `shell` | module, state and `usb` command are compiled out |
@@ -102,8 +102,8 @@ FDP 1Dh, FDP Events 1Eh, Namespace Admin Label 1Fh.
   the namespace and not overlap; at most 64 per namespace.  Get returns them (default: one range, the whole namespace).  Advisory only.
 * **05h Error Recovery** (per namespace): TLER (CDW11 bits 15:0, 100 ms units) and DULBE (bit 16).  With DULBE set, a Read of a
   deallocated or never written block completes with Deallocated or Unwritten Logical Block (SCT 2 / SC 87h).  NSFEAT bit 2 reports it.
-  A read that hits an uncorrectable block now spends a recovery time before it fails, at most RRL x `RECOVERY_STEP_NS` (100 ms) and at
-  most TLER x 100 ms when TLER is not 0 (it used to fail at once).
+  TLER is kept and reported but limits nothing: recovery takes no modelled time, so a read of an uncorrectable block fails at once.
 * **12h Read Recovery Level**: RRL 0..=15 (default 15); one implicit NVM set, so set ids 0 and 1 are accepted.  CTRATT bit 2 reports it.
+  Like TLER, the level is kept and changes nothing.
 * All three are in the Feature Identifiers Supported and Effects log and are cleared at a controller reset (`ErrRecState::reset`;
   untested, there is no simple test entry for a controller reset).

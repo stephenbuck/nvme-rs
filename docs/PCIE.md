@@ -9,8 +9,8 @@ PBA 3000h), a link model and error injection. API: `pcie_cfg_read/write`, `pcie_
 `pcie_inject`, `pcie_flr`.
 
 ## Behaviour worth knowing
-- **Link**: trains to Gen3 x4 (capability Gen4 x4). Usable bandwidth = lanes x per-lane rate x MPS / (MPS + 26) and replaces the fixed
-  `HOST_LINK_MBPS` in DMA timing; retraining stalls DMA for `RETRAIN_NS`.
+- **Link**: trains to Gen3 x4 (capability Gen4 x4). Usable bandwidth = lanes x per-lane rate x MPS / (MPS + 26) is reported
+  (`Ssd::pcie_bandwidth_mbps`); transfers take no modelled time and retraining is instant.
 - **Bus mastering / D3hot**: a DMA chain touching host memory with bus master off, or in D3hot, ends in a bus error and the command completes
   with Data Transfer Error. The function starts enumerated (memory space + bus master on) because other tests never configure it.
 - **Errors**: injected poisoned TLP / completion timeout / completer abort / UR fail the next host DMA; an unmasked *fatal* uncorrectable error sets `CSTS.CFS`.

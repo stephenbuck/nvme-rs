@@ -9,7 +9,7 @@ below is from memory of the NVMe specification and is unverified.**  Written and
 |---|---|---|
 | CAP.PMRS | bit 56 | 1 |
 | PMRCAP | E00h | RDS, WDS = 1; BIR = 4 (BAR4); PMRTU = 0 (500 ms); PMRWBM = 2 ([`PMRWBM_READ`]); PMRTO = 1; CMSS = 0. Read only |
-| PMRCTL | E04h | EN (bit 0). 0 -> 1 makes the region ready `PMR_READY_NS` (1 ms of virtual time) later; 1 -> 0 makes it not ready at once |
+| PMRCTL | E04h | EN (bit 0). 0 -> 1 makes the region ready, 1 -> 0 not ready, at once |
 | PMRSTS | E08h | ERR = 0, NRDY (bit 8: set while not enabled or not ready yet), HSTS = 0 (healthy), CBAI (bit 12). Read only |
 | PMREBS | E0Ch | PMRSZU = 1 (KiB), RBB = 0, PMRWBZ = 0 (no elasticity buffer reported). Read only |
 | PMRSWTP | E10h | PMRSWTU = 2 (MB/s), PMRSWTV = `PMR_MBPS` (2000). Read only |

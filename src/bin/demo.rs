@@ -33,14 +33,10 @@ fn main() {
         NUM_CHANNELS, DIES_PER_CHANNEL, BLOCKS_PER_DIE, PAGES_PER_BLOCK, PAGE_SIZE
     );
     println!(
-        "  raw {} MiB, user {} MiB ({}% OP), tR={} us tPROG={} us tBERS={} us, host link {} MB/s\n",
+        "  raw {} MiB, user {} MiB ({}% OP)\n",
         (TOTAL_PAGES * PAGE_SIZE) >> 20,
         (LOGICAL_BLOCKS * PAGE_SIZE) >> 20,
-        OP_PERCENT,
-        T_READ_NS / 1000,
-        T_PROG_NS / 1000,
-        T_ERASE_NS / 1000,
-        HOST_LINK_MBPS
+        OP_PERCENT
     );
 
     sim::run(ssd.drive(async {

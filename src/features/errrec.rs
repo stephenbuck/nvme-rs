@@ -10,13 +10,13 @@
 //! * **DULBE = 1**: a Read that touches an LBA that is deallocated or was never written completes with *Deallocated or
 //!   Unwritten Logical Block* (media error 87h); no data is sent for those blocks.  Identify Namespace NSFEAT bit 2 says so.
 //!   With DULBE = 0 such blocks read as zeros (DLFEAT).
-//! * **TLER**: a Read whose block cannot be recovered (uncorrectable ECC) spends the recovery time before it fails: at most
-//!   `RRL * RECOVERY_STEP_NS`, and at most `TLER * 100 ms` when TLER is not 0.  Write Uncorrectable blocks fail at once.
+//! * **TLER** is kept and reported, and limits nothing: recovery takes no modelled time, so a Read whose block cannot be recovered
+//!   (uncorrectable ECC) fails at once, as do Write Uncorrectable blocks.
 //!
 //! ## 12h Read Recovery Level (NVM Set specific; this controller has one implicit set, so 0 and 1 are accepted)
 //! CDW11 bits 15:0 = NVM Set Identifier, CDW12 bits 3:0 = RRL (0 = fastest, give up at once; 15 = most recovery, the
 //! default).  Get returns the level in dword 0 (CDW11 = the set).  Identify Controller CTRATT bit 3 advertises it.  The level
-//! sets how long a read spends recovering an uncorrectable block (see TLER) and nothing else.
+//! is kept and reported; like TLER it changes no behaviour, since recovery takes no modelled time.
 //!
 //! ## 03h LBA Range Type (namespace specific)
 //! Set: CDW11 bits 5:0 = NUM (ranges - 1), a 4 KiB data page of 64-byte entries: type (1 filesystem, 2 RAID, 3 cache, 4 page
@@ -35,10 +35,7 @@ pub const FID_LBA_RANGE_TYPE: u8 = 0x03;
 pub const FID_ERROR_RECOVERY: u8 = 0x05;
 pub const FID_READ_RECOVERY_LEVEL: u8 = 0x12;
 pub const RRL_MAX: u8 = 15;
-/// Recovery time one Read Recovery Level step adds to a read that cannot be recovered.
-pub const RECOVERY_STEP_NS: u64 = crate::config::model(100_000_000);
 pub const MAX_RANGE_ENTRIES: usize = 64;
-const TLER_UNIT_NS: u64 = 100_000_000;
 const ENTRY_LEN: usize = 64;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -92,17 +89,6 @@ impl ErrRecState {
     }
     pub(crate) fn dulbe(&self, nsid: u32) -> bool {
         crate::ns::ns_slot(nsid).is_some_and(|k| self.dulbe.get() & (1 << k) != 0)
-    }
-    pub(crate) fn tler(&self, nsid: u32) -> u16 {
-        crate::ns::ns_slot(nsid).map_or(0, |k| self.tler.get()[k])
-    }
-    /// Time a read of namespace `nsid` spends trying to recover a block before it gives up.
-    pub(crate) fn recovery_ns(&self, nsid: u32) -> u64 {
-        let t = self.rrl.get() as u64 * RECOVERY_STEP_NS;
-        match self.tler(nsid) {
-            0 => t,
-            l => t.min(l as u64 * TLER_UNIT_NS),
-        }
     }
     pub fn rrl(&self) -> u8 {
         self.rrl.get()

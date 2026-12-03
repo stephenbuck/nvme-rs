@@ -148,7 +148,7 @@ The built-in vendor admin commands (C0h clear, C2h statistics, C3h loopback, C4h
 * **One handler form**: `VendorBufFn` = `fn(&Ssd, &VendorReq, &mut [u8]) -> VendorDone`, registered with `vendor_register_admin_buf` / `_io_buf` / `_log_buf`.  The host data arrives as a slice of controller DRAM (an admin command's PRP pool page; an I/O command's staging buffer) and the handler writes its reply into the copy area, cut to the transfer length; the firmware copies it into the page (admin) or the staging buffer (I/O) and DMAs it.  Handlers cannot await and must not touch `Ssd::mem` (it is borrowed while they run).
 * **The closure form was removed** (`vendor_register_admin` / `_io` / `_log`, `VendorCmd` / `VendorResp`, `Rc<dyn Fn>`), and with it the last heap use in `vendor.rs`: the registry is fixed tables indexed by opcode / identifier (`Tab<T, N, BASE>`), features take a `fn` validator.  The host helpers `vendor_admin_cmd` / `vendor_io_cmd` allocate by nature and exist only with feature `host`.
 * **Built-ins** use it.  The statistics page is built into a 128 byte stack array; `rot_status_into` and `write_power_state_descriptors` style helpers write in place; the attestation key derivation message (`alias_key`) is a stack array.
-* **Held resources**: an admin vendor command keeps one PRP pool page for its busy time (`busy_ns`) as well as its transfer.
+* **Held resources**: an admin vendor command keeps one PRP pool page for its transfer.
 
 A `Vec` in a built-in handler (checked on loopback) makes the test fail.
 

@@ -16,8 +16,7 @@
 //!   implemented.
 //! * **Live activation** (011b) of an image that needs no reset: a Firmware Activation
 //!   Starting notice event (if enabled, AEC bit 9), then new commands are held, in-flight
-//!   ones drain, the controller pauses for [`FW_ACTIVATE_NS`] (< MTFA) and the new slot
-//!   becomes active.  An image flagged "requires reset" is stored, made pending, and the
+//!   ones drain and the new slot becomes active (well within MTFA).  An image flagged "requires reset" is stored, made pending, and the
 //!   commit completes with Firmware Activation Requires Controller Level Reset (11h).
 //! * A *reset* is [`Ssd::power_cycle`]: the pending slot becomes active, the download area
 //!   is lost; slots, the active and the pending slot persist.
@@ -498,7 +497,6 @@ impl Ssd {
         while self.fw.inflight.get() > 0 {
             sleep_ns(1000).await;
         }
-        sleep_ns(FW_ACTIVATE_NS).await;
         fw.active.set(slot);
         info!("firmware slot {} activated", slot);
         if fw.next.get() == slot {

@@ -1354,29 +1354,24 @@ impl<const W: usize> NorFlash for SimNor<W> {
         if f % 4096 != 0 || t % 4096 != 0 || f > t {
             return Err(NorError::Unaligned);
         }
-        let mut busy = 0;
-        {
-            let mut s = self.0.borrow_mut();
-            if t > s.data.len() {
-                return Err(NorError::OutOfBounds);
-            }
-            for sec in f / 4096..t / 4096 {
-                s.ops += 1;
-                if s.dead {
-                    return Err(NorError::Failed);
-                }
-                if s.cut_at == Some(s.ops) {
-                    s.data[sec * 4096..sec * 4096 + 2048].fill(0xFF); // half erased
-                    s.dead = true;
-                    return Err(NorError::Failed);
-                }
-                s.data[sec * 4096..(sec + 1) * 4096].fill(0xFF);
-                s.erases[sec] += 1;
-                s.erase_ops += 1;
-                busy += NOR_ERASE_NS;
-            }
+        let mut s = self.0.borrow_mut();
+        if t > s.data.len() {
+            return Err(NorError::OutOfBounds);
         }
-        sleep_ns(busy).await;
+        for sec in f / 4096..t / 4096 {
+            s.ops += 1;
+            if s.dead {
+                return Err(NorError::Failed);
+            }
+            if s.cut_at == Some(s.ops) {
+                s.data[sec * 4096..sec * 4096 + 2048].fill(0xFF); // half erased
+                s.dead = true;
+                return Err(NorError::Failed);
+            }
+            s.data[sec * 4096..(sec + 1) * 4096].fill(0xFF);
+            s.erases[sec] += 1;
+            s.erase_ops += 1;
+        }
         Ok(())
     }
 
@@ -1409,7 +1404,6 @@ impl<const W: usize> NorFlash for SimNor<W> {
             }
             s.writes += 1;
         }
-        sleep_ns(bytes.len() as u64 * NOR_PROG_BYTE_NS).await;
         Ok(())
     }
 }

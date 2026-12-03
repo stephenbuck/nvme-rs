@@ -53,37 +53,10 @@ pub const ZNS_LBA_BASE: usize = LOGICAL_BLOCKS;
 pub const FTL_LBAS: usize = LOGICAL_BLOCKS + ZNS_PAGES;
 const _: () = assert!(LOGICAL_BLOCKS > TOTAL_PAGES / 4, "the hidden zones take too much of the flash: lower ZNS_ZONES");
 
-/// A modelled delay: `ns` with the `timing-model` feature, 0 without it (functional timers do not use this).
-pub const fn model(ns: u64) -> u64 {
-    if cfg!(feature = "timing-model") {
-        ns
-    } else {
-        0
-    }
-}
+// ---- host link ------------------------------------------------------------
+pub const HOST_LINK_MBPS: u32 = 3500; // nominal usable bandwidth of the PCIe Gen3 x4 link (Performance Characteristics)
 
-// ---- NAND / bus timing (ns) -----------------------------------------------
-// Calibration profiles (cargo features `profile-970pro`, `profile-zn540`; docs/PROFILES.md): figures taken from NVMeVirt's published presets, from memory,
-// and applied here as amortised per-page values (this model has no one-shot or lock-step multi-plane programs; independent planes are the `planes-2` / `planes-4` features).  Not measured against real drives.
-#[cfg(all(feature = "profile-970pro", feature = "profile-zn540"))]
-compile_error!("features `profile-970pro` and `profile-zn540` are mutually exclusive");
-pub const T_READ_NS: u64 = model(if cfg!(feature = "profile-970pro") { 35_760 } else { 50_000 }); // tR:    array -> page register
-pub const T_PROG_NS: u64 = model(if cfg!(feature = "profile-970pro") { 23_125 } else if cfg!(feature = "profile-zn540") { 23_375 } else { 400_000 }); // tPROG: page register -> array (amortised per page in the profiles)
-pub const T_ERASE_NS: u64 = model(3_000_000); // tBERS: block erase
-pub const CHANNEL_MBPS: u32 = if cfg!(feature = "profile-970pro") { 800 } else if cfg!(feature = "profile-zn540") { 450 } else { 400 }; // NAND bus speed (MB/s, 1 MB = 1e6 B)
-pub const ECC_DECODE_NS: u64 = model(2_000); // LDPC/BCH decode per attempt
-
-// ---- Host link / DMA engine timing -----------------------------------------
-pub const HOST_LINK_MBPS: u32 = if cfg!(feature = "profile-970pro") { 3360 } else if cfg!(feature = "profile-zn540") { 3050 } else { 3500 }; // ~PCIe Gen3 x4 usable bandwidth
-pub const DMA_SETUP_NS: u64 = model(400); // per transfer-chain start-up
-pub const DMA_DESC_NS: u64 = model(80); // per descriptor fetch/decode
-
-// ---- Controller firmware timing (ns) ---------------------------------------
-pub const DOORBELL_NS: u64 = model(1_000); // host doorbell -> firmware notices
-pub const FW_FETCH_NS: u64 = model(1_500); // parse/dispatch one command (1 core)
-pub const FW_COMPLETE_NS: u64 = model(800); // build CQE + raise interrupt
-pub const BUF_HIT_NS: u64 = model(500); // serve read from write buffer (DRAM)
-pub const TRIM_PER_LBA_NS: u64 = model(100);
+// ---- background work -------------------------------------------------------
 pub const BG_POLL_NS: u64 = 50_000; // background task poll when host busy
 
 // ---- Reliability model -----------------------------------------------------
@@ -127,9 +100,7 @@ pub const DEV_DRAM_BASE: u64 = 0x8000_0000; // controller DRAM (staging buffers)
 pub const FW_SLOTS: usize = 3; // firmware slots (FRMW bits 3:1)
 pub const FW_IMAGE_MAX: usize = 1024 * 1024; // largest firmware image (download area, and size of each NOR image slot)
 pub const FW_FWUG: u8 = 1; // download granularity in 4 KiB units (Identify FWUG)
-pub const FW_ACTIVATE_NS: u64 = model(100_000_000); // live activation pause
 pub const FW_MTFA: u16 = 2; // maximum time for firmware activation, 100 ms units
-const _: () = assert!(FW_ACTIVATE_NS <= FW_MTFA as u64 * 100_000_000, "activation must fit MTFA");
 const _: () = assert!(FW_SLOTS >= 2 && FW_SLOTS <= 7);
 
 // ---- Activity LED ------------------------------------------------------------
@@ -155,8 +126,6 @@ pub const PRP_POOL_PAGES: usize = 8;
 pub const COPY_OFF: usize = SCRATCH_OFF + SCRATCH_SIZE;
 pub const COPY_SIZE: usize = crate::nvmcmd::COPY_MAX_BLOCKS as usize * PAGE_SIZE;
 pub const PRP_POOL_OFF: usize = COPY_OFF + COPY_SIZE;
-pub const PRP_LIST_SETUP_NS: u64 = model(150); // firmware cost per list page fetched
-pub const PRP_ENTRY_NS: u64 = model(5); // firmware cost per PRP entry decoded
 pub const DEV_DRAM_SIZE: usize = PRP_POOL_OFF + PRP_POOL_PAGES * PAGE_SIZE;
 pub const SPARE_THRESHOLD_PCT: u8 = 10; // "available spare" warning threshold
 pub const TEMP_BASE_K: u16 = 308; // idle composite temperature (35 C)
@@ -165,11 +134,6 @@ pub const TEMP_CRIT_K: u16 = 358; // critical composite temperature (85 C)
 
 const _: () = assert!(QUEUE_DEPTH.is_power_of_two(), "QUEUE_DEPTH must be a power of two");
 const _: () = assert!(MAX_XFER_BLOCKS <= 64 && MAX_XFER_BLOCKS.is_power_of_two(), "MAX_XFER_BLOCKS must be a power of two, at most 64");
-
-/// Time to move `bytes` at `mbps` (MB/s), rounded up, in ns.
-pub fn xfer_ns(bytes: usize, mbps: u32) -> u64 {
-    model((bytes as u64 * 1000).div_ceil(mbps as u64))
-}
 
 // ---- computational storage (Computational Programs + Subsystem Local Memory) ---------------
 /// Subsystem Local Memory namespace size (bytes).
@@ -232,7 +196,6 @@ const _: () = assert!(ZNS_ZRWAS % ZNS_ZRWAFG == 0 && ZNS_ZRWAS + ZNS_ZRWAFG <= 6
 // ---- ADC temperature sensing (adc.rs) ----
 pub const ADC_SAMPLE_NS: u64 = 100_000_000; // one temperature update per period
 pub const ADC_OVERSAMPLE: usize = 8; // conversions per update (min and max dropped, rest averaged)
-pub const ADC_CONV_NS: u64 = model(4_000); // conversion time of the simulated ADC
 pub const ADC_SMOOTH: usize = 4; // moving average over this many updates
 pub const ADC_FAULT_LIMIT: u32 = 3; // consecutive bad updates before the sensor is declared faulty
 pub const ADC_RAIL_MARGIN: u32 = 16; // codes from either rail that count as short / open
@@ -248,8 +211,6 @@ pub const NOR_LOG_SECTORS: usize = 4; // sectors of the record log (one is alway
 pub const NOR_ERRLOG_ENTRIES: usize = 32; // error log entries kept in NOR
 pub const NOR_SOON_NS: u64 = 100_000_000; // flush delay for error log entries
 pub const NOR_LAZY_NS: u64 = 60_000_000_000; // flush delay for SMART counters
-pub const NOR_ERASE_NS: u64 = model(45_000_000); // sector erase time of the simulated flash
-pub const NOR_PROG_BYTE_NS: u64 = model(1_600); // program time per byte of the simulated flash (~0.4 ms per 256 B page)
 
 // ---- shell / supervisor ----
 pub const SHELL_LINE_MAX: usize = 128; // longest command line
@@ -260,10 +221,6 @@ pub const WD_CMD_LIMIT_NS: u64 = 10_000_000_000; // a command in progress longer
 pub const SHELL_CMDS_MAX: usize = 16; // registered commands
 pub const SUP_STOP_TIMEOUT_NS: u64 = 500_000_000; // a service that has not acknowledged a stop by then is dropped
 
-// ---- controller registers (see regs.rs) ----
-pub const CTRL_READY_NS: u64 = model(20_000_000); // CC.EN = 1 until CSTS.RDY = 1
-pub const CTRL_RESET_NS: u64 = model(5_000_000); // controller reset, after the commands have finished
-
 // ---- write atomicity (see docs/ATOMICITY.md) ----
 /// Largest write that is atomic with respect to other commands (Identify AWUN / NAWUN, 1's based here).
 pub const AWUN_BLOCKS: usize = MAX_XFER_BLOCKS;
@@ -273,11 +230,6 @@ pub const AWUPF_BLOCKS: usize = 1;
 // ---- Device Self-test (see selftest.rs) ----
 pub const SELFTEST_SAMPLE: usize = 16; // blocks per namespace the short test reads
 
-/// MCTP: time to move one packet over the (PCIe VDM) binding, and to run an NVMe-MI command.
-pub const MCTP_PKT_NS: u64 = model(2_000);
-/// One byte on a 100 kHz SMBus (9 clocks).
-pub const SMBUS_NS_PER_BYTE: u64 = model(90_000);
-pub const MCTP_MI_NS: u64 = model(20_000);
 
 /// UART (16550 style): reference clock; the baud rate is `UART_CLK_HZ / (16 * divisor)`.
 pub const UART_CLK_HZ: u64 = 1_843_200;

@@ -32,7 +32,6 @@ use crate::util::crc::crc32c;
 use crate::nvme::*;
 use crate::regs::*;
 use crate::system::Ssd;
-use crate::time::sleep_ns;
 
 pub use crate::fabrics::*;
 
@@ -61,9 +60,6 @@ pub const FES_UNSUPPORTED: u16 = 6;
 
 pub const MAX_H2C_DATA: usize = 16384;
 pub const C2H_CHUNK: usize = 8192;
-/// Firmware cost of handling one PDU and wire time per byte (10 Gb/s).
-pub const TCP_PDU_NS: u64 = crate::config::model(3_000);
-pub const TCP_WIRE_PS_PER_BYTE: u64 = crate::config::model(800);
 
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -329,7 +325,6 @@ impl Ssd {
                 }
                 rx.drain(..plen).collect::<Vec<u8>>()
             };
-            sleep_ns(TCP_PDU_NS + pdu.len() as u64 * TCP_WIRE_PS_PER_BYTE / 1000).await;
             self.nvme.tcp.bump(|s| s.pdus_in += 1);
             self.tcp_pdu(&c, &pdu).await;
         }

@@ -81,11 +81,6 @@ fn follows_the_sensor() {
     let ssd = Ssd::new();
     let adc = SimAdc::new(die(), 320.0);
     run(&ssd, &adc, die(), async {
-        // before the first update there is nothing measured: the load model applies
-        assert_eq!(ssd.adc_temperature(), None);
-        let s = ssd.smart_log(true).await.unwrap();
-        assert!((TEMP_BASE_K..=TEMP_BASE_K + 20).contains(&s.temperature_k));
-
         wait_ms(500).await;
         let t = ssd.adc_temperature().unwrap();
         assert!((319..=321).contains(&t), "{t}");
