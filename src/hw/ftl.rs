@@ -124,6 +124,8 @@ pub struct Ftl<N: NandDriver = Nand, G: GcPolicy = DefaultGc> {
     page_valid: BitSet, // set = this PPN is the live copy of its LBA (one bit per page)
     /// One page of scratch for relocation (allocated once; GC / wear leveling / refresh never allocate).
     bounce: Box<[u8]>,
+    /// Test hook (`Media::fail_writes_after`): writes still allowed before every write answers `NoSpace`; `None`: no limit.
+    write_budget: Option<u32>,
     blk: Vec<Blk>,
     free_blocks: usize,
     wp_host: [Wp; NUM_LANES],
@@ -169,6 +171,7 @@ impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
             l2p: L2p::new(FTL_LBAS),
             page_valid: BitSet::new(TOTAL_PAGES),
             bounce: vec![0u8; PAGE_SIZE].into_boxed_slice(),
+            write_budget: None,
             blk: vec![Blk { state: BlkState::Free, reloc: false, retire: false, valid: 0, ruh: NO_RUH, meta: false, last_seq: 0 }; TOTAL_BLOCKS],
             free_blocks: 0,
             wp_host: [Wp::NONE; NUM_LANES],
@@ -573,9 +576,27 @@ impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
 
     // ---- host-facing operations ----------------------------------------------
 
+    /// Test hook: let `n` more writes through, then answer every write with `NoSpace` (as a full drive does) until called with `None`.
+    pub fn fail_writes_after(&mut self, n: Option<u32>) {
+        self.write_budget = n;
+    }
+
+    /// One write against the test hook's budget.
+    fn spend_write(&mut self) -> Result<(), FtlError> {
+        match self.write_budget {
+            Some(0) => Err(FtlError::NoSpace),
+            Some(n) => {
+                self.write_budget = Some(n - 1);
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
     /// Write one LBA (`data` is one page).  If the free pool is nearly empty
     /// the write first runs foreground GC.
     pub async fn write(&mut self, lba: u32, data: &[u8]) -> Result<(), FtlError> {
+        self.spend_write()?;
         if self.fdp.is_some() {
             return self.write_ruh(lba, data, 0, 0, NUM_DIES).await; // no placement given: handle 0, any die
         }
@@ -586,6 +607,7 @@ impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
     /// `first_die` (the reclaim group), round robin.
     pub async fn write_ruh(&mut self, lba: u32, data: &[u8], ruh: usize, first_die: usize, ndies: usize) -> Result<(), FtlError> {
         assert!((lba as usize) < FTL_LBAS && ruh < MAX_RUH && ndies > 0 && first_die + ndies <= NUM_DIES);
+        self.spend_write()?;
         self.foreground_gc().await;
         self.maybe_checkpoint().await;
         self.stats.host_writes += 1;
@@ -599,6 +621,7 @@ impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
     /// later move survivors to other dies.
     pub async fn write_die(&mut self, lba: u32, data: &[u8], die: usize) -> Result<(), FtlError> {
         assert!((lba as usize) < FTL_LBAS && die < NUM_DIES);
+        self.spend_write()?;
         self.foreground_gc().await;
         self.maybe_checkpoint().await;
         self.stats.host_writes += 1;

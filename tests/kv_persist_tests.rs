@@ -408,4 +408,80 @@ mod nand {
             assert_eq!(dump(&ssd).await, model, "after the power cycle: every Store that succeeded, nothing of those that failed");
         });
     }
+
+    /// A Store runs out of flash after `n` of its page writes, for every `n` it can reach: it fails with Capacity Exceeded and leaves
+    /// nothing behind.  The next Store succeeds and follows cleanly, and after a power cycle exactly the Stores that succeeded are there.
+    #[test]
+    fn out_of_flash_at_every_page_rolls_the_record_back() {
+        let big = 3 * KV_LOG_PAYLOAD + 100; // four pages of log
+        for n in 0..6u32 {
+            let mut ssd = Ssd::new();
+            let mut model: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+            run(&ssd, async {
+                for i in 0..3u64 {
+                    let (k, v) = (format!("base{i}").into_bytes(), val(i, 700));
+                    ssd.kv_store(&k, &v).await.unwrap();
+                    model.insert(k, v);
+                }
+                ssd.ftl.borrow_mut().fail_writes_after(Some(n));
+                let (k, v) = (b"big".to_vec(), val(99, big));
+                match ssd.kv_store(&k, &v).await {
+                    Ok(()) => {
+                        model.insert(k, v);
+                    }
+                    Err(e) => assert_eq!(e, NvmeStatus::CAPACITY_EXCEEDED, "n={n}"),
+                }
+                ssd.ftl.borrow_mut().fail_writes_after(None);
+                assert!(!ssd.kv_failed(), "n={n}: running out of flash does not mark the log failed");
+                let (k, v) = (b"after".to_vec(), val(7, 900));
+                ssd.kv_store(&k, &v).await.unwrap_or_else(|e| panic!("n={n}: the Store after the failed one: {e:?}"));
+                model.insert(k, v);
+                assert_eq!(dump(&ssd).await, model, "n={n}: before the power cycle");
+            });
+            ssd = ssd.power_cycle();
+            run(&ssd, async {
+                assert_eq!(dump(&ssd).await, model, "n={n}: after the power cycle");
+            });
+        }
+    }
+
+    /// Stores that run out of flash at random points, across several compactions of the ring, with successful Stores in between.
+    #[test]
+    fn out_of_flash_across_compactions() {
+        let mut ssd = Ssd::new();
+        let mut model: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+        let (mut failed, mut ok) = (0, 0);
+        run(&ssd, async {
+            let mut r = Rng(11);
+            let mut written = 0usize;
+            let mut i = 0u64;
+            while written < 3 * KV_LOG_PAGES * KV_LOG_PAYLOAD {
+                let (k, v) = (format!("k{}", r.below(12)).into_bytes(), val(i, 200 + r.below(3 * KV_LOG_PAYLOAD as u64) as usize));
+                let limit = (r.below(3) == 0).then(|| r.below(5) as u32);
+                ssd.ftl.borrow_mut().fail_writes_after(limit);
+                match ssd.kv_store(&k, &v).await {
+                    Ok(()) => {
+                        written += v.len();
+                        model.insert(k, v);
+                        ok += 1;
+                    }
+                    Err(e) => {
+                        assert_eq!(e, NvmeStatus::CAPACITY_EXCEEDED, "store {i}");
+                        assert!(limit.is_some(), "store {i} failed with no limit set");
+                        failed += 1;
+                    }
+                }
+                ssd.ftl.borrow_mut().fail_writes_after(None);
+                assert!(!ssd.kv_failed());
+                i += 1;
+            }
+            assert_eq!(dump(&ssd).await, model, "before the power cycle");
+        });
+        assert!(failed > 10 && ok > 10, "failed {failed}, ok {ok}");
+        assert!(ssd.kv_log_stats().pages_in_use < KV_LOG_PAGES as u64);
+        ssd = ssd.power_cycle();
+        run(&ssd, async {
+            assert_eq!(dump(&ssd).await, model, "after the power cycle");
+        });
+    }
 }

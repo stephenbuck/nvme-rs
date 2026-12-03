@@ -136,6 +136,9 @@ pub trait Media {
     fn cut_gone(&self) -> bool {
         false
     }
+    /// Test hook: let `n` more page writes through, then fail every write with `NoSpace` until called with `None`.  Media without an
+    /// FTL of their own ignore it.
+    fn fail_writes_after(&mut self, _n: Option<u32>) {}
 }
 
 use crate::ftl::{Ftl, GcPolicy};
@@ -265,6 +268,9 @@ impl<N: NandDriver + 'static, G: GcPolicy + 'static> Media for Ftl<N, G> {
     }
     fn cut_gone(&self) -> bool {
         self.nand.cut_gone()
+    }
+    fn fail_writes_after(&mut self, n: Option<u32>) {
+        Ftl::fail_writes_after(self, n);
     }
 }
 
@@ -476,6 +482,9 @@ impl AnyMedia {
     pub fn cut_gone(&self) -> bool {
         each!(self, m => m.cut_gone())
     }
+    pub fn fail_writes_after(&mut self, n: Option<u32>) {
+        each!(self, m => m.fail_writes_after(n));
+    }
 
     /// Power cycle (see [`Media::power_cycle`]); the built-in media stay what they are.
     pub fn power_cycle(self) -> AnyMedia {
@@ -613,6 +622,9 @@ impl Media for AnyMedia {
     }
     fn cut_gone(&self) -> bool {
         AnyMedia::cut_gone(self)
+    }
+    fn fail_writes_after(&mut self, n: Option<u32>) {
+        AnyMedia::fail_writes_after(self, n);
     }
 }
 
