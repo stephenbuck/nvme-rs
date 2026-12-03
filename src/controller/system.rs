@@ -76,6 +76,7 @@ pub struct Ssd {
     pub led: crate::led::LedState,
     /// Watchdog supervision (see `watchdog.rs`).
     pub wd: crate::watchdog::WatchdogState,
+    pub(crate) pf: crate::power_fail::PowerFailState,
     /// ADC temperature sensing (see `adc.rs`).
     pub adc: crate::adc::AdcState,
     /// NOR flash persistence (see `nor.rs`) and the boot decision (see `boot.rs`).
@@ -179,6 +180,7 @@ impl Ssd {
             prp: crate::prp::PrpState::new(),
             led: crate::led::LedState::new(),
             wd: crate::watchdog::WatchdogState::new(),
+            pf: Default::default(),
             adc: crate::adc::AdcState::new(),
             nor: crate::nor::NorState::new(),
             boot: crate::boot::BootCtl::new(),

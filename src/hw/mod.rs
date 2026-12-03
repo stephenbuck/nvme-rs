@@ -4,6 +4,7 @@ pub mod adc;
 pub mod led;
 pub mod statusled;
 pub mod watchdog;
+pub mod power_fail;
 pub mod nand;
 pub mod nand_driver;
 pub mod bbt;

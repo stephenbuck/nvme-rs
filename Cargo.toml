@@ -693,6 +693,11 @@ path = "tests/pel_tests.rs"
 required-features = ["sim", "pel"]
 
 [[test]]
+name = "power_fail_tests"
+path = "tests/power_fail_tests.rs"
+required-features = ["sim", "embedded-hal-async"]
+
+[[test]]
 name = "watchdog_tests"
 path = "tests/watchdog_tests.rs"
 required-features = ["sim", "shell"]
