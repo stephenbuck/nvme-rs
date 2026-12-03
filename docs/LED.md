@@ -19,7 +19,7 @@ The task drives any `embedded_hal::digital::OutputPin` (`led::OutputPin` re-expo
 
 ## On a board
 Spawn `activity_led_task(ssd, pin: &'static mut dyn OutputPin<Error = Infallible>, active_low)` yourself after
-`spawn_all`; it is not in `spawn_all` because the pin is board specific.  The RP2040 and RP2350 boards do, with
+`spawn_all`; it is not in `spawn_all` because the pin is board specific.  The RP2350 board does, with
 `embassy_rp::gpio::Output` on GPIO 25 (they build; not run on a board).
 
 ## Not implemented

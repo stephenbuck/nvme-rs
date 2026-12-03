@@ -27,6 +27,7 @@ use static_cell::StaticCell;
 use nvme_rs::ftl::Ftl;
 use nvme_rs::nor_nand::{HalNor, NorNand, NOR_NAND_BYTES};
 use nvme_rs::dma_hw::DmaCopy;
+use nvme_rs::supervisor::*;
 use nvme_rs::{tasks, NvmeVersion, Ssd};
 
 #[global_allocator]
@@ -77,17 +78,23 @@ async fn usb_device_task(mut dev: embassy_usb::UsbDevice<'static, Driver<'static
     dev.run().await
 }
 
-#[embassy_executor::task]
-async fn console_task(ssd: &'static Ssd, mut cdc: Cdc) -> ! {
-    match ssd.usb_shell_task::<_, 64>(&mut cdc).await {} // 64: full-speed max packet size
+// ---- the services, under the supervisor ----------------------------------------------------------------------------------------------------
+// The activity LED and the USB console run as supervised nodes (`tasks` lists them, docs/SUPERVISOR.md); the core firmware tasks
+// (`tasks::spawn_all`) and the USB device driver are the base they run on.  This board has no NOR record log yet (the flash is all
+// media), so there is no NOR node: add one with `nor_worker` when a second flash region holds it.
+supervisor_graph! {
+    node LED = Terminate, task: led_worker(false),
+        resources: [SSD_R: local shared &'static Ssd, LED_PIN: local Output<'static>];
+    node CONSOLE = Terminate, task: usb_console_worker,
+        resources: [SSD_R: local shared &'static Ssd, USB_SERIAL: local Cdc];
 }
+static NODES: [&TaskNode; 2] = [&LED, &CONSOLE];
 
 static SSD: StaticCell<Ssd> = StaticCell::new();
 static CONFIG_DESC: StaticCell<[u8; 128]> = StaticCell::new();
 static BOS_DESC: StaticCell<[u8; 16]> = StaticCell::new();
 static CONTROL_BUF: StaticCell<[u8; 64]> = StaticCell::new();
 static CDC_STATE: StaticCell<State> = StaticCell::new();
-static LED: StaticCell<Output<'static>> = StaticCell::new();
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
@@ -118,8 +125,8 @@ async fn main(spawner: Spawner) {
     let ssd: &'static Ssd = SSD.init(Ssd::with_media(nvme_rs::media::AnyMedia::other(ftl), NvmeVersion::default()));
     ssd.dma.set_copier(Box::new(RpDma(p.DMA_CH0))); // before the engine tasks run
     tasks::spawn_all(spawner, ssd);
-    // the activity LED (GPIO 25): embassy-rp's `Output` is an embedded-hal `OutputPin`, which the LED task drives as it is
-    spawner.spawn(tasks::activity_led_task(ssd, LED.init(Output::new(p.PIN_25, Level::Low)), false).unwrap());
+    // the activity LED (GPIO 25): embassy-rp's `Output` is an embedded-hal `OutputPin`, which the LED node drives as it is
+    let led = Output::new(p.PIN_25, Level::Low);
 
     // ---- USB CDC-ACM ----------------------------------------------------------------------------------------------------------------------
     let driver = Driver::new(p.USB, Irqs);
@@ -131,7 +138,18 @@ async fn main(spawner: Spawner) {
     let mut b = Builder::new(driver, cfg, CONFIG_DESC.init([0; 128]), BOS_DESC.init([0; 16]), &mut [], CONTROL_BUF.init([0; 64]));
     let cdc = CdcAcmClass::new(&mut b, CDC_STATE.init(State::new()), 64);
     spawner.spawn(usb_device_task(b.build()).unwrap());
-    spawner.spawn(console_task(ssd, cdc).unwrap());
+
+    // ---- the supervised services ----------------------------------------------------------------------------------------------------------
+    // SAFETY: the slots are filled on this thread, which runs the one executor every node runs on.
+    unsafe {
+        SSD_R.provide(ssd);
+        LED_PIN.provide(led);
+        USB_SERIAL.provide(cdc);
+    }
+    ssd.attach_supervisor(&NODES);
+    if let Err(f) = Supervisor::new(&GRAPH).start(&spawner).await {
+        defmt::error!("supervisor: the services did not start: {}", defmt::Debug2Format(&f));
+    }
     // TODO: the watchdog; the on-chip temperature sensor
     //       and `drive_with_adc` (ADC channel 4); the NOR record log (SMART, saved features) in a second flash region through a `Partition`.
 }

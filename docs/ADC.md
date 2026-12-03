@@ -21,11 +21,11 @@ Priority is: `nvme_set_temperature` test override, then a fresh healthy ADC read
 
 | `TempSensor` | Equation |
 |---|---|
-| `DieDiode { vref_mv }` (RP2040 / RP2350 on-die diode) | `T[C] = 27 - (V - 0.706) / 0.001721`, `V = code * vref / codes` |
+| `DieDiode { vref_mv }` (RP2350 on-die diode) | `T[C] = 27 - (V - 0.706) / 0.001721`, `V = code * vref / codes` |
 | `Ntc { r_fixed, r0, t0_mk, beta, ntc_low_side }` | Beta model `1/T = 1/T0 + ln(R/R0)/B`, divider orientation selectable |
 
 `AdcConfig { sensor, codes, trim_mk }`: `codes` is 4096 for 12 bit, `trim_mk` is a one-point calibration offset.
-`ln` is implemented in the crate (no libm in `no_std`). Constructors: `AdcConfig::rp2040_die(3300)`,
+`ln` is implemented in the crate (no libm in `no_std`). Constructors: `AdcConfig::rp2350_die(3300)`,
 `AdcConfig::ntc_10k()`.
 
 ## Filtering and faults

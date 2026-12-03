@@ -1,7 +1,7 @@
-//! A [`NandDriver`] over a NOR flash: the flash chip of a small board (RP2040, RP2350: 2 to 16 MiB of QSPI flash) as the drive's media.
+//! A [`NandDriver`] over a NOR flash: the flash chip of a small board (RP2350: 4 to 16 MiB of QSPI flash) as the drive's media.
 //!
 //! NOR is not NAND (bytes can be programmed in 256 B pages, erase is in 4 KiB sectors, reads are random), so this is a *mapping*, not a
-//! flash controller: it presents the geometry of `config.rs` (use the `size-tiny` set, `docs/RP2040.md`) and keeps the shape the FTL relies on
+//! flash controller: it presents the geometry of `config.rs` (use the `size-tiny` set, `docs/PICO2.md`) and keeps the shape the FTL relies on
 //! (erase a block, program its pages in order, an out-of-band record per page).
 //!
 //! ## Layout (per block, blocks back to back from `base`)

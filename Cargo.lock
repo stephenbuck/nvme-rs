@@ -647,7 +647,6 @@ dependencies = [
  "hybrid-array",
  "lms-signature",
  "pbkdf2",
- "portable-atomic",
  "redb",
  "sha2",
  "signature",

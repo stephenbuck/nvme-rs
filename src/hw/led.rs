@@ -10,7 +10,7 @@
 //!   kicks during the off phase queue one more blink);
 //! * the blink always finishes: a pulse is never cut short.
 //!
-//! The task drives any `embedded_hal::digital::OutputPin`: an Embassy HAL's `gpio::Output` as it is (the RP2040 / RP2350 boards
+//! The task drives any `embedded_hal::digital::OutputPin`: an Embassy HAL's `gpio::Output` as it is (the RP2350 board
 //! blink GPIO 25), [`RecordingPin`] in tests and the simulator.  Pin errors are ignored (Embassy's are `Infallible`).
 //!
 //! ```ignore

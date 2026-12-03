@@ -3,7 +3,7 @@
 //! The NAND/DMA/FTL models compute *completion instants* analytically in
 //! nanoseconds (die busy-until, bus busy-until, ...).  Tasks turn those into
 //! real waits with [`sleep_until_ns`].  `embassy-time` ticks at 1 MHz here
-//! (`tick-hz-1_000_000`, also the RP2040 timer rate), so waits are rounded
+//! (`tick-hz-1_000_000`, also the RP2350 timer rate), so waits are rounded
 //! **up** to the next microsecond: sub-microsecond components (DMA descriptor
 //! fetch 80 ns, firmware completion 0.8 us, ...) are quantised to 1 us.
 

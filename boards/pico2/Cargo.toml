@@ -14,6 +14,7 @@ embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executo
 embassy-time = { version = "0.5", features = ["tick-hz-1_000_000"] }
 embassy-rp = { version = "0.9", features = ["rp235xa", "time-driver", "critical-section-impl", "defmt"] }   # the feature names are from memory
 embassy-futures = "0.1"   # block_on for the DMA copy backend
+embassy-supervisor = "0.15"   # the services (LED, USB console) as supervised nodes; supervisor_graph! names this crate (features come from the library)
 embassy-usb = "0.5"                                    # unverified version: the one embassy-rp 0.9 pairs with
 static_cell = "2"
 embedded-storage = "0.3"

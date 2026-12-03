@@ -14,7 +14,7 @@
 //!   load model (as when no ADC task runs) until good readings return.  A reading older than
 //!   [`ADC_STALE_NS`] is ignored the same way.
 //!
-//! Two sensors are modelled ([`TempSensor`]): the RP2040 / RP2350 on-die diode and an NTC thermistor
+//! Two sensors are modelled ([`TempSensor`]): the RP2350 on-die diode and an NTC thermistor
 //! (Beta equation) in a resistor divider.
 //!
 //! The trait matches the shape of Embassy HAL ADCs (`embassy_rp::adc::Adc::read(&mut channel).await`);
@@ -28,7 +28,7 @@
 //!     }
 //! }
 //! // ch = Channel::new_temp_sensor(p.ADC_TEMP_SENSOR);
-//! // spawn a #[embassy_executor::task] that calls ssd.adc_temp_task(DieTemp{..}, AdcConfig::rp2040_die(3300)).await
+//! // spawn a #[embassy_executor::task] that calls ssd.adc_temp_task(DieTemp{..}, AdcConfig::rp2350_die(3300)).await
 //! // (executor tasks cannot be generic, so write the task with your concrete channel type)
 //! ```
 
@@ -59,7 +59,7 @@ pub trait AdcChannel {
 /// What is connected to the ADC.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TempSensor {
-    /// RP2040 / RP2350 on-die diode: `T[C] = 27 - (V - 0.706) / 0.001721`.
+    /// RP2350 on-die diode: `T[C] = 27 - (V - 0.706) / 0.001721`.
     DieDiode { vref_mv: u32 },
     /// NTC thermistor with a fixed resistor, Beta model `1/T = 1/T0 + ln(R/R0)/B`.
     /// `ntc_low_side`: the thermistor is between the ADC pin and ground (fixed resistor to Vref);
@@ -78,7 +78,8 @@ pub struct AdcConfig {
 }
 
 impl AdcConfig {
-    pub fn rp2040_die(vref_mv: u32) -> Self {
+    /// The RP2350's on-die sensor (ADC channel 4) on its 12-bit ADC.
+    pub fn rp2350_die(vref_mv: u32) -> Self {
         AdcConfig { sensor: TempSensor::DieDiode { vref_mv }, codes: 4096, trim_mk: 0 }
     }
 

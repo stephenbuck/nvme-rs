@@ -17,7 +17,7 @@ The keys and values are kept by one backend, chosen at compile time (`cmdset/kv/
 | Cargo feature | Store | Survives a power cycle | Builds |
 |---|---|---|---|
 | `kv-redb-file` | [redb](https://www.redb.org) database in a host file per namespace, `<dir>/ns<nsid>.g<gen>.redb`; `<dir>` = the drive directory's `kv/` for a drive on files (`shell --dir`, `file_drive`), else `$SSD_KV_REDB_DIR`; both are kept. Otherwise a temp directory removed with the drive | yes | `std` (`sim` turns it on) |
-| `kv-redb-mem` | a redb database per namespace on its `InMemoryBackend` | no (RAM) | `no_std` with `alloc` and atomic CAS (RP2350, not RP2040); host builds use redb's `std` |
+| `kv-redb-mem` | a redb database per namespace on its `InMemoryBackend` | no (RAM) | `no_std` with `alloc` and atomic CAS (the RP2350 has it); host builds use redb's `std` |
 | `kv-stub` | nothing: every command (and Identify of the store) answers **82h Namespace Not Ready** | - | everywhere |
 
 **Limits.** Each backend declares `LIMITS` (longest key, longest value, most keys; 0 = no count limit) and the command set clamps them

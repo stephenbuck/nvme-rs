@@ -1588,6 +1588,7 @@ dependencies = [
  "embassy-executor",
  "embassy-futures",
  "embassy-rp",
+ "embassy-supervisor",
  "embassy-time",
  "embassy-usb",
  "embedded-alloc",

@@ -14,7 +14,7 @@
 //!
 //! The bytes of each descriptor are moved by a [`DmaCopy`] backend once the
 //! engine has resolved the bus addresses to memory: [`CpuCopy`] (a memcpy) in
-//! the simulator, an Embassy DMA channel on a board (the RP2040 / RP2350 boards
+//! the simulator, an Embassy DMA channel on a board (the RP2350 board
 //! use `embassy_rp::dma::copy`).  The model keeps the address checks, the CMB
 //! permissions, the error injection and the timing.
 

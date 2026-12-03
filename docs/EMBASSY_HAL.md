@@ -19,7 +19,7 @@ The library stays generic over its own small traits so it builds and tests on a 
 | `usb::UsbSerial` | embassy-usb `CdcAcmClass` | implemented on the class itself (`embassy-usb`) |
 | `smbus::SmbusTarget` | `embassy_rp::i2c_slave::I2cSlave` | board crate (no standard target-mode trait) |
 
-The adapters are tested against fakes of the standard traits in `tests/embedded_adapters_tests.rs`; the RP2040 and RP2350 boards use
+The adapters are tested against fakes of the standard traits in `tests/embedded_adapters_tests.rs`; the RP2350 board uses
 `HalNor`, the `CdcAcmClass` impl, an `embassy_rp::gpio::Output` activity LED and the DMA backend.
 
 `embassy-embedded-hal` supplies the glue a board needs *before* those traits:

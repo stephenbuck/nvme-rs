@@ -60,7 +60,7 @@ Page data already moves by offset into controller DRAM (`buf_off`, `scratch_off`
 ## 5. What B (or anything cross-core) needs, whatever the part
 
 1. **Cross-core primitives.**  `NoopRawMutex` is unsound across cores.  Channels and signals between cores need a `RawMutex` that is multi-core safe (a `critical-section` implementation backed by a hardware spinlock / semaphore:
-   the RP2040 / RP2350 SIO spinlocks, the STM32H7 dual-core HSEM; names from memory), and a way to wake the other core's executor (inter-core interrupt or SEV / WFE).  Message types must be `Send` plain data.
+   the RP2350 SIO spinlocks, the STM32H7 dual-core HSEM; names from memory), and a way to wake the other core's executor (inter-core interrupt or SEV / WFE).  Message types must be `Send` plain data.
 2. **One executor per core**, each with its own `Spawner`; tasks of the media plane borrow only the media plane's state.  A cross-executor spawn needs `Send` futures, which `&Ssd` is not: keep it that way, give the media core its own `'static` state.
 3. **Memory.**  The page buffers (controller DRAM, `mem.dev`) become memory both cores touch: they must sit in a region both can reach, and with a data cache (Cortex-M7) either non-cacheable (MPU) or cleaned / invalidated at each hand-over.  Neither is modelled in the simulator.
 4. **A seam first.**  A `Media` trait (`read`, `write`, `trim`, `background`, `stats`, ...) with the current in-process implementation is a behaviour-neutral refactor that the existing 893 tests check.  It is also what makes the second implementation testable.

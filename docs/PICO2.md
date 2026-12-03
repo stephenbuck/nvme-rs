@@ -42,11 +42,7 @@ datasheet figure not checked) stalls the USB interrupt that long.
 
 ## The board crate
 
-`boards/pico2/` (Cargo.toml, memory.x, .cargo/config.toml, build.rs, src/main.rs): heap in the SRAM after `.bss`, mount-or-format, USB CDC-ACM console.
+`boards/pico2/` (Cargo.toml, memory.x, .cargo/config.toml, build.rs, src/main.rs): heap in the SRAM after `.bss`, mount-or-format, and the activity LED and USB CDC-ACM console as supervisor nodes (`tasks` lists them, docs/SUPERVISOR.md).
 Unverified and likely to need edits: the embassy-rp feature names (`rp235xa`, `time-driver`, ...), `Flash::new_blocking`, `FLASH::steal`, embassy-usb 0.5 builder
-signatures, the `memory.x` IMAGE_DEF sections (a wrong one gives a board that does not boot), `embedded-alloc` `init`.  Not done: LED, watchdog, temperature sensor (ADC channel 4),
+signatures, the `memory.x` IMAGE_DEF sections (a wrong one gives a board that does not boot), `embedded-alloc` `init`.  Not done: watchdog, temperature sensor (ADC channel 4),
 the NOR record log (SMART, saved features) in a second flash region, a measured RAM / flash footprint.
-
-## RP2040
-
-See `docs/RP2040.md` and `boards/rp2040/` (adapted from this board; never built).  The library needs no `portable-atomic`: it uses no atomic read-modify-write.

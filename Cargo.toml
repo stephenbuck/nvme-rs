@@ -16,7 +16,7 @@ exclude = ["/boards", "/pciem-host", "/.github", "/scripts", "/justfile"]
 defmt = ["dep:defmt"]
 # Text log ring (src/logring.rs): the log macros also keep their lines in RAM, shown by the shell command `dmesg`.  Works with or without `defmt`.
 log-text = []
-# Size sets for small boards (docs/RP2040.md): `size-tiny` (1 channel x 1 die x 16 blocks x 16 pages = 1 MiB of flash, 2 workers, 4-block transfers, small queues; RP2040 and
+# Size sets for small boards (docs/PICO2.md): `size-tiny` (1 channel x 1 die x 16 blocks x 16 pages = 1 MiB of flash, 2 workers, 4-block transfers, small queues; an
 # RP2350 without PSRAM), `size-psram` (4 MiB, 4 workers, 8-block transfers; a board with a few MiB of RAM).  They change `config.rs` only; the test suite assumes the default size.
 size-tiny = []
 # Timing calibration profiles (docs/PROFILES.md), mutually exclusive: NAND / bus / host-link figures modelled on a consumer NVMe drive or a ZNS drive.
@@ -42,9 +42,7 @@ file-media = ["std", "nand-async"]
 target-sim = ["sim"]
 # `target-pciem-linux`: the drive as a PCIe NVMe function of a Linux host through PCIem (`pciem-host/`); wall-clock time, RAM media.
 target-pciem-linux = ["pciem-linux"]
-# `target-rp2040`: Raspberry Pi Pico, 264 KiB SRAM, 2 MiB flash: the drive on the board's flash, shell on USB (`boards/rp2040/`, docs/RP2040.md).
-target-rp2040 = ["defmt", "executor", "embedded-storage", "embassy-usb", "nor-media", "size-tiny", "host", "shell", "usb", "format", "dsm", "write-zeroes", "timestamp"]
-# `target-rp2350`: Raspberry Pi Pico 2, 520 KiB SRAM, 4 MiB flash (`boards/pico2/`, docs/PICO2.md).  Same feature set as the RP2040.
+# `target-rp2350`: Raspberry Pi Pico 2, 520 KiB SRAM, 4 MiB flash: the drive on the board's flash, shell on USB (`boards/pico2/`, docs/PICO2.md).
 target-rp2350 = ["defmt", "executor", "embedded-storage", "embassy-usb", "nor-media", "size-tiny", "host", "shell", "usb", "format", "dsm", "write-zeroes", "timestamp"]
 # ---- feature sets --------------------------------------------------------------------------------------------------------------------
 # `default` = `full`: every optional capability.  Features are additive, so to pick a smaller set turn the defaults off and name a profile:
@@ -71,7 +69,7 @@ kv = []
 # stub, redb-mem, redb-file wins, and with none the stub is used.
 # `kv-redb-file`: a redb database in a host file per namespace (needs `std`; `sim` turns it on).
 # `kv-redb-mem`:  a redb database in RAM (volatile: a power cycle empties it).  redb is built `no_std` here (it needs atomic
-#                 compare-and-swap, so not the RP2040's Cortex-M0+, and panic = "abort"); our `std` turns on redb's `std` for host builds,
+#                 compare-and-swap, which the RP2350 has, and panic = "abort"); our `std` turns on redb's `std` for host builds,
 #                 whose tests unwind.
 # `kv-stub`:      no store: every KV command answers Namespace Not Ready (the place to connect a third-party store).
 kv-redb-file = ["kv", "std", "dep:redb"]
@@ -227,8 +225,6 @@ embassy-futures = "0.1"
 defmt = { version = "1", optional = true }
 embassy-time-driver = { version = "0.2", optional = true }
 embassy-executor = { version = "0.10", optional = true }
-# Atomics with read-modify-write on every target (heapstat.rs): native where the CPU has them, a critical section on Cortex-M0+.
-portable-atomic = { version = "1", default-features = false }
 # CRC-32 / CRC-32C (util::crc) and the T10-DIF guard CRC-16 (cmdset/pi).
 crc = "3"
 # Wire formats as `#[repr(C)]` structs read from / written to byte buffers without copying field by field (src/wire.rs).

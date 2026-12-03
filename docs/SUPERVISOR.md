@@ -20,6 +20,7 @@ hardware. Each takes its node, then its `resources:` in the order declared (a `s
 | `status_led_worker(active_low)` | `&'static Ssd`, `P: OutputPin` | Status LED; off on stop. |
 | `watchdog_worker(gate)` | `&'static Ssd`, `W: Watchdog` | Feeds the hardware watchdog while `gate()` holds (pass `|| GRAPH.all_fresh()`). Stopping it stops the feeding. |
 | `shell_worker` | `&'static Ssd`, `IO: ShellIo` | The shell until the session ends (Ctrl-D, EOF). Then it returns and the node reads as exited. |
+| `usb_console_worker` | `&'static Ssd`, `T: UsbSerial` | The shell on a USB serial port (feature `usb`), one session per host connection, full-speed packets, until the node is stopped. |
 
 `Ssd::attach_supervisor(&NODES)` gives `tasks` the list of nodes to show. `node_state(node)` reduces a node to
 `Stopped` / `Starting` / `Running` / `Paused` / `Exited`.
@@ -85,4 +86,6 @@ The host shell (`--bin shell`, `just sim`) always runs its services under a supe
 `tasks` lists both.  Ctrl-D ends the shell worker, and the supervisor tears the services down in reverse order (NOR writes its
 clean-shutdown marker).  `cut` is a power loss: `Ssd::nor_power_lost` makes the NOR worker's stop write nothing more, the drive is
 power-cycled, and a new session starts the services again on the same NOR, which then counts an unsafe shutdown.  Time stays
-virtual (`sim::run`).  Boards run graphs too (see the commented example in `boards/template/src/main.rs`), and so do the tests above.
+virtual (`sim::run`).  Boards run graphs too: the Pico 2 board (`boards/pico2`) runs the activity LED (`led_worker`) and the USB console
+(`usb_console_worker`) as nodes. They have no NOR node, because their flash is all media and the NOR record log is not wired yet.
+`boards/template/src/main.rs` sketches a larger graph with NOR, the status LED and the watchdog, and the tests above run graphs too.

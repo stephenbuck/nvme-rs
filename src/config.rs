@@ -13,7 +13,7 @@ const _: () = assert!(MODEL_NUMBER.len() <= 40, "Identify MN is 40 bytes");
 
 // ---- NAND geometry --------------------------------------------------------
 //
-// Size sets (cargo features `size-tiny` for the RP2040 / RP2350 without PSRAM, `size-psram` for a board with a few MiB of RAM, docs/RP2040.md): the geometry,
+// Size sets (cargo features `size-tiny` for an RP2350 without PSRAM, `size-psram` for a board with a few MiB of RAM, docs/PICO2.md): the geometry,
 // the queue and context counts and the transfer size below follow the feature; the default is the full-size model.
 pub const NUM_CHANNELS: usize = if cfg!(feature = "size-tiny") || cfg!(feature = "size-psram") { 1 } else { 2 }; // independent NAND buses
 pub const DIES_PER_CHANNEL: usize = if cfg!(feature = "size-tiny") { 1 } else { 2 }; // dies sharing one bus (interleaving)

@@ -15,7 +15,7 @@ use nvme_rs::supervisor::*;
 use nvme_rs::{sim, Ssd, Status};
 
 fn cfg() -> AdcConfig {
-    AdcConfig::rp2040_die(3300)
+    AdcConfig::rp2350_die(3300)
 }
 
 supervisor_graph! {

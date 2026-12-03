@@ -16,7 +16,7 @@ fn run<R>(ssd: &Ssd, adc: &SimAdc, cfg: AdcConfig, body: impl Future<Output = R>
 }
 
 fn die() -> AdcConfig {
-    AdcConfig::rp2040_die(3300)
+    AdcConfig::rp2350_die(3300)
 }
 
 /// Async event DW0: type | info << 8 | log page << 16.

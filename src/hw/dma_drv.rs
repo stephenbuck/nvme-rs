@@ -12,7 +12,7 @@
 //!
 //! The engine moves each descriptor's bytes through a [`DmaCopy`] backend: a
 //! memcpy ([`CpuCopy`]) by default and in the simulator; a board installs an
-//! Embassy DMA channel with [`DmaSystem::set_copier`] (the RP2040 / RP2350
+//! Embassy DMA channel with [`DmaSystem::set_copier`] (the RP2350
 //! boards run `embassy_rp::dma::copy` to completion per descriptor).  The
 //! model around it (address checks, CMB permissions, link timing, the
 //! completion interrupt) is the same either way.

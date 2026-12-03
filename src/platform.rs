@@ -7,11 +7,8 @@
 
 #[cfg(any(
     all(feature = "target-sim", feature = "target-pciem-linux"),
-    all(feature = "target-sim", feature = "target-rp2040"),
     all(feature = "target-sim", feature = "target-rp2350"),
-    all(feature = "target-pciem-linux", feature = "target-rp2040"),
     all(feature = "target-pciem-linux", feature = "target-rp2350"),
-    all(feature = "target-rp2040", feature = "target-rp2350"),
 ))]
 compile_error!("choose at most one `target-*` feature (docs/BOARDS.md)");
 
@@ -24,8 +21,6 @@ pub enum Target {
     Sim,
     /// PCIe NVMe function on a Linux host through PCIem, wall-clock time.
     PciemLinux,
-    /// Raspberry Pi Pico (RP2040).
-    Rp2040,
     /// Raspberry Pi Pico 2 (RP2350).
     Rp2350,
 }
@@ -93,8 +88,6 @@ pub const TARGET: Target = if cfg!(feature = "target-sim") {
     Target::Sim
 } else if cfg!(feature = "target-pciem-linux") {
     Target::PciemLinux
-} else if cfg!(feature = "target-rp2040") {
-    Target::Rp2040
 } else if cfg!(feature = "target-rp2350") {
     Target::Rp2350
 } else {
@@ -106,7 +99,6 @@ pub const PLATFORM: Platform = match TARGET {
     Target::Library => Platform::new(Target::Library, "library", "no target feature: a library build (tests, or a board crate wiring its own)", MediaKind::Ram, HostLink::InProcess, false),
     Target::Sim => Platform::new(Target::Sim, "sim", "in-process simulator on the host", MediaKind::Ram, HostLink::InProcess, true),
     Target::PciemLinux => Platform::new(Target::PciemLinux, "pciem-linux", "PCIe NVMe function on a Linux host (PCIem)", MediaKind::Ram, HostLink::Pcie, false),
-    Target::Rp2040 => Platform::new(Target::Rp2040, "rp2040", "Raspberry Pi Pico (RP2040): 264 KiB SRAM, 2 MiB flash", MediaKind::Nor, HostLink::ConsoleOnly, false),
     Target::Rp2350 => Platform::new(Target::Rp2350, "rp2350", "Raspberry Pi Pico 2 (RP2350): 520 KiB SRAM, 4 MiB flash", MediaKind::Nor, HostLink::ConsoleOnly, false),
 };
 

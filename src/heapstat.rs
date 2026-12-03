@@ -11,9 +11,8 @@
 //! Without it `heap` says that no counting allocator is installed.  The counters are atomics; nothing here allocates.
 
 use core::alloc::{GlobalAlloc, Layout};
-// `portable-atomic`: Cortex-M0+ (RP2040) has no compare-and-swap, so `fetch_add` / `fetch_max` come from its critical-section fallback there
-// (the board enables `portable-atomic/critical-section`); elsewhere these are the native atomics.
-use portable_atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+// Native atomics: every supported target (the host, the RP2350's Cortex-M33) has compare-and-swap.
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 static ALLOCS: AtomicUsize = AtomicUsize::new(0);

@@ -15,9 +15,6 @@ pciem:
     scripts/pciem_build.sh
     sudo pciem-host/target/release/pciem-host
 
-rp2040:
-    cd boards/rp2040 && cargo run --release
-
 rp2350:
     cd boards/pico2 && cargo run --release
 
@@ -26,7 +23,6 @@ check-all:
     cargo check --release --lib
     cargo check --release --lib --no-default-features --features minimal
     cargo check --release --lib --no-default-features --features pciem
-    cargo check --release --lib --features target-rp2040
     cargo check --release --lib --features target-rp2350
     cargo check --release --lib --features target-sim
     cargo check --release --lib --features std,kv-redb-mem

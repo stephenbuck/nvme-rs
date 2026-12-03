@@ -126,7 +126,7 @@ fn smart_errors_temp_queues_follow_the_controller() {
 #[test]
 fn temperature_source_shows_the_adc() {
     let ssd = Ssd::new();
-    let cfg = AdcConfig::rp2040_die(3300);
+    let cfg = AdcConfig::rp2350_die(3300);
     let adc = SimAdc::new(cfg, 321.0);
     sim::run(ssd.drive_with_adc(adc.clone(), cfg, async {
         Timer::after_millis(600).await;

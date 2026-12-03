@@ -160,3 +160,11 @@ pub async fn shell_worker<IO: crate::shell::ShellIo>(node: &'static TaskNode, ss
     node.set_ready();
     let _ = node.run_cancellable_acked(ssd.shell_run(io)).await;
 }
+
+/// The shell on a USB serial port (CDC-ACM), one session per host connection, until the node is stopped.  Full-speed packets (64 bytes),
+/// the only speed the RP2350 has.
+#[cfg(feature = "usb")]
+pub async fn usb_console_worker<T: crate::usb::UsbSerial>(node: &'static TaskNode, ssd: &'static Ssd, dev: &mut T) {
+    node.set_ready();
+    let _ = node.run_cancellable_acked(ssd.usb_shell_task::<T, 64>(dev)).await;
+}

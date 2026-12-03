@@ -27,7 +27,7 @@ temperature back in range.  `debug`: each successful admin command.  `NvmeStatus
 
 ## Limits
 - The log macros accept `{}` placeholders and primitive / `&str` arguments only (valid for both defmt and `core::fmt`).
-- `defmt` is the real crate (1.x): the RP2040 / RP2350 boards build with it, so format strings and `Format` bounds are checked.
+- `defmt` is the real crate (1.x): the RP2350 board builds with it, so format strings and `Format` bounds are checked.
   No board has run, so the logged output itself is unverified.
 - The model's device DRAM, FTL tables and NAND bookkeeping need RAM: check the linked size against your part.  The library's
   host-side models (`SimTerminal`, host builders) are meant for `sim` builds, not for the board.

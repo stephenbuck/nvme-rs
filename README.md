@@ -11,8 +11,8 @@ under a deterministic virtual-time driver for tests and benchmarks.
 > crates.io: `embassy-sync` 0.8, `embassy-executor` 0.10, `embassy-time` 0.5,
 > `embassy-futures` 0.1, `embassy-time-driver` 0.2 and `defmt` 1.  (The first versions
 > were written offline against hand-written stand-ins; those are gone.)  The
-> `boards/rp2040` and `boards/pico2` firmware crates build for their targets
-> (`thumbv6m-none-eabi`, `thumbv8m.main-none-eabihf`), but **nothing has run on a
+> `boards/pico2` firmware crate (RP2350) builds for its target
+> (`thumbv8m.main-none-eabihf`), but **nothing has run on a
 > board yet**: timing, stack use and the HAL glue are unverified on hardware.
 > `boards/template` compiles but needs a HAL (time driver, flash, pins) to link.
 
@@ -21,7 +21,7 @@ cargo test --release --features sim          # 708 tests in 53 files (default fe
 cargo run  --release --features sim --bin demo   # benchmark
 ```
 Rust 1.75+. Dependencies: `embassy-time 0.5`, `embassy-sync 0.8`,
-`embassy-futures 0.1`, `portable-atomic 1` (+ optional `embassy-time-driver 0.2`
+`embassy-futures 0.1` (+ optional `embassy-time-driver 0.2`
 for `sim`, `embassy-executor 0.10` for `executor`, `defmt 1` for `defmt`).  The
 boards use `embassy-rp 0.9`.
 
@@ -98,7 +98,7 @@ simulated handler time, Commands Supported and Effects and AVSCC/NVSCC discovery
 
 ## ADC temperature sensing
 
-Embassy-style `AdcChannel` trait, RP2040 die diode and NTC conversions, oversampling with spike rejection, fault
+Embassy-style `AdcChannel` trait, RP2350 die diode and NTC conversions, oversampling with spike rejection, fault
 detection, over / under temperature thresholds per sensor, events without I/O, and SMART temperature time
 counters. See **`docs/ADC.md`** (SMART offsets and Get Features layout from memory; the HAL glue is untested).
 
@@ -206,14 +206,15 @@ Several in-flight commands: call `ssd.submit(..)` (non-blocking, returns a
 `Ticket`) several times and `ssd.wait(ticket).await` each, or run several
 `ssd.execute(..)` futures concurrently (`embassy_futures::join`).
 
-## On hardware (e.g. RP2040 / Pico W)
+## On hardware (e.g. RP2350 / Pico 2)
 
 Enable feature `executor`, put the `Ssd` in a `StaticCell`, call
 `tasks::spawn_all(spawner, ssd)`, and drive the host API from your own task
-(USB/UART front end). See `src/tasks.rs` and `docs/EMBASSY.md` §5 for the
-memory budget (the default 32 MiB NAND model does **not** fit in 264 KiB of
-RAM: shrink the geometry in `config.rs`) and for swapping the simulated DMA
-engine for the real DMA peripheral.
+(USB/UART front end). `boards/pico2` does all of this (`target-rp2350`, docs/PICO2.md).
+See `src/tasks.rs` and `docs/EMBASSY.md` §5 for the memory budget (the default
+32 MiB NAND model does **not** fit in 520 KiB of RAM: use `size-tiny` or shrink
+the geometry in `config.rs`) and for swapping the simulated DMA engine for the
+real DMA peripheral.
 
 ## Layout
 

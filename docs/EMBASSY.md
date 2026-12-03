@@ -42,7 +42,7 @@ Also beware of Rust's evaluation order: `a.borrow_mut().f(b.borrow())` panics.
 
 * The models compute completion instants in **ns** (die/bus busy-until, DMA chain
   time...). `time::sleep_until_ns` converts to `embassy-time` ticks.
-* `embassy-time` runs at **1 MHz** (`tick-hz-1_000_000`, the RP2040 rate), so waits
+* `embassy-time` runs at **1 MHz** (`tick-hz-1_000_000`, the RP2350 timer rate), so waits
   round **up** to a microsecond. Sub-µs terms (DMA descriptor 80 ns, completion
   0.8 µs, cache hit 0.5 µs, firmware fetch 1.5 µs) are quantised. Idle 4K read
   ≈ 69 µs (std port: 67.2 µs), cached write ≈ 6 µs (5.0 µs). The models' *internal*
@@ -62,20 +62,22 @@ one waker for the whole simulation is enough. This is a *runner for one future*,
 not an executor; on hardware use the real executor and chip time driver.
 Thread-local state means `cargo test`'s parallel tests don't share a clock.
 
-## 5. Running on an RP2040 (Pico / Pico W)
+## 5. Running on an RP2350 (Pico 2)
+
+`boards/pico2` is the worked example (docs/PICO2.md).
 
 * **Memory.** The NAND model stores real data: 32 MiB with the defaults. The
-  RP2040 has 264 KiB RAM. Shrink `config.rs`, e.g. 2 ch × 1 die × 8 blocks ×
-  16 pages × 512 B pages ≈ 128 KiB (and `PAGE_SIZE`, `WRITE_BUF_SLOTS`, `HOST_MEM_SIZE`
-  down accordingly), or back the model with the external QSPI flash. Provide a
+  RP2350 has 520 KiB RAM. Use the `size-tiny` set (1 MiB of media) or shrink
+  `config.rs` further (and `PAGE_SIZE`, `WRITE_BUF_SLOTS`, `HOST_MEM_SIZE`
+  down accordingly), or back the model with the external QSPI flash (`NorNand`, as the board does). Provide a
   global allocator (`embedded-alloc`), as the crate uses `alloc`.
 * **Time driver.** `embassy-rp` provides it; do not enable `sim`.
 * **Real DMA.** Replace `DmaSystem::engine` with the DMA peripheral: keep
   `transfer()`'s driver half, and have the DMA interrupt handler `irq[ch].signal(())`.
   For memory-to-memory copies `embassy_rp::dma::copy` can do the data movement
   per descriptor (it is itself async, so `transfer()` could simply await it).
-* **Host front end.** Expose `submit`/`wait` through USB-CDC, UART or the Pico W's
-  TCP stack (the earlier telnet server's `ADMIN` channel pattern fits well).
+* **Host front end.** Expose `submit`/`wait` through USB-CDC, UART or a network
+  stack (the earlier telnet server's `ADMIN` channel pattern fits well).
 * **Spawn.** `tasks::spawn_all` (needs the `executor` feature plus your
   `platform-cortex-m`/`executor-thread` features of embassy-executor 0.10).
 
@@ -83,7 +85,7 @@ Thread-local state means `cargo test`'s parallel tests don't share a clock.
 
 The crate was first written against hand-written stand-ins for the Embassy crates (no network then).  It now builds and its
 test suite passes against the real crates (embassy-sync 0.8, embassy-executor 0.10, embassy-time 0.5, embassy-futures 0.1,
-embassy-time-driver 0.2, embassy-supervisor 0.15), and the RP2040 / RP2350 boards build, so the API shapes below are checked by the compiler.  They are
+embassy-time-driver 0.2, embassy-supervisor 0.15), and the RP2350 board builds, so the API shapes below are checked by the compiler.  They are
 the places to look first when a future version of these crates changes:
 
 1. `embassy_time_driver::Driver` (v0.2): methods `now()` and `schedule_wake(at, &Waker)`,
