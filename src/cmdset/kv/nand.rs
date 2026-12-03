@@ -642,8 +642,15 @@ impl NandKv {
         self.stats.set(ms);
     }
 
+    #[must_use]
     pub fn log_stats(&self) -> KvLogStats {
         KvLogStats { mount: self.stats.get(), pages_in_use: self.st.borrow().pages_in_use(), ring_pages: KV_LOG_PAGES }
+    }
+}
+
+impl core::fmt::Debug for NandKv {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("NandKv").field("keys", &self.idx.borrow().n).field("used", &self.used.get()).field("failed", &self.failed.get()).field("log", &self.log_stats()).finish_non_exhaustive()
     }
 }
 
@@ -823,6 +830,7 @@ impl KvBackend for NandKv {
 
 impl Ssd {
     /// The NAND key-value log: what the last mount found and how full the ring is (tests and the shell).
+    #[must_use]
     pub fn kv_log_stats(&self) -> KvLogStats {
         self.nvme.kv.be.log_stats()
     }

@@ -75,6 +75,9 @@ pub trait KvBackend: Sized {
 
     /// Keys stored, and their bytes + their values' (NUSE).
     fn len(&self) -> usize;
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
     fn bytes_used(&self) -> u64;
     /// Has `mount` run?
     fn mounted(&self) -> bool;
