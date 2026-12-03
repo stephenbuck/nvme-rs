@@ -1242,3 +1242,48 @@ mod shared {
         });
     }
 }
+
+// ---- the runtime trait --------------------------------------------------------------------
+
+/// The compute engine reaches eBPF only through `ProgramRuntime`: the registry, load, and run, and the Program Types log follows the
+/// registry.
+#[test]
+fn programs_run_through_the_runtime_trait() {
+    use nvme_rs::runtime::{self, Ebpf, ExecCtx, Loaded, ProgramRuntime, RUNTIMES};
+    assert_eq!(RUNTIMES, &[(PTYPE_EBPF, 1)]);
+    assert!(runtime::supported(PTYPE_EBPF) && !runtime::supported(0x7F));
+    let img = encode(&sum_bytes());
+    assert!(runtime::load(0x7F, &img).is_none(), "no runtime for the type");
+    assert!(runtime::load(PTYPE_EBPF, &img[..12]).is_none(), "the runtime rejects a bad image");
+    let prog = runtime::load(PTYPE_EBPF, &img).expect("the sample program loads");
+    assert!(matches!(prog, Loaded::Ebpf(_)));
+
+    struct Bytes(Vec<u8>);
+    impl Mem for Bytes {
+        fn len(&self) -> u64 {
+            self.0.len() as u64
+        }
+        fn load(&self, off: u64) -> Option<u8> {
+            self.0.get(off as usize).copied()
+        }
+        fn store(&mut self, off: u64, v: u8) -> bool {
+            self.0.get_mut(off as usize).map(|b| *b = v).is_some()
+        }
+    }
+    let ctx = ExecCtx { pdata: &[], p1: 0, p2: 0, time_ns: 0, max_steps: 10_000 };
+    let mut mem = Bytes((1..=10).collect());
+    let o = runtime::run(&prog, &mut mem, &ctx).expect("a loaded program runs");
+    assert_eq!(o.value, Some(55));
+    assert_eq!(Ebpf::run(&Ebpf::load(&img).unwrap(), &mut mem, &ctx), o, "the dispatch is the runtime's own run");
+    let short = ExecCtx { max_steps: 3, ..ctx };
+    let f = runtime::run(&prog, &mut mem, &short).unwrap();
+    assert_eq!(f.value, None, "a runaway program faults");
+    assert!(runtime::run(&Loaded::None, &mut mem, &ctx).is_none());
+
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        let types = ssd.cp_program_types().await.unwrap();
+        assert_eq!(types, RUNTIMES.iter().map(|&(t, info)| (t, 0, info)).collect::<Vec<_>>());
+        assert_eq!(ssd.cp_load_program(CP_DEVICE_PROGRAMS as u16, 0x7F, None, &img).await, Err(NvmeStatus::INVALID_PROGRAM_TYPE));
+    });
+}

@@ -109,8 +109,8 @@ pub struct ProgramSlot {
     pub filled: Vec<bool>,
     /// Fully received, validated and decoded.
     pub loaded: bool,
-    #[cfg(feature = "cs-ebpf")]
-    pub bpf: Vec<crate::ebpf::Insn>,
+    /// The program as its runtime loaded it (see [`super::runtime`]).
+    pub prog: super::runtime::Loaded,
     pub active: bool,
     /// Executions in progress (a program in use cannot be deactivated / unloaded).
     pub running: u16,
@@ -162,7 +162,11 @@ pub struct Parked {
 
 /// The compute engine's VM backend, by name (the shell's `compute`): what runs downloaded programs.  Device-defined programs are native
 /// code in every build.
-pub const ENGINE_BACKEND: &str = if cfg!(feature = "cs-ebpf") { "eBPF interpreter (src/cmdset/cs/ebpf.rs)" } else { "none: device-defined programs only (feature cs-ebpf is off)" };
+pub const ENGINE_BACKEND: &str = if cfg!(feature = "cs-ebpf") {
+    "eBPF interpreter (src/cmdset/cs/ebpf.rs, through the ProgramRuntime trait)"
+} else {
+    "none: device-defined programs only (feature cs-ebpf is off)"
+};
 
 /// `do_execute` returns this completion time when it has parked the command (the caller must not complete it).
 pub(crate) const PARKED: u64 = u64::MAX;
@@ -184,8 +188,7 @@ pub struct CsState {
     /// Host scratch buffer for the convenience API.
     pub host_buf: Cell<Option<u64>>,
     pub stats: Cell<CsStats>,
-    /// Values the last eBPF execution passed to the `trace` helper.
-    #[cfg(feature = "cs-ebpf")]
+    /// Values the last downloaded program's run traced (the eBPF `trace` helper).
     pub trace: RefCell<Vec<u64>>,
 }
 
@@ -212,7 +215,6 @@ impl CsState {
             slm: RefCell::new(vec![0; if cfg!(feature = "cs") { SLM_SIZE } else { 0 }]), // not allocated without the feature
             host_buf: Cell::new(None),
             stats: Cell::new(CsStats::default()),
-            #[cfg(feature = "cs-ebpf")]
             trace: RefCell::new(Vec::new()),
         }
     }
@@ -541,18 +543,18 @@ pub fn build_program_types() -> Vec<u8> {
     b
 }
 
-/// Downloadable program types compiled in: eBPF (feature `cs-ebpf`), or none.
-pub const N_PROGRAM_TYPES: usize = cfg!(feature = "cs-ebpf") as usize;
+/// Downloadable program types compiled in: one per runtime (see [`super::runtime::RUNTIMES`]).
+pub const N_PROGRAM_TYPES: usize = super::runtime::RUNTIMES.len();
 
 /// Fill the Program Types log page (header and one descriptor per compiled-in type); returns its length.
 pub(crate) fn write_program_types(b: &mut [u8]) -> usize {
     let total = 32 + 32 * N_PROGRAM_TYPES;
     put_u32(b, 0, (total / 4) as u32);
-    #[cfg(feature = "cs-ebpf")]
-    {
-        b[32] = PTYPE_EBPF;
-        b[33] = 0;
-        put_u32(b, 36, 1); // eBPF: instruction set revision 1 (this crate's verifier)
+    for (i, &(ptype, info)) in super::runtime::RUNTIMES.iter().enumerate() {
+        let d = 32 + 32 * i;
+        b[d] = ptype;
+        b[d + 1] = 0;
+        put_u32(b, d + 4, info);
     }
     total
 }
@@ -699,7 +701,7 @@ impl Ssd {
         if pind < CP_DEVICE_PROGRAMS {
             return (NvmeStatus::PROGRAM_INDEX_NOT_DOWNLOADABLE, 0);
         }
-        if !(cfg!(feature = "cs-ebpf") && ptype == PTYPE_EBPF) {
+        if !super::runtime::supported(ptype) {
             return (NvmeStatus::INVALID_PROGRAM_TYPE, 0);
         }
         if psize == 0 || psize % gran != 0 {
@@ -758,12 +760,8 @@ impl Ssd {
                 s.filled[g] = true;
             }
             if s.filled.iter().all(|f| *f) {
-                let ok = match ptype {
-                    #[cfg(feature = "cs-ebpf")]
-                    PTYPE_EBPF => crate::ebpf::decode(&s.image).map(|c| s.bpf = c).is_ok(),
-                    _ => false, // (the type was checked on the first piece)
-                };
-                if ok {
+                if let Some(prog) = super::runtime::load(ptype, &s.image) {
+                    s.prog = prog;
                     s.loaded = true;
                 } else {
                     *s = ProgramSlot::default(); // rejected: the index is empty again
@@ -996,7 +994,6 @@ impl Ssd {
         let numr = c[3] as usize;
         let dlen = c[4] as usize;
         let p1 = c[10] as u64 | ((c[11] as u64) << 32);
-        #[cfg_attr(not(feature = "cs-ebpf"), allow(unused_variables))]
         let p2 = c[12] as u64 | ((c[13] as u64) << 32);
 
         if (rsid != 0 && numr != 0) || dlen > SLM_MAX_XFER || (dlen as u64) < (MRD_LEN * numr) as u64 {
@@ -1039,7 +1036,6 @@ impl Ssd {
                 return fail(NvmeStatus::PROGRAM_NOT_ACTIVATED);
             }
         }
-        #[cfg_attr(not(feature = "cs-ebpf"), allow(unused_variables))]
         let pdata = &buf[MRD_LEN * numr..];
 
         self.nvme.cs.programs.borrow_mut()[pind].running += 1;
@@ -1056,22 +1052,13 @@ impl Ssd {
             if pind < CP_DEVICE_PROGRAMS {
                 Ok(run_builtin(pind, &mut mem, p1))
             } else {
-                match progs[pind].ptype {
-                #[cfg(feature = "cs-ebpf")]
-                PTYPE_EBPF => {
-                let r = crate::ebpf::run(&progs[pind].bpf, &mut mem, pdata, p1, p2, now_ns(), CP_MAX_STEPS);
-                match r {
-                    Ok(o) => {
+                let ctx = super::runtime::ExecCtx { pdata, p1, p2, time_ns: now_ns(), max_steps: CP_MAX_STEPS };
+                match super::runtime::run(&progs[pind].prog, &mut mem, &ctx) {
+                    Some(o) => {
                         *self.nvme.cs.trace.borrow_mut() = o.trace;
-                        Ok((o.value, o.steps))
+                        o.value.map(|v| (v, o.steps)).ok_or(o.steps)
                     }
-                    Err(e) => {
-                        *self.nvme.cs.trace.borrow_mut() = e.trace;
-                        Err(e.steps)
-                    }
-                }
-                }
-                _ => Err(0), // (no program of a compiled-out type can be loaded)
+                    None => Err(0), // (an active downloadable program is always loaded)
                 }
             }
         };
