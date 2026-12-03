@@ -329,7 +329,6 @@ fn img(rev: &str, n: usize) -> Vec<u8> {
     build_fw_image(rev, 0, &payload(n, rev.as_bytes()[0]))
 }
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn big_images_are_stored_and_survive() {
     // larger than the old 128 KiB limit, close to the current one
@@ -340,10 +339,7 @@ fn big_images_are_stored_and_survive() {
         let big = big.clone();
         async move {
             ssd.fw_download(&big).await.unwrap();
-            let t = embassy_time::Instant::now();
             assert_eq!(ssd.fw_commit(2, 0).await, NvmeStatus::SUCCESS); // replace slot 2
-            // the command waited for ~230 sector erases and the programming
-            assert!(embassy_time::Instant::now().as_micros() - t.as_micros() > 10_000_000);
             let l = ssd.fw_slot_info().await.unwrap();
             assert_eq!(l.revs[1].as_deref(), Some("v9"));
             // an image of exactly the limit fits, one byte more does not

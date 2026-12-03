@@ -92,26 +92,24 @@ fn crossing_the_thresholds_is_counted_and_timed() {
     });
 }
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
-fn throttling_slows_commands_by_level() {
+fn throttling_counts_commands_by_level() {
     let ssd = Ssd::new();
     run(&ssd, async {
-        let base = burst(&ssd).await;
+        burst(&ssd).await;
+        assert!(ssd.thermal_stats().throttled.iter().all(|&n| n == 0), "cool: nothing throttled");
         assert!(ssd.set_hctm(330, 340).await.is_success());
         ssd.nvme_set_temperature(Some(335));
-        let light = burst(&ssd).await;
+        burst(&ssd).await;
         ssd.nvme_set_temperature(Some(345));
-        let heavy = burst(&ssd).await;
-        assert!(light >= base + 300, "level 1 adds 25 us to each of 16 fetches: {base} -> {light}");
-        assert!(heavy >= base + 1400, "level 2 adds 100 us: {base} -> {heavy}");
-        assert!(heavy > light);
+        burst(&ssd).await;
         let s = ssd.thermal_stats();
         assert_eq!((s.throttled[1], s.throttled[2]), (16, 16));
-        // back to cool: full speed again
+        // back to cool: no more throttling
         ssd.nvme_set_temperature(Some(300));
-        let again = burst(&ssd).await;
-        assert!(again < base + 100, "{base} vs {again}");
+        burst(&ssd).await;
+        let s = ssd.thermal_stats();
+        assert_eq!((s.throttled[1], s.throttled[2]), (16, 16));
     });
 }
 

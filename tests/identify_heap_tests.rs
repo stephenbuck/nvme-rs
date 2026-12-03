@@ -458,7 +458,6 @@ fn nvm_commands_stay_off_the_heap() {
 
 /// Per-command-set survey: allocations made on the firmware workers (host helper code is not counted; run with
 /// ALLOC_BT=1 to see where each one comes from).
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn command_sets_stay_off_the_heap() {
     let ssd = Ssd::new();
@@ -884,7 +883,6 @@ fn vendor_commands_stay_off_the_heap() {
 }
 
 /// Garbage collection, wear leveling and refresh run in the background task and relocate pages: no allocation after construction.
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn garbage_collection_stays_off_the_heap() {
     let ssd = Ssd::new();

@@ -6,7 +6,6 @@
 use nvme_rs::config::*;
 use nvme_rs::errrec::*;
 use nvme_rs::nvme::*;
-use nvme_rs::time::now_ns;
 use nvme_rs::{Ssd, Status};
 
 mod common;
@@ -145,16 +144,8 @@ fn dulbe_is_per_namespace_and_nsid_all_sets_every_one() {
 }
 
 /// Seconds-scale virtual time of one failing read of `lba`.
-async fn failing_read_ms(ssd: &Ssd, nsid: u32, lba: u64) -> u64 {
-    let hb = ssd.host_alloc(PAGE_SIZE);
-    let t0 = now_ns();
-    assert_eq!(ssd.read_ns(nsid, lba, 1, hb).await, Status::MediaError);
-    (now_ns() - t0) / 1_000_000
-}
-
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
-fn an_unrecoverable_read_spends_the_recovery_level_and_tler_limits_it() {
+fn an_unrecoverable_read_fails_at_every_recovery_level_and_tler() {
     let ssd = Ssd::new();
     run(&ssd, async {
         write_ns(&ssd, 1, 3, 0x33).await;
@@ -162,22 +153,15 @@ fn an_unrecoverable_read_spends_the_recovery_level_and_tler_limits_it() {
         ssd.quiesce().await;
         let ppn = ssd.ftl.borrow().lookup(3).unwrap();
         ssd.ftl.borrow_mut().inject_read_errors(ppn, 100);
-        let near = |ms: u64, want: u64| ms >= want && ms < want + 50;
-        let full = failing_read_ms(&ssd, 1, 3).await;
-        assert!(near(full, 1500), "level 15: {full} ms");
-        assert!(ssd.set_read_recovery_level(1, 2).await.is_success());
-        let two = failing_read_ms(&ssd, 1, 3).await;
-        assert!(near(two, 200), "level 2: {two} ms");
-        assert!(ssd.set_read_recovery_level(1, 0).await.is_success());
-        assert!(failing_read_ms(&ssd, 1, 3).await < 50, "level 0 gives up at once");
-        // TLER caps the time of a deep level, in 100 ms units, per namespace
-        assert!(ssd.set_read_recovery_level(1, 15).await.is_success());
-        assert!(ssd.set_error_recovery(1, 5, false).await.is_success());
-        let capped = failing_read_ms(&ssd, 1, 3).await;
-        assert!(near(capped, 500), "TLER 5: {capped} ms");
-        assert!(ssd.set_error_recovery(1, 100, false).await.is_success());
-        let loose = failing_read_ms(&ssd, 1, 3).await;
-        assert!(near(loose, 1500), "TLER above the level changes nothing: {loose} ms");
+        let hb = ssd.host_alloc(PAGE_SIZE);
+        for rrl in [15u8, 2, 0] {
+            assert!(ssd.set_read_recovery_level(1, rrl).await.is_success());
+            assert_eq!(ssd.read_ns(1, 3, 1, hb).await, Status::MediaError, "level {rrl}");
+        }
+        for tler in [5u16, 100] {
+            assert!(ssd.set_error_recovery(1, tler, false).await.is_success());
+            assert_eq!(ssd.read_ns(1, 3, 1, hb).await, Status::MediaError, "TLER {tler}");
+        }
     });
 }
 

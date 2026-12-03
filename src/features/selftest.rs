@@ -5,9 +5,8 @@
 //!   Progress*, a Start during a Sanitize *Sanitize in Progress*.  Stopping a test that is not running is a no-op.
 //! * **Short test**: three segments: (1) the temperature sensor reads below the critical temperature, (2) NOR
 //!   persistence works (a flush) when NOR is attached, (3) a read-verify of `SELFTEST_SAMPLE` evenly spread blocks of each namespace.
-//! * **Extended test**: segments 1 and 2, then a read-verify of **every mapped block** of each namespace, `SELFTEST_PER_LBA_NS`
-//!   per block (the scan is throttled so it does not take the media away from the host).  EDSTT in Identify says how
-//!   many minutes the worst case takes.
+//! * **Extended test**: segments 1 and 2, then a read-verify of **every mapped block** of each namespace, in batches of 16 that
+//!   each take the media once (host commands get it between batches).  EDSTT in Identify reports 1 minute.
 //! * A block counts as bad when a read cannot return it: Write Uncorrectable marked it, or the ECC gave up.  The test then
 //!   ends with status 7 (*completed, segment failed*), the segment number and the failing NSID / LBA / SCT / SC.
 //! * The test is **aborted** (and recorded) by: the Abort STC (status 1), a controller reset (2), deleting the namespace
@@ -15,7 +14,8 @@
 //! * The log (564 bytes): byte 0 current operation (0 none, 1 short, 2 extended), byte 1 percent complete (6:0), then up to 20
 //!   result entries of 28 bytes from byte 4, newest first.  The results are kept in RAM: **a power cycle clears them**.
 //!
-//! Host API: [`Ssd::self_test_start`], [`Ssd::self_test_abort`], [`Ssd::self_test_log`].
+//! Host API: [`Ssd::self_test_start`], [`Ssd::self_test_abort`], [`Ssd::self_test_log`]; tests can park the runner between steps with
+//! [`Ssd::self_test_hold`].
 
 use crate::types::SmallVec;
 use alloc::vec::Vec;
@@ -28,7 +28,7 @@ use crate::config::*;
 use crate::fw::Rm;
 use crate::nvme::*;
 use crate::system::Ssd;
-use crate::time::{now_ns, sleep_ns, sleep_until_ns};
+use crate::time::now_ns;
 
 pub const STC_SHORT: u8 = 1;
 pub const STC_EXTENDED: u8 = 2;
@@ -85,11 +85,14 @@ pub struct StState {
     pct: Cell<u8>,
     results: RefCell<Vec<SelfTestResult>>,
     kick: Signal<Rm, ()>,
+    /// Test hook ([`Ssd::self_test_hold`]): steps the runner may still take (`None`: no limit).
+    hold: Cell<Option<u32>>,
+    release: Signal<Rm, ()>,
 }
 
 impl StState {
     pub fn new() -> Self {
-        StState { run: Cell::new(None), next_id: Cell::new(1), pct: Cell::new(0), results: RefCell::new(Vec::with_capacity(RESULTS)), kick: Signal::new() }
+        StState { run: Cell::new(None), next_id: Cell::new(1), pct: Cell::new(0), results: RefCell::new(Vec::with_capacity(RESULTS)), kick: Signal::new(), hold: Cell::new(None), release: Signal::new() }
     }
 }
 
@@ -99,10 +102,9 @@ impl Default for StState {
     }
 }
 
-/// Minutes the worst case extended test takes (Identify EDSTT; at least 1).
+/// Minutes the worst case extended test takes (Identify EDSTT; at least 1, and the scan takes far less).
 pub fn extended_test_minutes() -> u16 {
-    let ns = 2 * SELFTEST_SEG_NS + LOGICAL_BLOCKS as u64 * SELFTEST_PER_LBA_NS;
-    ns.div_ceil(60_000_000_000).clamp(1, 0xFFFF) as u16
+    1
 }
 
 /// Parse the Device Self-test log page.
@@ -245,9 +247,30 @@ impl Ssd {
         }
     }
 
+    /// A step of the runner: the start of a segment or of a batch of blocks.  Waits while [`Ssd::self_test_hold`] holds it.
+    async fn st_step(&self) {
+        loop {
+            match self.st.hold.get() {
+                None => return,
+                Some(0) => self.st.release.wait().await,
+                Some(n) => {
+                    self.st.hold.set(Some(n - 1));
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Test hook: let the running self-test take `steps` more steps (a segment, or a batch of up to 16 blocks of the media segment), then
+    /// park it until the next call; `None` lets it run freely (the default).  A test can so be caught in progress, aborted, or stepped.
+    pub fn self_test_hold(&self, steps: Option<u32>) {
+        self.st.hold.set(steps);
+        self.st.release.signal(());
+    }
+
     async fn run_selftest(&self, r: Run) {
         // segment 1: temperature sensor
-        sleep_ns(SELFTEST_SEG_NS).await;
+        self.st_step().await;
         if !self.st_alive(r) {
             return;
         }
@@ -260,9 +283,8 @@ impl Ssd {
             if self.nor_sync().await.is_err() {
                 return self.st_finish(r, DST_FAILED_SEGMENT, 2, None, None, Some(NvmeStatus::INTERNAL_ERROR));
             }
-        } else {
-            sleep_ns(SELFTEST_SEG_NS).await;
         }
+        self.st_step().await;
         if !self.st_alive(r) {
             return;
         }
@@ -288,14 +310,13 @@ impl Ssd {
                 let page = self.prp.acquire().await;
                 let po = page.dev_off();
                 let now = now_ns();
-                let mut ready = now;
                 let mut n = 0u64;
                 while n < 16 && rel < nsze && rel / stride < count {
                     let lba = (base + rel) as u32;
                     if self.fw.poison.borrow().contains(lba) || self.ftl.lock().await.is_mapped(lba) {
                         let res = self.media_block_dev(lba, now, po).await;
                         match res {
-                            Ok(t) => ready = ready.max(t),
+                            Ok(_) => {}
                             Err(_) => {
                                 return self.st_finish(r, DST_FAILED_SEGMENT, 3, Some(nsid), Some(rel), Some(NvmeStatus::UNRECOVERED_READ));
                             }
@@ -306,7 +327,7 @@ impl Ssd {
                 }
                 done += n;
                 drop(page);
-                sleep_until_ns(ready.max(now + n * SELFTEST_PER_LBA_NS)).await;
+                self.st_step().await;
                 if !self.st_alive(r) {
                     return;
                 }

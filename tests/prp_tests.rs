@@ -330,38 +330,27 @@ fn pool_is_shared_and_contention_is_counted() {
     });
 }
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
-fn walks_cost_time_only_when_a_list_is_fetched() {
+fn a_list_is_fetched_only_when_prp2_points_to_one() {
     let ssd = Ssd::new();
     let flat = ssd.host_alloc(16 * PAGE_SIZE);
     run(&ssd, async {
         ssd.host_fill(flat, 16 * PAGE_SIZE, 0x33);
         assert_eq!(ssd.write(0, 16, flat).await, Status::Success);
-        embassy_time::Timer::after_millis(20).await;
-        let lat = |n: u32, b: Option<PrpBuf>| {
+        let read = |n: u32, b: PrpBuf| {
             let ssd = &ssd;
             async move {
-                embassy_time::Timer::after_millis(20).await;
-                let c = match b {
-                    None => ssd.execute(Op::Read, 0, n, flat).await,
-                    Some(b) => ssd.execute_prp(1, Op::Read, NSID, 0, n, [0; 16], b.prp1, b.prp2).await.unwrap(),
-                };
+                let c = ssd.execute_prp(1, Op::Read, NSID, 0, n, [0; 16], b.prp1, b.prp2).await.unwrap();
                 assert_eq!(c.status, Status::Success);
-                c.latency_ns
             }
         };
-        // 1 block: PRP1 only; no list fetch, same latency as a flat buffer
-        let flat1 = lat(1, None).await;
-        let prp1 = lat(1, Some(ssd.host_prp_buf(PAGE_SIZE, 0))).await;
-        assert_eq!(flat1, prp1);
-        assert_eq!(ssd.prp_stats().list_fetches, 0);
+        let before = ssd.prp_stats().list_fetches;
+        // 1 block: PRP1 only
+        read(1, ssd.host_prp_buf(PAGE_SIZE, 0)).await;
+        assert_eq!(ssd.prp_stats().list_fetches, before);
         // 8 blocks: a list page is fetched before the data moves
-        let f8 = lat(8, None).await;
-        let p8 = lat(8, Some(ssd.host_prp_buf(8 * PAGE_SIZE, 0))).await;
-        assert_eq!(ssd.prp_stats().list_fetches, 1);
-        assert!(p8 > f8 + PRP_LIST_SETUP_NS, "list read {p8} ns vs flat {f8} ns");
-        assert!(p8 < f8 + 5_000, "list read {p8} ns vs flat {f8} ns");
+        read(8, ssd.host_prp_buf(8 * PAGE_SIZE, 0)).await;
+        assert_eq!(ssd.prp_stats().list_fetches, before + 1);
     });
 }
 

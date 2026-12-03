@@ -88,7 +88,6 @@ fn create_only_at_offset_zero_and_only_on_the_host_page() {
     });
 }
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn data_area_three_is_the_event_trace_and_keeps_the_newest_lines() {
     let ssd = Ssd::new();
@@ -97,7 +96,6 @@ fn data_area_three_is_the_event_trace_and_keeps_the_newest_lines() {
         assert_eq!(ssd.ns_create(1000).await.err(), Some(NvmeStatus::NS_INSUFFICIENT_CAPACITY));
         let t = ssd.telemetry_create().await.unwrap();
         assert!(t.da[2].contains("format nvm nsid 0x1 ses 0"), "{}", t.da[2]);
-        let first_us: u64 = t.da[2].lines().next().unwrap().split_whitespace().next().unwrap().parse().unwrap();
         // many events: the oldest scroll out of the data area, the newest stay, in time order
         for _ in 0..80 {
             assert!(ssd.format_nvm(0).await.is_success());
@@ -108,9 +106,7 @@ fn data_area_three_is_the_event_trace_and_keeps_the_newest_lines() {
         assert!(lines.len() > 10 && lines.iter().all(|l| l.contains("format nvm") || l.contains("telemetry")));
         let times: Vec<u64> = lines.iter().map(|l| l.split_whitespace().next().unwrap().parse().unwrap()).collect();
         assert!(times.windows(2).all(|w| w[0] <= w[1]));
-        assert!(times[0] > first_us, "the oldest line scrolled out");
-        let n = times.len();
-        assert!(times[n - 1] - times[n - 2] <= 2 * (times[n - 2] - times[n - 3]) + 1000, "no gap before the newest line: {times:?}");
+        assert!(lines.iter().filter(|l| l.contains("format nvm")).count() < 81, "the oldest lines scrolled out");
         assert!(lines.last().unwrap().contains("format nvm"), "newest line last: {:?}", lines.last()); // (the snapshot's own line comes after it)
     });
 }

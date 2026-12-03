@@ -306,7 +306,6 @@ fn log_dump_and_tasks_without_heap_helpers() {
     });
 }
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn stats_power_mem_commands() {
     let ssd = Ssd::new();
@@ -326,6 +325,7 @@ fn stats_power_mem_commands() {
         assert!(s.contains("reads 1  writes 3"), "{s}");
         assert!(s.contains(&format!("bytes read {}  written {}", PAGE_SIZE, 3 * PAGE_SIZE)), "{s}");
         assert!(s.contains("write latency") && s.contains("(3 samples)"), "{s}");
+        embassy_time::Timer::after_millis(1).await; // time spent in PS0
         let p = ssd.shell_exec("power").await;
         assert!(p.contains("state 0") && p.contains("PS0:"), "{p}");
         let m = ssd.shell_exec("mem").await;

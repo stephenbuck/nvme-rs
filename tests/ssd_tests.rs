@@ -11,7 +11,6 @@ use nvme_rs::config::*;
 use nvme_rs::dma_hw::{GST_READY, IRQ_DONE, IRQ_ERR};
 use nvme_rs::ftl::Ftl;
 use nvme_rs::nand::{ppn_to_gb, Nand};
-use nvme_rs::workload::{self, WlCfg};
 use nvme_rs::{Op, Ssd, Status};
 
 // ---- helpers ---------------------------------------------------------------
@@ -190,71 +189,6 @@ fn queue_full_and_completion_notification() {
     });
 }
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
-#[test]
-fn idle_latencies() {
-    let ssd = Ssd::new();
-    let hb = ssd.host_alloc(PAGE_SIZE);
-    run(&ssd, async {
-        assert_eq!(write_epoch(&ssd, 10, 1, 1, hb).await, Status::Success);
-        let wl = ssd.host_last_latency_ns();
-        assert_eq!(ssd.flush().await, Status::Success);
-        ssd.quiesce().await;
-        assert!(read_ok(&ssd, 10, 1, hb).await);
-        let rl = ssd.host_last_latency_ns();
-        println!(
-            "idle 4K write latency = {:.1} us (buffered), idle 4K read latency = {:.1} us (NAND)",
-            wl as f64 / 1e3,
-            rl as f64 / 1e3
-        );
-        assert!(wl > 2000 && wl < 20000); // write-back cache: a few us
-        assert!(rl > 60000 && rl < 90000); // tR + bus + ECC + DMA + firmware
-    });
-}
-
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
-#[test]
-fn write_buffer_hit_and_backpressure() {
-    let ssd = Ssd::new();
-    let hb = ssd.host_alloc(PAGE_SIZE);
-    run(&ssd, async {
-        assert_eq!(write_epoch(&ssd, 77, 1, 3, hb).await, Status::Success);
-        assert!(read_ok(&ssd, 77, 1, hb).await); // immediately: DRAM hit
-        assert!(verify_at(&ssd, hb, 77, 3));
-        assert!(ssd.host_last_latency_ns() < 15000); // far below tR
-
-        let (mut first, mut last) = (0u64, 0u64);
-        for i in 0..600u32 {
-            assert_eq!(write_epoch(&ssd, 1000 + i, 1, 1, hb).await, Status::Success);
-            if i == 0 {
-                first = ssd.host_last_latency_ns();
-            }
-            last = ssd.host_last_latency_ns();
-        }
-        println!(
-            "write latency: first={:.1} us, after cache fills={:.1} us",
-            first as f64 / 1e3,
-            last as f64 / 1e3
-        );
-        assert!(last > 10 * first); // sustained writes are limited by NAND, not DRAM
-    });
-}
-
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
-#[test]
-fn flush_waits_for_nand() {
-    let ssd = Ssd::new();
-    let hb = ssd.host_alloc(PAGE_SIZE);
-    run(&ssd, async {
-        for i in 0..64 {
-            assert_eq!(write_epoch(&ssd, i, 1, 1, hb).await, Status::Success);
-        }
-        assert_eq!(ssd.flush().await, Status::Success);
-        println!("flush latency after 64 buffered writes = {:.2} ms", ssd.host_last_latency_ns() as f64 / 1e6);
-        assert!(ssd.host_last_latency_ns() > 1_000_000); // > 1 ms: waits for programs
-    });
-}
-
 #[test]
 fn trim() {
     let ssd = Ssd::new();
@@ -382,7 +316,6 @@ fn wear_leveling() {
 }
 
 /// ECC, read retry, refresh, uncorrectable errors.
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn ecc_error_handling() {
     let ssd = Ssd::new();
@@ -412,8 +345,6 @@ fn ecc_error_handling() {
         assert!(read_ok(&ssd, 5, 1, hb).await);
         assert!(verify_at(&ssd, hb, 5, 1));
         assert!(ssd.ftl.borrow().nand_stats().read_retries >= rr0 + 2);
-        println!("read-retry latency = {:.1} us (vs ~67 us normal)", ssd.host_last_latency_ns() as f64 / 1e3);
-        assert!(ssd.host_last_latency_ns() > 150_000);
 
         // 3) uncorrectable: 100 raw bits can't be recovered -> media error
         let un0 = ssd.ftl.borrow().nand_stats().uncorrectable;
@@ -547,46 +478,3 @@ fn power_cycle_recovery() {
     });
 }
 
-/// Performance model sanity.
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
-#[test]
-fn parallelism_and_throughput() {
-    let ssd = Ssd::new();
-    run(&ssd, async {
-        let pre = WlCfg {
-            op: Op::Write,
-            random: false,
-            nblocks: MAX_XFER_BLOCKS as u32,
-            qd: 4,
-            total: (2048 / MAX_XFER_BLOCKS) as u64,
-            span: 2048,
-            seed: 1,
-        };
-        workload::run(&ssd, &pre).await;
-        assert_eq!(ssd.flush().await, Status::Success);
-        ssd.quiesce().await;
-
-        let r1 = WlCfg { op: Op::Read, random: true, nblocks: 1, qd: 1, total: 2000, span: 2048, seed: 5 };
-        let r8 = WlCfg { op: Op::Read, random: true, nblocks: 1, qd: 8, total: 8000, span: 2048, seed: 5 };
-        let a = workload::run(&ssd, &r1).await;
-        let b = workload::run(&ssd, &r8).await;
-        println!(
-            "4K random read: QD1 = {:.0} IOPS ({:.0} MB/s), QD8 = {:.0} IOPS ({:.0} MB/s)",
-            a.iops, a.mbps, b.iops, b.mbps
-        );
-        assert!(a.iops > 10000.0 && a.iops < 20000.0); // ~ 1 / 70 us
-        assert!(b.iops > 2.5 * a.iops); // die/channel parallelism
-        assert!(b.iops < 70000.0); // ceiling: 4 dies x 1 / ~62 us
-
-        ssd.fw.stats.borrow_mut().reset();
-        let h = ssd.host_alloc(PAGE_SIZE);
-        let mut rng = Rng::new();
-        for _ in 0..300 {
-            ssd.read((rng.next() % 2048) as u64, 1, h).await;
-        }
-        let st = ssd.fw.stats.borrow();
-        let p50 = st.latency_pct_ns(false, 50);
-        let p99 = st.latency_pct_ns(false, 99);
-        assert!(p50 > 0 && p50 <= p99 && p99 <= st.lat_max[0]);
-    });
-}

@@ -420,7 +420,6 @@ fn format_nvm_on_one_namespace() {
     });
 }
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn delete_while_io_is_running() {
     let ssd = Ssd::new();
@@ -431,10 +430,12 @@ fn delete_while_io_is_running() {
         let hb2 = ssd.host_alloc(PAGE_SIZE);
         assert_eq!(put(&ssd, b, 0, 0x77, hb2).await, Status::Success);
         // a stream of writes to `a` while it is deleted, and reads of `b` that must all work
+        let done = std::cell::Cell::new(0u32);
         let writer = async {
             let mut ok = 0;
             let mut gone = 0;
             for i in 0..200u64 {
+                done.set(i as u32);
                 ssd.host_fill(hb, 4 * PAGE_SIZE, 0x99);
                 match ssd.write_ns(a, (i * 4) % 250, 4, hb).await {
                     Status::Success => ok += 1,
@@ -453,7 +454,10 @@ fn delete_while_io_is_running() {
             n
         };
         let deleter = async {
-            embassy_time::Timer::after_micros(300).await;
+            // a third of the way into the stream (the other tasks run while this one yields)
+            while done.get() < 60 {
+                embassy_futures::yield_now().await;
+            }
             ssd.ns_delete(a).await.unwrap();
         };
         let ((ok, gone), n, _) = {

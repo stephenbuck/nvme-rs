@@ -278,7 +278,6 @@ fn per_sensor_over_and_under_thresholds() {
 
 // ---- faults -----------------------------------------------------------------------------------------------------
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn faulty_sensor_falls_back_and_recovers() {
     let ssd = Ssd::new();

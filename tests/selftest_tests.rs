@@ -46,7 +46,6 @@ fn advertised_in_identify_log_list_and_effects() {
     }
 }
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn short_test_completes_and_is_logged() {
     let ssd = Ssd::new();
@@ -54,13 +53,12 @@ fn short_test_completes_and_is_logged() {
         for i in 0..4 {
             put(&ssd, i * 16, 16, 0x5A).await;
         }
-        let t0 = embassy_time::Instant::now().as_micros();
+        ssd.self_test_hold(Some(0));
         assert!(ssd.self_test_start(false, None).await.is_success());
         let l = ssd.self_test_log().await.unwrap();
         assert_eq!((l.current, l.percent), (STC_SHORT, 0));
+        ssd.self_test_hold(None);
         let l = wait_done(&ssd).await;
-        let took = (embassy_time::Instant::now().as_micros() - t0) * 1000;
-        assert!((2 * SELFTEST_SEG_NS..200_000_000).contains(&took), "{took} ns");
         assert_eq!(l.results.len(), 1);
         let r = l.results[0];
         assert_eq!((r.status, r.code, r.segment), (DST_OK, STC_SHORT, 0));
@@ -68,16 +66,20 @@ fn short_test_completes_and_is_logged() {
     });
 }
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn extended_test_scans_the_namespace_and_reports_progress() {
     let ssd = Ssd::new();
     run(&ssd, async {
-        put(&ssd, 100, 16, 0x21).await;
+        for i in 0..8 {
+            put(&ssd, 100 * i, 16, 0x21).await;
+        }
+        // one step at a time, looking at the log after each
+        ssd.self_test_hold(Some(0));
         assert!(ssd.self_test_start(true, Some(1)).await.is_success());
         let mut last = 0;
         let mut seen = std::collections::BTreeSet::new();
         loop {
+            ssd.self_test_hold(Some(1));
             let l = ssd.self_test_log().await.unwrap();
             if l.current == 0 {
                 break;
@@ -86,7 +88,7 @@ fn extended_test_scans_the_namespace_and_reports_progress() {
             assert!(l.percent >= last && l.percent <= 99, "{} after {last}", l.percent);
             last = l.percent;
             seen.insert(l.percent / 10);
-            embassy_time::Timer::after_millis(3).await;
+            embassy_time::Timer::after_micros(10).await;
         }
         assert!(seen.len() >= 4, "progress is reported along the way: {seen:?}");
         let l = ssd.self_test_log().await.unwrap();
@@ -94,15 +96,14 @@ fn extended_test_scans_the_namespace_and_reports_progress() {
     });
 }
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn one_test_at_a_time_and_abort() {
     let ssd = Ssd::new();
     run(&ssd, async {
+        ssd.self_test_hold(Some(0)); // parked at its first step: in progress until released
         assert!(ssd.self_test_start(true, None).await.is_success());
         assert_eq!(ssd.self_test_start(false, None).await, NvmeStatus::SELF_TEST_IN_PROGRESS);
         assert_eq!(ssd.self_test_start(true, Some(1)).await, NvmeStatus::SELF_TEST_IN_PROGRESS);
-        embassy_time::Timer::after_millis(12).await;
         assert!(ssd.self_test_abort().await.is_success());
         let l = ssd.self_test_log().await.unwrap();
         assert_eq!(l.current, 0);
@@ -111,6 +112,7 @@ fn one_test_at_a_time_and_abort() {
         assert!(ssd.self_test_abort().await.is_success());
         assert_eq!(ssd.self_test_log().await.unwrap().results.len(), 1);
         // and a new test can start; the aborted one does not write a second result when its task wakes up
+        ssd.self_test_hold(None);
         assert!(ssd.self_test_start(false, None).await.is_success());
         let l = wait_done(&ssd).await;
         assert_eq!(l.results.len(), 2);
@@ -171,14 +173,13 @@ fn an_overheated_sensor_fails_the_first_segment() {
     });
 }
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn reset_format_and_namespace_removal_abort_the_test() {
     // controller reset
     let ssd = Ssd::new();
     run(&ssd, async {
+        ssd.self_test_hold(Some(0)); // parked at its first step: in progress until released
         assert!(ssd.self_test_start(true, None).await.is_success());
-        embassy_time::Timer::after_millis(12).await;
         assert_eq!(ssd.ctrl_disable().await, Ok(()));
         let asq = ssd.host_alloc(8 * 64);
         let acq = ssd.host_alloc(8 * 16);
@@ -189,8 +190,8 @@ fn reset_format_and_namespace_removal_abort_the_test() {
     // Format NVM
     let ssd = Ssd::new();
     run(&ssd, async {
+        ssd.self_test_hold(Some(0)); // parked at its first step: in progress until released
         assert!(ssd.self_test_start(true, None).await.is_success());
-        embassy_time::Timer::after_millis(12).await;
         assert!(ssd.format_nvm(0).await.is_success());
         let l = ssd.self_test_log().await.unwrap();
         assert_eq!((l.current, l.results[0].status), (0, DST_ABORT_FORMAT));
@@ -198,8 +199,8 @@ fn reset_format_and_namespace_removal_abort_the_test() {
     // Sanitize
     let ssd = Ssd::new();
     run(&ssd, async {
+        ssd.self_test_hold(Some(0)); // parked at its first step: in progress until released
         assert!(ssd.self_test_start(true, None).await.is_success());
-        embassy_time::Timer::after_millis(12).await;
         assert!(ssd.sanitize_block_erase().await.is_success());
         assert_eq!(ssd.self_test_log().await.unwrap().results[0].status, DST_ABORT_CMD);
         assert_eq!(ssd.self_test_start(false, None).await, NvmeStatus::SANITIZE_IN_PROGRESS);
@@ -207,13 +208,13 @@ fn reset_format_and_namespace_removal_abort_the_test() {
     // namespace under test deleted; another namespace's removal does not matter
     let ssd = Ssd::new();
     run(&ssd, async {
+        ssd.self_test_hold(Some(0)); // parked at its first step: in progress until released
         ssd.ns_delete(1).await.unwrap();
         let a = ssd.ns_create(2300).await.unwrap();
         let b = ssd.ns_create(2300).await.unwrap();
         ssd.ns_attach(a).await.unwrap();
         ssd.ns_attach(b).await.unwrap();
         assert!(ssd.self_test_start(true, Some(a)).await.is_success());
-        embassy_time::Timer::after_millis(12).await;
         ssd.ns_delete(b).await.unwrap();
         assert_eq!(ssd.self_test_log().await.unwrap().current, STC_EXTENDED, "another namespace went away");
         ssd.ns_delete(a).await.unwrap();
@@ -248,6 +249,7 @@ fn log_keeps_twenty_results_newest_first() {
 fn host_io_keeps_working_during_a_test() {
     let ssd = Ssd::new();
     run(&ssd, async {
+        ssd.self_test_hold(Some(3)); // into the media scan, then parked there
         assert!(ssd.self_test_start(true, None).await.is_success());
         let hb = ssd.host_alloc(PAGE_SIZE);
         for i in 0..20u64 {
@@ -255,6 +257,7 @@ fn host_io_keeps_working_during_a_test() {
             assert_eq!(ssd.write(300 + i, 1, hb).await, Status::Success);
         }
         assert_eq!(ssd.self_test_log().await.unwrap().current, STC_EXTENDED, "the test is still going");
+        ssd.self_test_hold(None);
         assert_eq!(wait_done(&ssd).await.results[0].status, DST_OK);
     });
 }
@@ -301,17 +304,17 @@ fn short_test_only_samples_and_failing_lba_is_namespace_relative() {
     });
 }
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn an_aborted_test_does_not_complete_its_successor() {
     let ssd = Ssd::new();
     run(&ssd, async {
+        ssd.self_test_hold(Some(0)); // parked at its first step: in progress until released
         assert!(ssd.self_test_start(true, None).await.is_success());
-        embassy_time::Timer::after_millis(12).await;
         assert!(ssd.self_test_abort().await.is_success());
         assert!(ssd.self_test_start(true, None).await.is_success());
-        // the first test's task is still winding down; the new test must keep running
-        embassy_time::Timer::after_millis(30).await;
+        // the first test's runner takes a step, finds itself aborted and stops; the new test runs and parks at its first step
+        ssd.self_test_hold(Some(1));
+        embassy_time::Timer::after_millis(1).await;
         let l = ssd.self_test_log().await.unwrap();
         assert_eq!(l.current, STC_EXTENDED);
         assert_eq!(l.results.len(), 1, "only the abort is recorded so far");

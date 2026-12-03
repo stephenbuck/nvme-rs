@@ -3,7 +3,7 @@
 //! Run:  cargo test --release --features sim --test fw_tests
 
 
-use embassy_time::{Instant, Timer};
+use embassy_time::Instant;
 use nvme_rs::config::*;
 use nvme_rs::fwupdate::*;
 use nvme_rs::nvme::*;
@@ -294,7 +294,6 @@ fn live_activation_without_reset() {
     });
 }
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn live_activation_holds_io_and_lets_in_flight_commands_finish() {
     let ssd = Ssd::new();
@@ -302,30 +301,53 @@ fn live_activation_holds_io_and_lets_in_flight_commands_finish() {
     run(&ssd, async {
         ssd.host_fill(hb, 16 * PAGE_SIZE, 1);
         ssd.fw_download(&img("3.0.0", 0, 100)).await.unwrap();
-        // a write is in flight when the commit arrives
-        let t_submit = Instant::now().as_micros();
+        // a write is in flight (held at the media) when the commit arrives
+        let media = ssd.ftl.lock().await;
         let w1 = ssd.submit(nvme_rs::Op::Write, 0, 16, hb).unwrap();
-        let f1 = ssd.submit(nvme_rs::Op::Flush, 0, 0, 0).unwrap(); // flush: waits for the programs, so it is in flight for a while
+        for _ in 0..20 {
+            embassy_futures::yield_now().await;
+        }
         let t = ssd.admin_submit(AdminCmd { opcode: OP_FW_COMMIT, cdw10: 2 | ((CA_REPLACE_ACTIVATE_NOW as u32) << 3), ..Default::default() }).unwrap();
-        Timer::after_micros(500).await;
+        for _ in 0..20 {
+            embassy_futures::yield_now().await;
+        }
         // a command submitted during the activation waits for it to end
-        let t0 = Instant::now();
         let r = ssd.submit(nvme_rs::Op::Read, 0, 1, hb).unwrap();
-        let c1 = ssd.wait(w1).await;
-        assert_eq!(c1.status, Status::Success);
-        assert!(c1.latency_ns < FW_ACTIVATE_NS / 2, "in-flight write was held: {}", c1.latency_ns);
-        let cf = ssd.wait(f1).await;
-        assert_eq!(cf.status, Status::Success);
-        assert!(cf.latency_ns < FW_ACTIVATE_NS / 2, "in-flight flush was held: {}", cf.latency_ns);
-        let c2 = ssd.wait(r).await;
-        assert_eq!(c2.status, Status::Success);
-        let waited = Instant::now().as_micros() - t0.as_micros();
-        assert!(waited * 1000 >= FW_ACTIVATE_NS * 3 / 4, "read was not held: {waited} us");
-        assert_eq!(ssd.admin_wait(t).await.status, NvmeStatus::SUCCESS);
-        // the pause starts only after the in-flight write has drained
-        let t_write_done = t_submit + cf.latency_ns / 1000;
-        let after_drain = Instant::now().as_micros() - t_write_done;
-        assert!(after_drain * 1000 >= FW_ACTIVATE_NS, "activation did not wait for the write: {after_drain} us");
+        let order = std::cell::RefCell::new(Vec::new());
+        let note = |s: &'static str| order.borrow_mut().push(s);
+        let release = async {
+            for _ in 0..50 {
+                embassy_futures::yield_now().await;
+            }
+            note("release");
+            drop(media);
+        };
+        let (c1, ca, c2, ()) = embassy_futures::join::join4(
+            async {
+                let c = ssd.wait(w1).await;
+                note("write");
+                c
+            },
+            async {
+                let c = ssd.admin_wait(t).await;
+                note("commit");
+                c
+            },
+            async {
+                let c = ssd.wait(r).await;
+                note("read");
+                c
+            },
+            release,
+        )
+        .await;
+        assert_eq!((c1.status, c2.status, ca.status), (Status::Success, Status::Success, NvmeStatus::SUCCESS));
+        let order = order.into_inner();
+        assert_eq!(order[0], "release", "nothing completed while the write was held: {order:?}");
+        let pos = |s| order.iter().position(|x| *x == s).unwrap();
+        assert!(pos("write") < pos("commit"), "the activation waited for the in-flight write: {order:?}");
+        assert!(pos("commit") <= pos("read"), "the read was held until the activation ended: {order:?}");
+        assert_eq!(ssd.fw_slot_info().await.unwrap().active, 2, "slot 2 runs");
     });
 }
 

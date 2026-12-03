@@ -10,7 +10,6 @@ use nvme_rs::ana::*;
 use nvme_rs::config::*;
 use nvme_rs::ns::build_ns_create_data_shared;
 use nvme_rs::nvme::*;
-use nvme_rs::time::now_ns;
 use nvme_rs::{sim, AdminCmd, Ssd, Status};
 
 fn run2<R>(a: &Ssd, b: &Ssd, body: impl Future<Output = R>) -> R {
@@ -167,24 +166,20 @@ fn ana_shell_command() {
 
 // ---- Flush, Format -------------------------------------------------------------------------------------
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
-fn flush_on_one_controller_waits_for_the_writes_of_another() {
+fn flush_on_one_controller_makes_the_deallocations_of_another_durable() {
     let (a, b) = pair();
     run2(&a, &b, async {
         a.ns_delete(1).await.unwrap();
         let n = shared_in_group(&a, 1).await;
-        let t0 = now_ns();
-        assert_eq!(b.flush().await, Status::Success);
-        let idle = now_ns() - t0;
         let p = buf(&a, 0x77);
         for i in 0..4 {
             assert_eq!(a.write_ns(n, i, 1, p).await, Status::Success);
         }
-        let t1 = now_ns();
+        assert_eq!(a.trim_ns(n, 1, 2).await, Status::Success);
+        assert!(a.ftl.lock().await.meta_stats().journal_pending > 0, "A's deallocation waits in the journal buffer");
         assert_eq!(b.flush().await, Status::Success);
-        let after = now_ns() - t1;
-        assert!(after > idle + T_PROG_NS / 4, "B's flush waited for A's programs: idle {idle} ns, after writes {after} ns");
+        assert_eq!(a.ftl.lock().await.meta_stats().journal_pending, 0, "B's flush wrote the shared journal");
     });
 }
 

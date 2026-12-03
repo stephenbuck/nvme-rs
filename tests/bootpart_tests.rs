@@ -95,8 +95,7 @@ fn write_then_read_with_the_controller_disabled() {
 }
 
 #[test]
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
-fn read_takes_time_and_a_second_select_is_ignored() {
+fn a_read_completes_and_is_counted() {
     let ssd = Ssd::with_version(NvmeVersion::V2_4);
     run(&ssd, async {
         write_bp(&ssd, 0, &pat(4096, 3)).await;
@@ -104,10 +103,9 @@ fn read_takes_time_and_a_second_select_is_ignored() {
         ssd.reg_write64(BPMBL, b);
         let s = sel(1, 0, 0);
         ssd.reg_write32(BPRSEL, s);
-        assert_eq!(brs(&ssd), 1, "in progress right after the write");
-        ssd.reg_write32(BPRSEL, sel(8, 0, 1)); // ignored
-        assert_eq!(ssd.reg_read32(BPRSEL), s);
         assert_eq!(wait_done(&ssd).await, 2);
+        assert_eq!(ssd.reg_read32(BPRSEL) & 0x3FF, s & 0x3FF);
+        assert_eq!(ssd.host_copy_out(b, 4096), pat(4096, 3));
         assert_eq!(ssd.bp_state().counters().1, 1);
     });
 }

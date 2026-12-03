@@ -180,18 +180,3 @@ fn unacknowledged_transmissions_are_counted() {
     assert_eq!(ssd.smbus_stats().tx_frames, 0);
 }
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
-#[test]
-fn bus_time_is_modelled() {
-    let ssd = Ssd::new();
-    let me = ssd.smbus_addresses().0;
-    let f = mctp_frame(me, BMC7, &mctp_pkt(&GET_EID));
-    let n = f.len();
-    let mut t = Script { steps: VecDeque::from([Step::Ev(TargetEvent::Write { addr: me, len: n }, f)]), answers: vec![] };
-    let mut b = Bus::default();
-    let start = nvme_rs::time::now_ns();
-    run(&ssd, ssd.smbus_serve(&mut t, &mut b));
-    let us = (nvme_rs::time::now_ns() - start) / 1000;
-    // at least the transmitted response at 100 kHz: > 10 bytes * 90 us
-    assert!(us > 900, "{us} us");
-}

@@ -9,7 +9,6 @@ use embassy_futures::select::{select, Either};
 use nvme_rs::config::*;
 use nvme_rs::nvme::*;
 use nvme_rs::rsv::*;
-use nvme_rs::time::sleep_ns;
 use nvme_rs::{sim, Ssd, Status};
 
 const A: u128 = 0xA;
@@ -141,29 +140,31 @@ fn host_identifier_and_mask_are_per_controller() {
     });
 }
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn preempt_and_abort_fails_the_commands_of_the_preempted_host() {
-    // A's write is racing B's Preempt and Abort: sweep B's delay.  Whatever the timing, A sees success (it finished first), a conflict (it
-    // started after the preempt) or the abort status, and for some delay the write is caught in flight.
-    let mut seen = std::collections::BTreeSet::new();
-    for delay in (0..80_000u64).step_by(2_000) {
-        let a = Ssd::new();
-        let b = a.add_controller().unwrap();
-        let st = run2(&a, &b, async {
-            let n = setup(&a, &b).await;
-            a.rsv_register(1, n, 0, false, 0, 0, KA).await;
-            b.rsv_register(1, n, 0, false, 0, 0, KB).await;
-            a.rsv_acquire(1, n, 0, RT_WE_AR, false, KA, 0).await;
-            let t = a.submit_on_ns(1, n, nvme_rs::Op::Write, 4, 1, buf(&a)).unwrap();
-            sleep_ns(delay).await;
-            assert_eq!(b.rsv_acquire(1, n, 2, RT_WE, false, KB, KA).await, Status::Success);
-            assert_eq!(b.rsv_stats().aborts, 1);
-            a.wait(t).await.status
-        });
-        seen.insert(format!("{st:?}"));
-    }
-    let aborted = format!("{:?}", Status::Other(NvmeStatus::ABORTED_PREEMPT));
-    assert!(seen.contains(&aborted), "no delay caught the write in flight: {seen:?}");
-    assert!(seen.iter().all(|s| *s == aborted || *s == format!("{:?}", Status::Success) || *s == format!("{CONFLICT:?}")), "{seen:?}");
+    // A's write is held at the media while B preempts and aborts: it completes with the abort status.  A write that finished first is
+    // not touched, and one submitted afterwards meets the reservation conflict.
+    let a = Ssd::new();
+    let b = a.add_controller().unwrap();
+    let (held, before, after) = run2(&a, &b, async {
+        let n = setup(&a, &b).await;
+        a.rsv_register(1, n, 0, false, 0, 0, KA).await;
+        b.rsv_register(1, n, 0, false, 0, 0, KB).await;
+        a.rsv_acquire(1, n, 0, RT_WE_AR, false, KA, 0).await;
+        let before = a.wait(a.submit_on_ns(1, n, nvme_rs::Op::Write, 3, 1, buf(&a)).unwrap()).await.status;
+        let media = a.ftl.lock().await;
+        let t = a.submit_on_ns(1, n, nvme_rs::Op::Write, 4, 1, buf(&a)).unwrap();
+        for _ in 0..20 {
+            embassy_futures::yield_now().await; // the write reaches the media and waits there
+        }
+        assert_eq!(b.rsv_acquire(1, n, 2, RT_WE, false, KB, KA).await, Status::Success);
+        assert_eq!(b.rsv_stats().aborts, 1);
+        drop(media);
+        let held = a.wait(t).await.status;
+        let after = a.wait(a.submit_on_ns(1, n, nvme_rs::Op::Write, 5, 1, buf(&a)).unwrap()).await.status;
+        (held, before, after)
+    });
+    assert_eq!(before, Status::Success);
+    assert_eq!(held, Status::Other(NvmeStatus::ABORTED_PREEMPT));
+    assert_eq!(after, CONFLICT);
 }
