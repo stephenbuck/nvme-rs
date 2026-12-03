@@ -179,7 +179,7 @@ With the model gone, a QD1 command cost about 26 us of work and one idle sleep o
 about 20 us after a reply, so the bridge had always just started its 200 us sleep (about 260 us with the kernel's timer slack) and
 saw the command only after it (`strace`; latency followed the sleep: p50 430 / 145 / 100 / 28 us for `IDLE_US` 200 / 50 / 10 / 0,
 the last one a busy loop).  Now the simulator's paced sleep is a `ppoll` on the bridge's listener and connections, ended the moment
-one is ready (`sim::set_idle_wait`, Linux); the clock moves on by the real time waited.  `just bench-timing net`, 3 runs:
+one is ready (`sim::fd_ready`, Linux); the clock moves on by the real time waited.  `just bench-timing net`, 3 runs:
 
 | media | op | p50 us | p99 us | IOPS |
 |---|---|---:|---:|---:|
@@ -188,8 +188,12 @@ one is ready (`sim::set_idle_wait`, Linux); the clock moves on by the real time 
 | NAND | write | 451-490 → 32-39 | 584-666 → 91-108 | 2.1-2.3k → 24.7-27.1k |
 | NAND | read | 432-487 → 43-59 | 579-653 → 106-112 | 2.1-2.3k → 18.8-20.1k |
 
-CPU for the 8000 commands: 2.4-2.8 s → 0.43-0.46 s.  An idle `nvmf-server` uses the same CPU as before (1.5-1.7 s in 10 s): the
-200 us idle timer still sets the wake rate, since output the controller makes on its own (an AER completion) has no socket event.
+CPU for the 8000 commands: 2.4-2.8 s → 0.43-0.46 s.
+
+Then the bridge stopped polling for output the controller makes on its own (an AER completion): admin completions and queued PDUs
+raise a signal it waits on (`Ssd::tcp_output`), so its idle timer is only a backstop, 2 ms instead of 200 us.  An idle `nvmf-server`
+went from 1.5-1.7 s to 0.53 s of CPU in 10 s; QD1 latency stayed at 32-55 us.  `sim::fd_ready` takes any number of waiters: the
+vfio-user bridge waits on an eventfd its socket thread rings with each doorbell, instead of polling every 200 us once idle.
 
 ### RP2350 firmware (`boards/pico2`)
 

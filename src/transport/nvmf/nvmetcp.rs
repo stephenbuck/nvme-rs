@@ -214,6 +214,9 @@ pub struct TcpState {
     net: Cell<[u64; 4]>,
     cfg: RefCell<FabricsConfig>,
     auth_ctr: Cell<u64>,
+    /// Raised when the controller has output no host PDU asked for in the same call (an admin completion such as an AER, a
+    /// termination request): a socket bridge waits on it besides its sockets ([`Ssd::tcp_output`]).
+    out: embassy_sync::signal::Signal<crate::fw::Rm, ()>,
 }
 
 impl core::fmt::Debug for TcpState {
@@ -225,7 +228,7 @@ impl core::fmt::Debug for TcpState {
 impl TcpState {
     #[must_use]
     pub fn new() -> Self {
-        TcpState { conns: RefCell::new(Vec::new()), assoc: RefCell::new(None), resets: Cell::new(0), admin_mem: Cell::new(None), stats: Cell::new(TcpStats::default()), listen: RefCell::new(None), net: Cell::new([0; 4]), cfg: RefCell::new(FabricsConfig::default()), auth_ctr: Cell::new(0) }
+        TcpState { conns: RefCell::new(Vec::new()), assoc: RefCell::new(None), resets: Cell::new(0), admin_mem: Cell::new(None), stats: Cell::new(TcpStats::default()), listen: RefCell::new(None), net: Cell::new([0; 4]), cfg: RefCell::new(FabricsConfig::default()), auth_ctr: Cell::new(0), out: embassy_sync::signal::Signal::new() }
     }
     fn bump(&self, f: impl FnOnce(&mut TcpStats)) {
         let mut s = self.stats.get();
@@ -384,7 +387,9 @@ impl Ssd {
     /// Take the controller's bytes for this connection (also delivers a parked Async Event Request that completed).
     pub async fn tcp_recv(&self, id: u16) -> Result<Vec<u8>, TcpError> {
         let c = self.tcp_conn(id)?;
-        let parked: Vec<(u16, AdminTicket)> = c.aer.borrow_mut().drain(..).collect();
+        // parked AERs: only rebuilt when one of them completed (the bridge calls this on every pass)
+        let any_done = c.aer.borrow().iter().any(|(_, t)| self.nvme.admin_cpl[t.0 as usize].signaled());
+        let parked: Vec<(u16, AdminTicket)> = if any_done { c.aer.borrow_mut().drain(..).collect() } else { Vec::new() };
         for (cid, t) in parked {
             if self.nvme.admin_cpl[t.0 as usize].signaled() {
                 let cqe = self.admin_wait(t).await;
@@ -472,6 +477,19 @@ impl Ssd {
             s.bytes_out += pdu.len() as u64;
         });
         c.tx.borrow_mut().extend_from_slice(&pdu);
+        self.nvme.tcp.out.signal(());
+    }
+
+    /// The controller may have output to collect with [`tcp_recv`](Self::tcp_recv): ready after the next admin completion (an AER) or
+    /// PDU the controller queues, counting from this call.  What a socket bridge waits on, with its sockets, when it is idle.
+    pub fn tcp_output(&self) -> impl core::future::Future<Output = ()> + '_ {
+        self.nvme.tcp.out.reset();
+        self.nvme.tcp.out.wait()
+    }
+
+    /// An admin completion was posted: a parked AER may now complete (see [`tcp_output`](Self::tcp_output)).
+    pub(crate) fn tcp_admin_posted(&self) {
+        self.nvme.tcp.out.signal(());
     }
 
     /// Termination request, then the connection is dead.

@@ -78,6 +78,11 @@ pub trait PciemDevice {
     /// Read host memory at bus address `iova` into `buf` / write `data` there.  `false` = the access failed.
     fn dma_read(&mut self, iova: u64, buf: &mut [u8]) -> bool;
     fn dma_write(&mut self, iova: u64, data: &[u8]) -> bool;
+    /// A file descriptor that is readable while events are pending, for a bridge on the simulator's paced clock to wait on instead
+    /// of polling (vfio-user: an eventfd).  `None`: the bridge polls.
+    fn ready_fd(&self) -> Option<i32> {
+        None
+    }
 }
 
 // ---- the bridge ------------------------------------------------------------------------------------------------
@@ -262,7 +267,17 @@ impl<'a, D: PciemDevice + 'a> PciemBridge<'a, D> {
             idle = if did { 0 } else { (idle + 1).min(1000) };
             // timer-driven: wake-ups of in-flight commands arrive through the poll below at the next period
             let _ = self.ssd().msix_take_messages(); // interrupts are injected directly: keep the model's log from growing
-            sleep_ns(if idle < 50 { PCIEM_BUSY_POLL_NS } else { PCIEM_IDLE_POLL_NS }).await;
+            let period = if idle < 50 { PCIEM_BUSY_POLL_NS } else { PCIEM_IDLE_POLL_NS };
+            // on the simulator's paced clock a device with a ready fd ends the wait the moment the host rings (`sim::fd_ready`)
+            #[cfg(all(feature = "sim", target_os = "linux"))]
+            {
+                let fd = self.inner.dev.borrow().ready_fd();
+                if let Some(fd) = fd {
+                    embassy_futures::select::select(sleep_ns(period), crate::sim::fd_ready(&[(fd, libc::POLLIN)])).await;
+                    continue;
+                }
+            }
+            sleep_ns(period).await;
         }
     }
 

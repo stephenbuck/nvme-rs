@@ -779,6 +779,8 @@ impl Ssd {
         let cqe = AdminCqe { cid, dw0, status, latency_ns: now_ns() - submit_ns };
         self.dbbuf_cq_post(cid, true);
         self.nvme.admin_cpl[cid as usize].signal(cqe);
+        #[cfg(feature = "tcp")]
+        self.tcp_admin_posted();
         self.msix_fire(0);
     }
 

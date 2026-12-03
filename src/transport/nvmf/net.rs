@@ -6,8 +6,8 @@
 //! ```
 //!
 //! One thread, no extra tasks: [`TcpBridge::run`] is a future that polls the listener and every connection with
-//! non-blocking sockets, and sleeps a little (`IDLE_US`) when nothing moved.  On the simulator's paced clock (`sim::run_realtime`,
-//! Linux) that sleep is a `ppoll` on the sockets, ended the moment one is ready ([`sim::set_idle_wait`](crate::sim::set_idle_wait)).
+//! non-blocking sockets, and waits when nothing moved: for the controller's own output and at most `IDLE_US`, and on the
+//! simulator's paced clock (`sim::run_realtime`, Linux) for a socket to be ready ([`sim::fd_ready`](crate::sim::fd_ready)).
 //! Run it next to the firmware
 //! (`select(ssd.firmware(), bridge.run())`) on a clock that follows wall time (the `nvmf-tcp-host` crate does; the crate's own `sim`
 //! clock is virtual and races ahead while the loop waits for a socket).
@@ -25,8 +25,9 @@ use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 
 use crate::system::Ssd;
 
-/// Sleep when a pass moved nothing.
-const IDLE_US: u64 = 200;
+/// The longest idle wait.  On the simulator's paced clock (Linux) the sockets and the controller's output end it as soon as there is
+/// something to do, so it is only a backstop; elsewhere it is how often an idle bridge looks.
+const IDLE_US: u64 = if cfg!(all(feature = "sim", target_os = "linux")) { 2_000 } else { 200 };
 const READ_CHUNK: usize = 16 * 1024;
 
 struct Conn {
@@ -50,6 +51,8 @@ pub struct TcpBridge<'a> {
     listener: TcpListener,
     conns: core::cell::RefCell<Vec<Conn>>,
     stats: core::cell::Cell<NetStats>,
+    /// The read buffer, kept: a pass runs thousands of times a second.
+    buf: core::cell::RefCell<Vec<u8>>,
 }
 
 impl<'a> core::fmt::Debug for TcpBridge<'a> {
@@ -66,7 +69,7 @@ impl<'a> TcpBridge<'a> {
         if let Ok(a) = listener.local_addr() {
             ssd.tcp_set_listen(&alloc::format!("{}", a.ip()), &alloc::format!("{}", a.port()));
         }
-        Ok(TcpBridge { ssd, listener, conns: core::cell::RefCell::new(Vec::new()), stats: core::cell::Cell::new(NetStats::default()) })
+        Ok(TcpBridge { ssd, listener, conns: core::cell::RefCell::new(Vec::new()), stats: core::cell::Cell::new(NetStats::default()), buf: core::cell::RefCell::new(alloc::vec![0u8; READ_CHUNK]) })
     }
 
     pub fn local_addr(&self) -> io::Result<std::net::SocketAddr> {
@@ -86,22 +89,28 @@ impl<'a> TcpBridge<'a> {
 
     /// Serve until the future is dropped.
     pub async fn run(&self) -> ! {
-        #[cfg(all(feature = "sim", target_os = "linux"))]
-        let wake = SocketWait::install();
         loop {
-            let moved = self.pass().await;
-            if !moved {
-                #[cfg(all(feature = "sim", target_os = "linux"))]
-                {
-                    // on the simulator's paced clock: the idle sleep ends as soon as a socket has something (`sim::set_idle_wait`)
-                    wake.arm(&self.listener, &self.conns.borrow());
-                    embassy_futures::select::select(Timer::after_micros(IDLE_US), wake.ready.wait()).await;
-                    wake.disarm();
-                }
-                #[cfg(not(all(feature = "sim", target_os = "linux")))]
-                Timer::after_micros(IDLE_US).await;
+            if !self.pass().await {
+                self.idle().await;
             }
         }
+    }
+
+    /// Wait for something to do: the controller's own output (an AER completion), at most [`IDLE_US`], and on the simulator's paced
+    /// clock (Linux) a socket that is ready ([`sim::fd_ready`](crate::sim::fd_ready)).
+    async fn idle(&self) {
+        let out = self.ssd.tcp_output();
+        #[cfg(all(feature = "sim", target_os = "linux"))]
+        {
+            use std::os::fd::AsRawFd;
+            let mut fds = alloc::vec![(self.listener.as_raw_fd(), libc::POLLIN)];
+            for c in self.conns.borrow().iter() {
+                fds.push((c.sock.as_raw_fd(), if c.out.is_empty() { libc::POLLIN } else { libc::POLLIN | libc::POLLOUT }));
+            }
+            embassy_futures::select::select3(Timer::after_micros(IDLE_US), crate::sim::fd_ready(&fds), out).await;
+        }
+        #[cfg(not(all(feature = "sim", target_os = "linux")))]
+        embassy_futures::select::select(Timer::after_micros(IDLE_US), out).await;
     }
 
     /// One pass over the listener and the connections; true when any byte moved or a connection came or went.
@@ -130,7 +139,9 @@ impl<'a> TcpBridge<'a> {
         // each connection: socket -> controller, controller -> socket
         let n = self.conns.borrow().len();
         let mut dead: Vec<usize> = Vec::new();
-        let mut buf = alloc::vec![0u8; READ_CHUNK];
+        // taken out for the pass (it awaits the controller) and put back after
+        let mut buf = core::mem::take(&mut *self.buf.borrow_mut());
+        buf.resize(READ_CHUNK, 0);
         for i in 0..n {
             let (id, read) = {
                 let mut cs = self.conns.borrow_mut();
@@ -152,7 +163,12 @@ impl<'a> TcpBridge<'a> {
             }
             if let Ok(bytes) = self.ssd.tcp_recv(id).await {
                 if !bytes.is_empty() {
-                    self.conns.borrow_mut()[i].out.extend_from_slice(&bytes);
+                    let out = &mut self.conns.borrow_mut()[i].out;
+                    if out.is_empty() {
+                        *out = bytes; // the usual case: take the controller's buffer instead of copying it
+                    } else {
+                        out.extend_from_slice(&bytes);
+                    }
                 }
             }
             // flush what the socket accepts
@@ -193,67 +209,7 @@ impl<'a> TcpBridge<'a> {
             self.bump(|s| s.closed += 1);
             moved = true;
         }
+        *self.buf.borrow_mut() = buf;
         moved
-    }
-}
-
-/// The bridge's idle wait on the simulator's paced clock (`run_realtime`): while the bridge sleeps, the simulator waits in `ppoll` on the
-/// listener and the connections instead of a plain sleep, and the bridge is woken the moment a socket is ready.  Without it a QD1 command
-/// waited for a whole idle sleep plus the kernel's timer slack (about 260 us of 430).
-#[cfg(all(feature = "sim", target_os = "linux"))]
-struct SocketWait {
-    fds: alloc::rc::Rc<core::cell::RefCell<Vec<libc::pollfd>>>,
-    ready: alloc::rc::Rc<embassy_sync::signal::Signal<embassy_sync::blocking_mutex::raw::NoopRawMutex, ()>>,
-    /// The idle wait this one replaced, put back on drop.
-    before: core::cell::Cell<Option<crate::sim::IdleWait>>,
-}
-
-#[cfg(all(feature = "sim", target_os = "linux"))]
-impl SocketWait {
-    fn install() -> Self {
-        let fds = alloc::rc::Rc::new(core::cell::RefCell::new(Vec::new()));
-        let ready = alloc::rc::Rc::new(embassy_sync::signal::Signal::new());
-        let (f, r) = (fds.clone(), ready.clone());
-        let before = crate::sim::set_idle_wait(Some(alloc::boxed::Box::new(move |us: u64| {
-            let mut f: core::cell::RefMut<'_, Vec<libc::pollfd>> = f.borrow_mut();
-            if f.is_empty() {
-                std::thread::sleep(std::time::Duration::from_micros(us)); // the bridge is busy, not waiting: a plain sleep
-                return false;
-            }
-            let ts = libc::timespec { tv_sec: 0, tv_nsec: libc::c_long::try_from(us.min(999_999) * 1000).unwrap_or(0) };
-            // SAFETY: `f` is a live, exclusively borrowed array of `f.len()` pollfds; the timeout is a valid timespec; no signal mask.
-            let n = unsafe { libc::ppoll(f.as_mut_ptr(), f.len() as libc::nfds_t, &ts, core::ptr::null()) };
-            if n > 0 {
-                r.signal(());
-                return true;
-            }
-            false
-        })));
-        SocketWait { fds, ready, before: core::cell::Cell::new(before) }
-    }
-
-    /// Wait on the listener and every connection (and for room to write, where output is waiting).
-    fn arm(&self, listener: &TcpListener, conns: &[Conn]) {
-        use std::os::fd::AsRawFd;
-        let mut f = self.fds.borrow_mut();
-        f.clear();
-        f.push(libc::pollfd { fd: listener.as_raw_fd(), events: libc::POLLIN, revents: 0 });
-        for c in conns {
-            let events = if c.out.is_empty() { libc::POLLIN } else { libc::POLLIN | libc::POLLOUT };
-            f.push(libc::pollfd { fd: c.sock.as_raw_fd(), events, revents: 0 });
-        }
-        self.ready.reset();
-    }
-
-    /// Back to plain sleeps: the bridge is running a pass.
-    fn disarm(&self) {
-        self.fds.borrow_mut().clear();
-    }
-}
-
-#[cfg(all(feature = "sim", target_os = "linux"))]
-impl Drop for SocketWait {
-    fn drop(&mut self) {
-        crate::sim::set_idle_wait(self.before.take());
     }
 }

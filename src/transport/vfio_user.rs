@@ -99,6 +99,19 @@ struct Shared {
     /// MSI-X vector -> eventfd.
     irqs: Mutex<Vec<Option<File>>>,
     stats: Mutex<VfioUserStats>,
+    /// An eventfd written with each event: the bridge waits on it instead of polling the queue ([`PciemDevice::ready_fd`]).
+    doorbell: File,
+}
+
+/// A non-blocking eventfd.
+fn eventfd() -> std::io::Result<File> {
+    // SAFETY: plain syscall; the descriptor is checked and owned by the File from here on.
+    let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is a fresh descriptor nothing else owns.
+    Ok(unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(fd) })
 }
 
 impl Shared {
@@ -113,6 +126,7 @@ impl Shared {
     fn push(&self, kind: EventKind, bar: u32, offset: u64, size: u32, data: u64) -> u64 {
         let seq = self.seq.fetch_add(1, Ordering::Relaxed);
         self.events.lock().expect("lock poisoned").push_back(PciemEvent { seq, kind, bar, offset, size, data });
+        let _ = (&self.doorbell).write(&1u64.to_ne_bytes()); // wake the bridge (a full counter is still readable: nothing lost)
         seq
     }
 
@@ -331,6 +345,7 @@ impl VfioUserServer {
             maps: RwLock::new(Vec::new()),
             irqs: Mutex::new(Vec::new()),
             stats: Mutex::new(VfioUserStats::default()),
+            doorbell: eventfd()?,
         });
         let s2 = sh.clone();
         std::thread::Builder::new().name("vfio-user".into()).spawn(move || {
@@ -392,7 +407,16 @@ impl VfioUserStatsHandle {
 
 impl PciemDevice for VfioUserDev {
     fn poll_event(&mut self) -> Option<PciemEvent> {
+        if let Some(e) = self.sh.events.lock().expect("lock poisoned").pop_front() {
+            return Some(e);
+        }
+        // empty: clear the doorbell, then look again (an event pushed in between is taken now, one pushed after rings it again)
+        let _ = std::io::Read::read(&mut (&self.sh.doorbell), &mut [0u8; 8]);
         self.sh.events.lock().expect("lock poisoned").pop_front()
+    }
+
+    fn ready_fd(&self) -> Option<i32> {
+        Some(self.sh.doorbell.as_raw_fd())
     }
 
     fn respond(&mut self, seq: u64, data: u64, _status: i32) {

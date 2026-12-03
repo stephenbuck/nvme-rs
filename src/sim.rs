@@ -55,33 +55,109 @@ std::thread_local! {
     static STATS: std::cell::Cell<SimStats> = const { std::cell::Cell::new(SimStats { alarms: 0, jumps: 0, polls: 0 }) };
     /// `run_realtime`: sleep for the virtual time a jump skips, so the clock follows the wall clock.
     static PACED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// `run_realtime`: what waits in place of that sleep ([`set_idle_wait`]).
-    static IDLE_WAIT: RefCell<Option<IdleWait>> = const { RefCell::new(None) };
 }
 
-/// See [`set_idle_wait`].
-pub type IdleWait = Box<dyn FnMut(u64) -> bool>;
+// ---- file descriptors on the paced clock ------------------------------------------------------------------------------------
 
-/// For [`run_realtime`]: `wait(us)` replaces the sleep while every task waits for a timer.  It waits at most `us` microseconds and
-/// returns `true` as soon as there is input, having woken the task that handles it; the clock then moves on by the time that really
-/// passed, not to the next alarm.  The TCP bridge waits on its sockets this way, so a request is seen when it arrives instead of
-/// after an idle sleep.  The wait must not use the simulator (timers, [`spawner`]).  Returns the wait it replaces; `None` restores
-/// the plain sleep.
-pub fn set_idle_wait(wait: Option<IdleWait>) -> Option<IdleWait> {
-    IDLE_WAIT.with(|h| core::mem::replace(&mut *h.borrow_mut(), wait))
+/// What [`fd_ready`] futures wait for: their file descriptors, polled by the paced clock in place of its sleep.
+#[cfg(target_os = "linux")]
+struct FdWait {
+    id: u64,
+    fds: Vec<libc::pollfd>,
+    waker: Waker,
+    fired: bool,
 }
 
-/// Wait up to `us` microseconds of real time (the idle wait, or a sleep); the microseconds that passed.
-fn idle_wait(us: u64) -> u64 {
-    let t0 = std::time::Instant::now();
-    match IDLE_WAIT.with(|h| h.borrow_mut().as_mut().map(|f| f(us))) {
-        Some(true) => u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX).min(us),
-        Some(false) => us,
-        None => {
-            std::thread::sleep(std::time::Duration::from_micros(us));
-            us
+#[cfg(target_os = "linux")]
+std::thread_local! {
+    static FD_WAITS: RefCell<(u64, Vec<FdWait>)> = const { RefCell::new((0, Vec::new())) };
+}
+
+/// A future that is ready when one of `fds` is ready for its events (`libc::POLLIN`, `POLLOUT`), on [`run_realtime`]'s clock: while
+/// every task waits, the clock waits in one `ppoll` over all such futures' descriptors instead of sleeping, so input is seen when it
+/// arrives (the TCP bridge's sockets, vfio-user's doorbell eventfd).  The clock then moves on by the real time waited.  On the
+/// virtual clock ([`run`]) the descriptors are never polled: select it against a timer.
+#[cfg(target_os = "linux")]
+pub fn fd_ready(fds: &[(std::os::fd::RawFd, i16)]) -> FdReady {
+    FdReady { fds: fds.iter().map(|&(fd, events)| libc::pollfd { fd, events, revents: 0 }).collect(), id: None }
+}
+
+/// See [`fd_ready`].
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub struct FdReady {
+    fds: Vec<libc::pollfd>,
+    id: Option<u64>,
+}
+
+#[cfg(target_os = "linux")]
+impl Future for FdReady {
+    type Output = ();
+    fn poll(mut self: core::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        FD_WAITS.with(|w| {
+            let (next, waits) = &mut *w.borrow_mut();
+            if let Some(id) = self.id {
+                if let Some(i) = waits.iter().position(|x| x.id == id) {
+                    if waits[i].fired {
+                        waits.swap_remove(i);
+                        self.id = None;
+                        return Poll::Ready(());
+                    }
+                    waits[i].waker.clone_from(cx.waker());
+                    return Poll::Pending;
+                }
+            }
+            *next += 1;
+            let fds = core::mem::take(&mut self.fds);
+            waits.push(FdWait { id: *next, fds, waker: cx.waker().clone(), fired: false });
+            self.id = Some(*next);
+            Poll::Pending
+        })
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for FdReady {
+    fn drop(&mut self) {
+        if let Some(id) = self.id {
+            let _ = FD_WAITS.try_with(|w| w.borrow_mut().1.retain(|x| x.id != id));
         }
     }
+}
+
+/// Wait up to `us` microseconds of real time: in `ppoll` over the [`fd_ready`] descriptors, or a sleep.  `true` when a descriptor was
+/// ready (its future is woken) before the time was up.
+fn paced_wait(us: u64) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let mut all: Vec<libc::pollfd> = FD_WAITS.with(|w| w.borrow().1.iter().filter(|x| !x.fired).flat_map(|x| x.fds.iter().copied()).collect());
+        if !all.is_empty() {
+            // `us` is at most the 2 ms cap of `advance_to_next`
+            let ts = libc::timespec { tv_sec: 0, tv_nsec: (us * 1000) as libc::c_long };
+            // SAFETY: `all` is a live array of `all.len()` pollfds; the timeout is a valid timespec; no signal mask.
+            let n = unsafe { libc::ppoll(all.as_mut_ptr(), all.len() as libc::nfds_t, &ts, core::ptr::null()) };
+            if n <= 0 {
+                return false;
+            }
+            let ready: Vec<_> = all.iter().filter(|p| p.revents != 0).map(|p| p.fd).collect();
+            let woken: Vec<Waker> = FD_WAITS.with(|w| {
+                let mut w = w.borrow_mut();
+                w.1.iter_mut()
+                    .filter(|x| !x.fired && x.fds.iter().any(|p| ready.contains(&p.fd)))
+                    .map(|x| {
+                        x.fired = true;
+                        x.waker.clone()
+                    })
+                    .collect()
+            });
+            for wk in woken {
+                wk.wake();
+            }
+            return true;
+        }
+    }
+    std::thread::sleep(std::time::Duration::from_micros(us));
+    false
 }
 
 struct SimDriver;
@@ -126,17 +202,20 @@ pub fn advance_to_next() -> bool {
         // ticks are microseconds (embassy-time `tick-hz-1_000_000`); cap one wait so a far alarm cannot stall a socket.  The wait runs
         // outside the state's borrow: an idle wait wakes a task.
         let us = (next - now).min(2_000);
-        let waited = idle_wait(us);
-        let (now, first) = STATE.with(|s| {
-            let mut s = s.borrow_mut();
-            s.now += waited;
-            (s.now, s.alarms.first().map(|a| a.waker.clone()))
-        });
-        if waited < us {
-            return true; // the idle wait saw input and woke the task that handles it
+        let t0 = std::time::Instant::now();
+        if paced_wait(us) {
+            // input arrived: its waiter is woken, and the clock moves on by the time that really passed, not to the alarm
+            let waited = u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX).min(us);
+            STATE.with(|s| s.borrow_mut().now += waited);
+            return true;
         }
-        if now < next {
+        if now + us < next {
             // woke early to look at the sockets: the alarm stays pending, wake whoever is polling
+            let first = STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                s.now += us;
+                s.alarms.first().map(|a| a.waker.clone())
+            });
             if let Some(w) = first {
                 w.wake();
             }
