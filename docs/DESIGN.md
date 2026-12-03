@@ -226,14 +226,16 @@ round-robin, so consecutive pages land on different dies and program in parallel
 `reloc` (ECC-triggered refresh) and `retire` (program failed) flags.
 
 ### 7.3 Garbage collection
-* **Victim**: blocks flagged for refresh/retire first, otherwise *greedy*
-  (fewest valid pages). A block with no invalid pages is never chosen.
+* **Victim**: blocks flagged for refresh/retire first, otherwise the GC policy's
+  choice (`src/hw/ftl/gc.rs`, [GC.md](GC.md)): *greedy* (fewest valid pages) by
+  default, *cost-benefit* with feature `gc-cost-benefit`. A block with no invalid
+  pages is never chosen.
 * **Relocation**: read each valid page (with ECC), program it via the GC stream,
   update L2P, erase the victim. Reads are issued back-to-back and each program
   starts when its read completes; die/bus timelines produce the overlap.
 * **GC stream** is separate from the host stream (cold data is segregated from
   hot data) and **striped across all dies** so relocation programs run in parallel.
-* **Triggers**
+* **Triggers** (the policy's thresholds; these are the defaults)
   * Background: free blocks `< GC_FREE_HIGH` (= 2·dies+4 = 12). Runs concurrently with host
     I/O; when the pool is low the next job is issued immediately and per-die NAND
     queues provide the back-pressure.

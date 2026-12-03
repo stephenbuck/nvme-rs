@@ -151,39 +151,46 @@ fn format_of_the_kv_namespace_is_permanent_and_format_nvm_leaves_the_keys() {
     });
 }
 
-/// A power cut at any moment of a Store: the drive has the old state, or the old state plus the whole new record; a Store that had
-/// completed is there.
+/// `n` turns of the executor: the cut point of a power loss, counted in polls instead of time.
+async fn turns(n: u32) {
+    for _ in 0..n {
+        embassy_futures::yield_now().await;
+    }
+}
+
+/// A power cut at any point of a Store (the firmware is dropped after `k` turns of the executor; the KV backend keeps what it
+/// committed): the drive has the old state, or the old state plus the whole new record; a Store that had completed is there.
 #[test]
 fn a_power_cut_during_a_store_never_leaves_half_a_record() {
-    let mut saw_old = false;
-    let mut saw_new = false;
-    for x in (0..2_600u64).step_by(40) {
+    let (mut saw_old, mut saw_new) = (false, false);
+    let mut k = 0;
+    loop {
         let ssd = Ssd::new();
         let big = val(99, 10 * PAGE_SIZE + 123);
-        let mut finished = false;
-        run(&ssd, async {
+        let finished = run(&ssd, async {
             ssd.kv_store(b"base", &val(1, 6000)).await.unwrap();
             ssd.kv_store(b"mid", &val(2, 4000)).await.unwrap();
-            match select(ssd.kv_store(b"new", &big), embassy_time::Timer::after_micros(x)).await {
+            ssd.quiesce().await;
+            match select(ssd.kv_store(b"new", &big), turns(k)).await {
                 Either::First(r) => {
                     r.unwrap();
-                    finished = true;
+                    true
                 }
-                Either::Second(()) => {}
+                Either::Second(()) => false, // ... and the power goes
             }
         });
         let ssd = ssd.power_cycle();
         run(&ssd, async {
             let m = dump(&ssd).await;
-            assert_eq!(m[&b"base".to_vec()], val(1, 6000), "cut at {x} us");
-            assert_eq!(m[&b"mid".to_vec()], val(2, 4000), "cut at {x} us");
+            assert_eq!(m[&b"base".to_vec()], val(1, 6000), "cut at turn {k}");
+            assert_eq!(m[&b"mid".to_vec()], val(2, 4000), "cut at turn {k}");
             match m.get(b"new".as_slice()) {
                 Some(v) => {
-                    assert_eq!(v, &big, "cut at {x} us: the record is whole or absent");
+                    assert_eq!(v, &big, "cut at turn {k}: the record is whole or absent");
                     saw_new = true;
                 }
                 None => {
-                    assert!(!finished, "cut at {x} us: a Store that completed is there");
+                    assert!(!finished, "cut at turn {k}: a Store that completed is there");
                     saw_old = true;
                 }
             }
@@ -193,10 +200,15 @@ fn a_power_cut_during_a_store_never_leaves_half_a_record() {
         let ssd = ssd.power_cycle();
         run(&ssd, async {
             let m = dump(&ssd).await;
-            assert_eq!(m[&b"after".to_vec()], b"ok", "cut at {x} us, second power cycle");
+            assert_eq!(m[&b"after".to_vec()], b"ok", "cut at turn {k}, second power cycle");
             assert_eq!(m[&b"base".to_vec()], val(1, 6000));
         });
+        if finished {
+            break; // the Store completed before the cut: every earlier point was tried
+        }
+        k += 1;
+        assert!(k < 10_000, "the Store never completes");
     }
-    assert!(saw_old && saw_new, "the sweep covered both sides of the commit point");
+    assert!(saw_old && saw_new, "the sweep covered both sides of the commit point (cut points 0..={k})");
 }
 

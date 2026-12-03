@@ -68,7 +68,6 @@ fn concurrent_reads_never_see_a_torn_write_when_atomic() {
     });
 }
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn concurrent_reads_can_see_a_torn_write_when_disabled() {
     torn_reads(true, |torn, _| assert!(torn > 0, "with DN = 1 a reader should see a partly stored write"));
@@ -84,6 +83,7 @@ fn torn_reads(dn: bool, check: impl Fn(u32, u32)) {
         assert_eq!(ssd.write(100, N, wb).await, Status::Success);
         pattern(&ssd, wb, N, 0xBB);
         let t = ssd.submit(Op::Write, 100, N, wb).unwrap();
+        // read the blocks over and over while the write is stored
         for _ in 0..40 {
             let b = count(&ssd, 100, N, 0xBB, rb).await;
             if b == 0 || b == N {
@@ -91,7 +91,7 @@ fn torn_reads(dn: bool, check: impl Fn(u32, u32)) {
             } else {
                 torn += 1;
             }
-            embassy_time::Timer::after_micros(7).await;
+            embassy_futures::yield_now().await;
         }
         assert_eq!(ssd.wait(t).await.status, Status::Success);
         assert_eq!(count(&ssd, 100, N, 0xBB, rb).await, N, "the whole write lands");
@@ -99,8 +99,8 @@ fn torn_reads(dn: bool, check: impl Fn(u32, u32)) {
     check(torn, clean);
 }
 
-/// Power lost in the middle of the write: all or nothing when atomic, a mix is possible with DN = 1.
-fn cut_at(dn: bool, delay_us: u64) -> u32 {
+/// Power lost at flash operation `k` of the write: all or nothing when atomic, a mix is possible with DN = 1.
+fn cut_at(dn: bool, k: u32) -> u32 {
     let ssd = Ssd::new();
     let wb = ssd.host_alloc(N as usize * PAGE_SIZE);
     run(&ssd, async {
@@ -108,10 +108,11 @@ fn cut_at(dn: bool, delay_us: u64) -> u32 {
         pattern(&ssd, wb, N, 0xAA);
         assert_eq!(ssd.write(200, N, wb).await, Status::Success);
         ssd.quiesce().await;
-        embassy_time::Timer::after_millis(5).await;
         pattern(&ssd, wb, N, 0xBB);
-        let _t = ssd.submit(Op::Write, 200, N, wb).unwrap();
-        embassy_time::Timer::after_micros(delay_us).await; // ... and the power goes
+        ssd.ftl.get().arm_cut(k); // the k-th program from here is cut short, the later ones never reach the flash
+        let t = ssd.submit(Op::Write, 200, N, wb).unwrap();
+        ssd.wait(t).await;
+        ssd.quiesce().await;
     });
     let ssd = ssd.power_cycle();
     let rb = ssd.host_alloc(N as usize * PAGE_SIZE);
@@ -121,20 +122,19 @@ fn cut_at(dn: bool, delay_us: u64) -> u32 {
 #[test]
 fn power_loss_leaves_all_or_nothing_when_atomic() {
     let mut seen = std::collections::BTreeSet::new();
-    for d in (0..2000).step_by(25) {
-        let new = cut_at(false, d);
-        assert!(new == 0 || new == N, "cut at {d} us left {new} of {N} blocks new");
+    for k in 0..N + 2 {
+        let new = cut_at(false, k);
+        assert!(new == 0 || new == N, "cut at operation {k} left {new} of {N} blocks new");
         seen.insert(new);
     }
     assert_eq!(seen.len(), 2, "the sweep covers before and after the commit: {seen:?}");
 }
 
-#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 #[test]
 fn power_loss_can_tear_a_write_when_disabled() {
     let mut seen = std::collections::BTreeSet::new();
-    for d in (0..2000).step_by(10) {
-        seen.insert(cut_at(true, d));
+    for k in 0..N + 2 {
+        seen.insert(cut_at(true, k));
     }
     assert!(seen.iter().any(|&k| k > 0 && k < N), "no torn result in {seen:?}");
     assert!(seen.contains(&0) && seen.contains(&N));

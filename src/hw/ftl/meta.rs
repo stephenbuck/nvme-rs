@@ -198,7 +198,7 @@ struct Found {
     h: Hdr,
 }
 
-impl<N: NandDriver> Ftl<N> {
+impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
     /// Counters of the metadata layer.
     pub fn meta_stats(&self) -> MetaStats {
         let mut s = self.meta.stats;
@@ -379,7 +379,7 @@ impl<N: NandDriver> Ftl<N> {
 
     /// Checkpoint when enough has been programmed since the last one (bounds the next mount), flush a full journal page.
     pub(super) async fn maybe_checkpoint(&mut self) {
-        if !FTL_META || self.free_blocks <= GC_FREE_MIN || self.grp.is_some() {
+        if !FTL_META || self.free_blocks <= self.gc.fg_threshold() || self.grp.is_some() {
             return;
         }
         if self.meta.since_ckpt >= CKPT_INTERVAL_PAGES || self.meta.jover {
@@ -399,12 +399,13 @@ impl<N: NandDriver> Ftl<N> {
         self.erases_since_wl = 0;
         self.meta = MetaState::new();
         self.reset_write_points();
+        self.gc.reset();
         let mut max_seq = 0u64;
         let mut metas: Vec<usize> = Vec::new();
 
         // 1. classify the blocks by their first page; find the highest sequence number from the last pages
         for gb in 0..TOTAL_BLOCKS {
-            self.blk[gb] = Blk { state: BlkState::Free, reloc: false, retire: false, valid: 0, ruh: NO_RUH, meta: false };
+            self.blk[gb] = Blk { state: BlkState::Free, reloc: false, retire: false, valid: 0, ruh: NO_RUH, meta: false, last_seq: 0 };
             if self.nand.is_bad(gb) {
                 self.blk[gb].state = BlkState::Bad;
                 continue;
@@ -425,6 +426,7 @@ impl<N: NandDriver> Ftl<N> {
             for o in [o0, ot] {
                 if o.programmed && !o.torn {
                     max_seq = max_seq.max(o.seq);
+                    self.blk[gb].last_seq = self.blk[gb].last_seq.max(o.seq); // the block's age for the GC policy
                 }
             }
         }

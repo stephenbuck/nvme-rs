@@ -61,6 +61,11 @@ pub trait Media {
 
     // ---- state the controller reports -------------------------------------------------
     fn free_blocks(&self) -> usize;
+    /// The garbage-collection policy: (name, background GC while fewer blocks than this are free, foreground GC at this many or fewer).
+    /// Media without GC report the drive's defaults.
+    fn gc_info(&self) -> (&'static str, usize, usize) {
+        ("none", crate::config::GC_FREE_HIGH, crate::config::GC_FREE_MIN)
+    }
     /// (min, max, mean) erase count.
     fn erase_spread(&self) -> (u32, u32, u32);
     fn valid_pages(&self) -> u32;
@@ -133,88 +138,91 @@ pub trait Media {
     }
 }
 
-use crate::ftl::Ftl;
+use crate::ftl::{Ftl, GcPolicy};
 use crate::nand_driver::NandDriver;
 
 /// The simulated media: the flash translation layer over the NAND model.
-impl<N: NandDriver + 'static> Media for Ftl<N> {
+impl<N: NandDriver + 'static, G: GcPolicy + 'static> Media for Ftl<N, G> {
     fn backend(&self) -> (&'static str, Option<&'static str>) {
         ("FTL", Some(self.nand.kind()))
     }
     fn read<'a>(&'a mut self, lba: u32, buf: &'a mut [u8]) -> MFut<'a, Result<(), FtlError>> {
-        Box::pin(Ftl::<N>::read(self, lba, buf))
+        Box::pin(Ftl::<N, G>::read(self, lba, buf))
     }
     fn write<'a>(&'a mut self, lba: u32, data: &'a [u8]) -> MFut<'a, Result<(), FtlError>> {
-        Box::pin(Ftl::<N>::write(self, lba, data))
+        Box::pin(Ftl::<N, G>::write(self, lba, data))
     }
     fn write_ruh<'a>(&'a mut self, lba: u32, data: &'a [u8], ruh: usize, first_die: usize, ndies: usize) -> MFut<'a, Result<(), FtlError>> {
-        Box::pin(Ftl::<N>::write_ruh(self, lba, data, ruh, first_die, ndies))
+        Box::pin(Ftl::<N, G>::write_ruh(self, lba, data, ruh, first_die, ndies))
     }
     fn write_die<'a>(&'a mut self, lba: u32, data: &'a [u8], die: usize) -> MFut<'a, Result<(), FtlError>> {
-        Box::pin(Ftl::<N>::write_die(self, lba, data, die))
+        Box::pin(Ftl::<N, G>::write_die(self, lba, data, die))
     }
     fn trim(&mut self, lba: u32) {
-        Ftl::<N>::trim(self, lba)
+        Ftl::<N, G>::trim(self, lba)
     }
     fn peek<'a>(&'a mut self, lba: u32, buf: &'a mut [u8]) -> MFut<'a, ()> {
-        Box::pin(Ftl::<N>::peek(self, lba, buf))
+        Box::pin(Ftl::<N, G>::peek(self, lba, buf))
     }
     fn is_mapped(&self, lba: u32) -> bool {
-        Ftl::<N>::is_mapped(self, lba)
+        Ftl::<N, G>::is_mapped(self, lba)
     }
     fn block_info(&self, gb: usize) -> Option<(u32, bool)> {
-        Ftl::<N>::block_info(self, gb)
+        Ftl::<N, G>::block_info(self, gb)
     }
     fn lookup(&self, lba: u32) -> Option<u32> {
-        Ftl::<N>::lookup(self, lba)
+        Ftl::<N, G>::lookup(self, lba)
     }
     fn block_state(&self, gb: usize) -> Option<(char, u16, bool)> {
-        Ftl::<N>::block_state(self, gb)
+        Ftl::<N, G>::block_state(self, gb)
     }
     fn bg_needed(&self) -> bool {
-        Ftl::<N>::bg_needed(self)
+        Ftl::<N, G>::bg_needed(self)
     }
     fn background(&mut self) -> MFut<'_, bool> {
-        Box::pin(Ftl::<N>::background(self))
+        Box::pin(Ftl::<N, G>::background(self))
     }
     fn format_namespace(&mut self, erase: bool) -> MFut<'_, ()> {
-        Box::pin(Ftl::<N>::format_namespace(self, erase))
+        Box::pin(Ftl::<N, G>::format_namespace(self, erase))
     }
     fn set_wl_params(&mut self, enabled: bool, delta: u32, interval: u32) {
-        Ftl::<N>::set_wl_params(self, enabled, delta, interval)
+        Ftl::<N, G>::set_wl_params(self, enabled, delta, interval)
     }
     fn free_blocks(&self) -> usize {
-        Ftl::<N>::free_blocks(self)
+        Ftl::<N, G>::free_blocks(self)
+    }
+    fn gc_info(&self) -> (&'static str, usize, usize) {
+        Ftl::<N, G>::gc_info(self)
     }
     fn erase_spread(&self) -> (u32, u32, u32) {
-        Ftl::<N>::erase_spread(self)
+        Ftl::<N, G>::erase_spread(self)
     }
     fn valid_pages(&self) -> u32 {
-        Ftl::<N>::valid_pages(self)
+        Ftl::<N, G>::valid_pages(self)
     }
     fn fdp_configure(&mut self, mode: Option<bool>) {
-        Ftl::<N>::fdp_configure(self, mode)
+        Ftl::<N, G>::fdp_configure(self, mode)
     }
     fn fdp_mode(&self) -> Option<bool> {
-        Ftl::<N>::fdp_mode(self)
+        Ftl::<N, G>::fdp_mode(self)
     }
     fn ruh_update(&mut self, ruh: usize, first_die: usize, ndies: usize) -> bool {
-        Ftl::<N>::ruh_update(self, ruh, first_die, ndies)
+        Ftl::<N, G>::ruh_update(self, ruh, first_die, ndies)
     }
     fn ruh_available(&self, ruh: usize, first_die: usize, ndies: usize) -> u64 {
-        Ftl::<N>::ruh_available(self, ruh, first_die, ndies)
+        Ftl::<N, G>::ruh_available(self, ruh, first_die, ndies)
     }
     fn ruh_pages(&self, ruh: usize) -> u64 {
-        Ftl::<N>::ruh_pages(self, ruh)
+        Ftl::<N, G>::ruh_pages(self, ruh)
     }
     fn ruh_blocks(&self, ruh: usize) -> usize {
-        Ftl::<N>::ruh_blocks(self, ruh)
+        Ftl::<N, G>::ruh_blocks(self, ruh)
     }
     fn stats(&self) -> &FtlStats {
         &self.stats
     }
     fn stats_reset(&mut self) {
-        Ftl::<N>::stats_reset(self)
+        Ftl::<N, G>::stats_reset(self)
     }
     fn nand_stats(&self) -> &NandStats {
         self.nand.stats()
@@ -226,22 +234,22 @@ impl<N: NandDriver + 'static> Media for Ftl<N> {
         AnyMedia::other((*self).power_cycled())
     }
     fn flush_meta(&mut self) -> MFut<'_, Result<(), FtlError>> {
-        Box::pin(Ftl::<N>::flush_meta(self))
+        Box::pin(Ftl::<N, G>::flush_meta(self))
     }
     fn checkpoint(&mut self) -> MFut<'_, Result<(), FtlError>> {
-        Box::pin(Ftl::<N>::checkpoint(self))
+        Box::pin(Ftl::<N, G>::checkpoint(self))
     }
     fn meta_stats(&self) -> MetaStats {
-        Ftl::<N>::meta_stats(self)
+        Ftl::<N, G>::meta_stats(self)
     }
     fn begin_group(&mut self, n: usize) {
-        Ftl::<N>::begin_group(self, n)
+        Ftl::<N, G>::begin_group(self, n)
     }
     fn end_group(&mut self) {
-        Ftl::<N>::end_group(self)
+        Ftl::<N, G>::end_group(self)
     }
     fn mount_stats(&self) -> MountStats {
-        Ftl::<N>::mount_stats(self)
+        Ftl::<N, G>::mount_stats(self)
     }
     fn inject_read_errors(&mut self, ppn: u32, bits: u16) {
         self.nand.inject_read_errors(ppn, bits)
@@ -260,13 +268,13 @@ impl<N: NandDriver + 'static> Media for Ftl<N> {
     }
 }
 
-impl<N: NandDriver> Ftl<N> {
+impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
     /// Power cycle: what is on the flash survives, the mapping is rebuilt from it.
     pub fn power_cycled(self) -> Self {
-        let mut nand = self.into_nand();
+        let (mut nand, gc) = self.into_parts();
         // power is lost: an armed cut tore its operation and the later ones never reached the cells
         nand.power_cut();
-        let mut ftl = Ftl::new(nand);
+        let mut ftl = Ftl::with_gc(nand, gc);
         ftl.rebuild();
         ftl
     }
@@ -392,6 +400,9 @@ impl AnyMedia {
     }
     pub fn free_blocks(&self) -> usize {
         each!(self, m => m.free_blocks())
+    }
+    pub fn gc_info(&self) -> (&'static str, usize, usize) {
+        each!(self, m => m.gc_info())
     }
     pub fn erase_spread(&self) -> (u32, u32, u32) {
         each!(self, m => m.erase_spread())
@@ -519,6 +530,9 @@ impl Media for AnyMedia {
     fn free_blocks(&self) -> usize {
         AnyMedia::free_blocks(self)
     }
+    fn gc_info(&self) -> (&'static str, usize, usize) {
+        AnyMedia::gc_info(self)
+    }
     fn erase_spread(&self) -> (u32, u32, u32) {
         AnyMedia::erase_spread(self)
     }
@@ -613,6 +627,8 @@ pub struct MediaCell {
     waiters: RefCell<Vec<Waker>>,
     /// The figures SMART, the log pages and telemetry report, as they were the last time the media was free: they stay available while an operation is in flight.
     summary: Cell<Summary>,
+    /// How many times `lock()` was granted: lets a writer see that another operation used the media in the meantime.
+    grants: Cell<u64>,
 }
 
 /// What the reporting paths read without taking the media.
@@ -633,7 +649,12 @@ pub struct MediaGuard<'a> {
 
 impl MediaCell {
     pub fn new(media: AnyMedia) -> Self {
-        MediaCell { inner: RefCell::new(media), waiters: RefCell::new(Vec::new()), summary: Cell::new(Summary::default()) }
+        MediaCell { inner: RefCell::new(media), waiters: RefCell::new(Vec::new()), summary: Cell::new(Summary::default()), grants: Cell::new(0) }
+    }
+
+    /// How many times `lock()` has been granted so far.
+    pub fn grants(&self) -> u64 {
+        self.grants.get()
     }
 
     /// Wait for exclusive access.
@@ -691,7 +712,10 @@ impl<'a> Future for LockFuture<'a> {
     type Output = MediaGuard<'a>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<MediaGuard<'a>> {
         match self.cell.try_get() {
-            Some(g) => Poll::Ready(g),
+            Some(g) => {
+                self.cell.grants.set(self.cell.grants.get() + 1);
+                Poll::Ready(g)
+            }
             None => {
                 let mut w = self.cell.waiters.borrow_mut();
                 if !w.iter().any(|x| x.will_wake(cx.waker())) {

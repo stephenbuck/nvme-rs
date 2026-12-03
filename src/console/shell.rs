@@ -3051,7 +3051,8 @@ impl Ssd {
         if PLANES > 1 {
             w!(o, "{PLANES} planes per die: writes are striped over {NUM_LANES} lanes (die, plane)\n");
         }
-        w!(o, "free blocks {}  background GC below {GC_FREE_HIGH} (wanted now: {})  foreground GC at {GC_FREE_MIN} or fewer\n", ftl.free_blocks(), ftl.bg_needed());
+        let (pol, bg, fg) = ftl.gc_info();
+        w!(o, "GC policy {pol}  free blocks {}  background GC below {bg} (wanted now: {})  foreground GC at {fg} or fewer\n", ftl.free_blocks(), ftl.bg_needed());
         let mut victim: Option<(usize, u16)> = None;
         let mut gone = false;
         for die in 0..NUM_DIES {
@@ -4211,7 +4212,8 @@ impl Ssd {
         }
         let Some(f) = self.ftl.try_get() else { return o.push_str("media busy (a flash operation is in flight): try again\n") };
         let s = f.stats();
-        w!(o, "free blocks {} (background GC below {}, foreground at {})  background wanted: {}\n", f.free_blocks(), GC_FREE_HIGH, GC_FREE_MIN, f.bg_needed());
+        let (pol, bg, fg) = f.gc_info();
+        w!(o, "GC policy {pol}  free blocks {} (background GC below {bg}, foreground at {fg})  background wanted: {}\n", f.free_blocks(), f.bg_needed());
         w!(o, "GC runs {}  pages moved {}  foreground stalls {}\n", s.gc_runs, s.gc_pages_moved, s.fg_gc_stalls);
         w!(o, "wear levelling runs {}  pages moved {}\n", s.wl_runs, s.wl_pages_moved);
         w!(o, "program failures {}  blocks retired {}  refresh flagged {}  lost pages {}\n", s.program_failures, s.blocks_retired, s.refresh_flagged, s.lost_pages);

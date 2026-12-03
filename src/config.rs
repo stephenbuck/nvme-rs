@@ -274,8 +274,6 @@ pub const CTRL_RESET_NS: u64 = model(5_000_000); // controller reset, after the 
 pub const AWUN_BLOCKS: usize = MAX_XFER_BLOCKS;
 /// Largest write that survives a power loss all-or-nothing (AWUPF / NAWUPF).
 pub const AWUPF_BLOCKS: usize = 1;
-/// With Write Atomicity Normal disabled (DN = 1) a write is stored block by block with this gap in between.
-pub const NONATOMIC_GAP_NS: u64 = model(20_000);
 
 // ---- Device Self-test (see selftest.rs) ----
 pub const SELFTEST_SEG_NS: u64 = model(5_000_000); // each of the fixed segments

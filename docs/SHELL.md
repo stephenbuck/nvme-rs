@@ -143,7 +143,7 @@ the extended commands in `src/console/shell.rs`, tests `tests/shell_ext_tests.rs
 | `nand` | the media backend (FTL or RAM disk) and the NAND driver under it (simulated, file image, NOR, flash controller), and the geometry |
 | `nandctl` | flash controller counters: page reads, programs, erases, ECC corrected pages and bits, read retries, uncorrectable pages, failed programs and erases, bad blocks (totals; the model keeps no per-die ECC counters or read levels) |
 | `heap [mark \| reset]` | allocations, frees, live and peak bytes, allocations since `heap mark`. Needs the global allocator wrapped in `heapstat::Counting`; otherwise it says so |
-| `gcstat` | free / open / full / bad blocks per die, GC thresholds and whether background GC is wanted, the cheapest victim block, write amplification |
+| `gcstat` | free / open / full / bad blocks per die, the GC policy and its thresholds and whether background GC is wanted, the cheapest victim block, write amplification |
 | `qd` | queue sizes, outstanding and tracked in-flight commands per queue, the oldest one, PRP pool pages free |
 | `ctl` | every controller of the subsystem: kind, attached namespaces, ANA state per group; queue counts of this one |
 | `events` | queued asynchronous events (type, info, log page), requests waiting, masked types |

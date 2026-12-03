@@ -840,7 +840,7 @@ impl Ssd {
             };
             for i in 0..if status == Status::Success { n } else { 0 } {
                 if tearing && i > 0 {
-                    sleep_ns(NONATOMIC_GAP_NS).await;
+                    self.let_others_in().await; // block by block: other commands (and a power loss) come in between
                 }
                 let lba = sqe.lba as u32 + i as u32;
                 let off = self.buf_off(id) + i * PAGE_SIZE;
@@ -884,6 +884,18 @@ impl Ssd {
         }
         self.fw.writes_in_flight.set(self.fw.writes_in_flight.get() - 1);
         (status, t_ok)
+    }
+
+    /// Between two blocks of a non-atomic write (Write Atomicity Normal DN = 1): wait until another command has used the media, or no other
+    /// command is in flight, so what runs concurrently does see the write half stored.  Bounded, for a command that never reaches the media.
+    async fn let_others_in(&self) {
+        let g0 = self.ftl.grants();
+        for _ in 0..1024 {
+            embassy_futures::yield_now().await;
+            if self.ftl.grants() != g0 || self.fw.sub_inflight.get() <= 1 {
+                return;
+            }
+        }
     }
 
     // ---- completion ------------------------------------------------------------
@@ -954,13 +966,13 @@ impl Ssd {
             loop {
                 let (needed, urgent) = {
                     let f = self.ftl.lock().await;
-                    (f.bg_needed(), f.free_blocks() < GC_FREE_HIGH)
+                    (f.bg_needed(), f.free_blocks() < f.gc_info().1)
                 };
                 if !needed {
                     break;
                 }
                 // Non-urgent work (wear leveling, refresh) yields to host I/O.
-                // GC is urgent once the pool drops below GC_FREE_HIGH: it then
+                // GC is urgent once the pool drops below the policy's background threshold: it then
                 // runs concurrently with host traffic so blocking foreground
                 // GC stays rare.
                 if self.fw.inflight.get() > 0 && !urgent {

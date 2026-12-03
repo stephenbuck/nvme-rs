@@ -23,7 +23,9 @@ use crate::config::*;
 use crate::nand::*;
 use crate::nand_driver::NandDriver;
 
+pub mod gc;
 mod meta;
+pub use gc::{BlockInfo, BlockView, CostBenefit, DefaultGc, GcPolicy, Greedy};
 pub use meta::{MetaStats, MountStats, JREC_PER_PAGE, META_LBA};
 use meta::MetaState;
 
@@ -43,6 +45,7 @@ struct Blk {
     valid: u16,   // number of valid pages
     ruh: u8,      // reclaim unit handle the block was opened for (`NO_RUH` = not placed by FDP)
     meta: bool,   // holds checkpoint / journal pages (`meta.rs`): never garbage collected
+    last_seq: u64, // write sequence number of the last program into the block (its age, for the GC policy)
 }
 
 /// The die of a lane: lanes go round the dies first, so neighbouring writes use different dies (and channels), then the next plane.
@@ -113,7 +116,8 @@ pub struct FtlStats {
     pub refresh_flagged: u64,
 }
 
-pub struct Ftl<N: NandDriver = Nand> {
+/// The FTL over NAND driver `N`, collecting garbage with policy `G` (`gc.rs`).
+pub struct Ftl<N: NandDriver = Nand, G: GcPolicy = DefaultGc> {
     /// The NAND driver this FTL manages (public for inspection).
     pub nand: N,
     l2p: L2p,
@@ -141,6 +145,8 @@ pub struct Ftl<N: NandDriver = Nand> {
     erases_since_wl: u32,
     pub stats: FtlStats,
     meta: MetaState,
+    /// Chooses GC victims and the GC thresholds.
+    gc: G,
     /// When the last program issued so far completes.  A block is erased, and a checkpoint committed, only after this time: an old copy
 
     /// An atomic multi-block host write in progress: (group id, index of the next page, pages in the group).  Its pages are tagged in the
@@ -149,14 +155,21 @@ pub struct Ftl<N: NandDriver = Nand> {
 }
 
 impl<N: NandDriver> Ftl<N> {
-    /// Take ownership of a NAND driver and format it (all good blocks free).
+    /// Take ownership of a NAND driver and format it (all good blocks free), with the default GC policy.
     pub fn new(nand: N) -> Self {
+        Ftl::with_gc(nand, DefaultGc::default())
+    }
+}
+
+impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
+    /// Take ownership of a NAND driver and format it (all good blocks free), collecting garbage with policy `gc`.
+    pub fn with_gc(nand: N, gc: G) -> Self {
         let mut f = Ftl {
             nand,
             l2p: L2p::new(FTL_LBAS),
             page_valid: BitSet::new(TOTAL_PAGES),
             bounce: vec![0u8; PAGE_SIZE].into_boxed_slice(),
-            blk: vec![Blk { state: BlkState::Free, reloc: false, retire: false, valid: 0, ruh: NO_RUH, meta: false }; TOTAL_BLOCKS],
+            blk: vec![Blk { state: BlkState::Free, reloc: false, retire: false, valid: 0, ruh: NO_RUH, meta: false, last_seq: 0 }; TOTAL_BLOCKS],
             free_blocks: 0,
             wp_host: [Wp::NONE; NUM_LANES],
             wp_gc: [Wp::NONE; NUM_LANES],
@@ -175,6 +188,7 @@ impl<N: NandDriver> Ftl<N> {
             erases_since_wl: 0,
             stats: FtlStats::default(),
             meta: MetaState::new(),
+            gc,
             grp: None,
         };
         f.format();
@@ -185,6 +199,21 @@ impl<N: NandDriver> Ftl<N> {
     /// survives, all FTL RAM state is dropped).
     pub fn into_nand(self) -> N {
         self.nand
+    }
+
+    /// The NAND array and the GC policy (a power cycle keeps the policy; its state is reset at mount).
+    pub fn into_parts(self) -> (N, G) {
+        (self.nand, self.gc)
+    }
+
+    /// The GC policy.
+    pub fn gc_policy(&self) -> &G {
+        &self.gc
+    }
+
+    /// The GC policy's name and thresholds: (name, background below, foreground at or below).
+    pub fn gc_info(&self) -> (&'static str, usize, usize) {
+        (self.gc.name(), self.gc.bg_threshold(), self.gc.fg_threshold())
     }
 
     /// Fresh drive: empty mapping, every good block free.
@@ -201,6 +230,7 @@ impl<N: NandDriver> Ftl<N> {
                 valid: 0,
                 ruh: NO_RUH,
                 meta: false,
+                last_seq: 0,
             };
             if !bad {
                 self.free_blocks += 1;
@@ -214,6 +244,7 @@ impl<N: NandDriver> Ftl<N> {
         self.gc_rr = 0;
         self.erases_since_wl = 0;
         self.stats = FtlStats::default();
+        self.gc.reset();
     }
 
     fn reset_write_points(&mut self) {
@@ -294,6 +325,7 @@ impl<N: NandDriver> Ftl<N> {
         self.blk[g].state = BlkState::Open;
         self.blk[g].valid = 0;
         self.blk[g].ruh = NO_RUH;
+        self.blk[g].last_seq = self.seq_counter;
         self.free_blocks -= 1;
         Some(g)
     }
@@ -378,6 +410,7 @@ impl<N: NandDriver> Ftl<N> {
                 self.l2p.set(lba as usize, Some(ppn));
                 self.page_valid.insert(ppn);
                 self.blk[gb].valid += 1;
+                self.blk[gb].last_seq = seq;
                 self.meta.since_ckpt += 1;
                 self.wp_advance(s);
                 return Ok(());
@@ -460,28 +493,15 @@ impl<N: NandDriver> Ftl<N> {
         (true, moved)
     }
 
-    /// Victim policy: flagged (refresh/retire) blocks first, else greedy
-    /// (fewest valid pages).  A block with no invalid pages is never chosen.
-    fn pick_victim(&self) -> Option<usize> {
-        let mut best: Option<usize> = None;
-        let mut best_v = PAGES_PER_BLOCK + 1;
-        for gb in 0..TOTAL_BLOCKS {
-            let b = &self.blk[gb];
-            if b.state != BlkState::Full || b.meta {
-                continue;
-            }
-            if b.reloc || b.retire {
-                return Some(gb);
-            }
-            if (b.valid as usize) < best_v {
-                best = Some(gb);
-                best_v = b.valid as usize;
-            }
+    /// The next GC victim: a block flagged for refresh or retirement first (data safety: not the policy's choice), else the policy's
+    /// pick among the candidates (`gc.rs`).  A pick that is not a candidate is ignored.
+    fn pick_victim(&mut self) -> Option<usize> {
+        if let Some(gb) = self.blk.iter().position(|b| b.state == BlkState::Full && !b.meta && (b.reloc || b.retire)) {
+            return Some(gb);
         }
-        if best.is_some() && best_v >= PAGES_PER_BLOCK {
-            return None; // nothing to gain
-        }
-        best
+        let view = BlockView { blk: &self.blk, seq_now: self.seq_counter };
+        let v = self.gc.pick_victim(&view)?;
+        view.candidate(v).map(|_| v)
     }
 
     /// One GC job.  `true` on success, `false` if nothing to do or
@@ -539,12 +559,12 @@ impl<N: NandDriver> Ftl<N> {
 
     /// Is any background work pending (GC pool low, flagged block, WL)?
     pub fn bg_needed(&self) -> bool {
-        self.free_blocks < GC_FREE_HIGH || self.has_flagged() || self.wl_candidate().is_some()
+        self.free_blocks < self.gc.bg_threshold() || self.has_flagged() || self.wl_candidate().is_some()
     }
 
     /// One unit of background work.  `true` if work was done.
     pub async fn background(&mut self) -> bool {
-        if self.free_blocks < GC_FREE_HIGH || self.has_flagged() {
+        if self.free_blocks < self.gc.bg_threshold() || self.has_flagged() {
             self.gc_one().await
         } else {
             self.wl_one().await
@@ -587,7 +607,7 @@ impl<N: NandDriver> Ftl<N> {
 
     async fn foreground_gc(&mut self) {
         let mut guard = 0;
-        while self.free_blocks <= GC_FREE_MIN && guard < 8 {
+        while self.free_blocks <= self.gc.fg_threshold() && guard < 8 {
             guard += 1;
             if !self.gc_one().await {
                 break;
@@ -812,7 +832,7 @@ impl L2p {
 
 // ---- Flexible Data Placement ---------------------------------------------------------------------------------------
 
-impl<N: NandDriver> Ftl<N> {
+impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
     /// Switch FDP on (`Some(persistently_isolated)`) or off.  Open write points are closed; data stays where it is.
     pub fn fdp_configure(&mut self, mode: Option<bool>) {
         self.close_all_write_points();

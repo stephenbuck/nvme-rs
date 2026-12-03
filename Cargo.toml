@@ -77,6 +77,9 @@ kv = []
 kv-redb-file = ["kv", "std", "dep:redb"]
 kv-redb-mem = ["kv", "dep:redb"]
 kv-stub = ["kv"]
+# Garbage-collection victim policy of the FTL (`src/hw/ftl/gc.rs`, docs/GC.md): greedy (fewest valid pages) by default;
+# `gc-cost-benefit` makes the LFS cost-benefit rule the default instead.
+gc-cost-benefit = []
 # NVMe Computational Storage (NSID 2 Compute, NSID 3 SLM; Load Program, Program Activation, Memory Range Set
 # Management, Execute Program; the eBPF program type).  Off: the namespaces, commands and log pages are
 # absent at run time (the shared DMA helpers in src/cmdset/cs/compute.rs stay compiled).
@@ -289,6 +292,11 @@ lms-signature = "=0.1.0-rc.2"
 signature = "3.0.0-rc.10"
 getrandom = { version = "0.4", features = ["sys_rng"] }
 hybrid-array = "0.4"
+
+[[test]]
+name = "gc_policy_tests"
+path = "tests/gc_policy_tests.rs"
+required-features = ["sim"]
 
 [[test]]
 name = "ssd_tests"

@@ -7,13 +7,14 @@
   * DN = 0 (default): a Write command is stored in one step without yielding. Other commands (reads, compares, ...) see all
     of it or none of it, and a power loss leaves all of it or none of it (the write is stored the moment the firmware
     commits it; before that it has no effect).
-  * DN = 1: blocks of a multi-block Write are stored one at a time, `NONATOMIC_GAP_NS` (20 us) apart. A concurrent read can
+  * DN = 1: blocks of a multi-block Write are stored one at a time, yielding to the other tasks in between. A concurrent read can
     see some blocks new and some old, and a power loss in the middle leaves a prefix of the write. A one-block Write is
     never torn (hence AWUPF = 1 block).
 * Applies to Write. Write Zeroes, Copy and Dataset Management are not split under DN = 1.
 
-Gap: the "power loss" is dropping the firmware future, as everywhere else in this crate; the NAND model stores data when the
-program is issued, so a real device's torn *page* (a program interrupted inside one block) is not modelled.
+The tests cut the power at the k-th flash operation of the write (`Media::arm_cut`): that program is torn, the later ones are undone,
+then the drive is power-cycled.  With DN = 0 mount drops the incomplete write group (all or nothing); with DN = 1 the blocks before the
+cut stay.
 
 Tests: `tests/atomicity_tests.rs`.
 
