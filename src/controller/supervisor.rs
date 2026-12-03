@@ -33,6 +33,7 @@ use core::cell::Cell;
 pub use embassy_supervisor::{supervisor_graph, Aborted, Mode, NodeFault, Supervisor, TaskNode};
 
 use crate::adc::{AdcChannel, AdcConfig};
+#[cfg(feature = "led")]
 use crate::led::{set_lit, OutputPin};
 use crate::nor::NorFlash;
 use crate::system::Ssd;
@@ -130,6 +131,7 @@ pub async fn adc_worker<A: AdcChannel>(node: &'static TaskNode, ssd: &'static Ss
     let _ = node.run_cancellable_acked(ssd.adc_loop(adc, cfg)).await;
 }
 
+#[cfg(feature = "led")]
 /// Activity LED; switched off when it stops.
 pub async fn led_worker<P: OutputPin>(node: &'static TaskNode, ssd: &'static Ssd, pin: &mut P, active_low: bool) {
     node.set_ready();
@@ -137,6 +139,7 @@ pub async fn led_worker<P: OutputPin>(node: &'static TaskNode, ssd: &'static Ssd
     led_off(pin, active_low);
 }
 
+#[cfg(feature = "led")]
 /// Status LED; switched off when it stops.
 pub async fn status_led_worker<P: OutputPin>(node: &'static TaskNode, ssd: &'static Ssd, pin: &mut P, active_low: bool) {
     node.set_ready();
@@ -144,6 +147,7 @@ pub async fn status_led_worker<P: OutputPin>(node: &'static TaskNode, ssd: &'sta
     led_off(pin, active_low);
 }
 
+#[cfg(feature = "led")]
 fn led_off<P: OutputPin>(pin: &mut P, active_low: bool) {
     set_lit(pin, false, active_low);
 }

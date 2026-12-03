@@ -296,6 +296,7 @@ fn power_cycle_with_other_controllers_attached() {
 
 // ---- Streams, FDP and zones belong to the subsystem, not to one controller ---------------------------
 
+#[cfg(feature = "streams")]
 #[test]
 fn streams_allocated_through_one_controller_are_the_namespaces() {
     let (a, b) = pair();

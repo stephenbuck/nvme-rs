@@ -1,6 +1,7 @@
 //! The NVMe/TCP discovery controller.
 //!
 //! Run:  cargo test --release --features sim,tcp --test nvmf_discovery_tests
+#![cfg(all(feature = "sim", feature = "tcp"))]
 
 use nvme_rs::nvmetcp::Digests;
 use nvme_rs::discovery::*;

@@ -186,6 +186,7 @@ fn disable_is_a_controller_reset() {
         assert_eq!(ssd.write(5, 1, hb).await, Status::Success);
         ssd.quiesce().await;
         // state a reset takes away
+        #[cfg(feature = "coalescing")]
         assert!(ssd.set_feature(FID_IRQ_COALESCING, 0x0105).await.status.is_success());
         ssd.vendor_register_feature(0xC7, 11, None).unwrap();
         assert!(ssd.set_feature(0xC7, 99).await.status.is_success());

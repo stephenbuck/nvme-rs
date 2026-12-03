@@ -1,6 +1,7 @@
 //! NVMe/TCP in-band authentication (DH-HMAC-CHAP, SHA-256, NULL group) and the `fabrics auth` shell commands.
 //!
 //! Run:  cargo test --release --features sim,shell,tcp --test nvmf_auth_tests
+#![cfg(all(feature = "sim", feature = "shell", feature = "tcp"))]
 
 use nvme_rs::nvmetcp::Digests;
 use nvme_rs::auth::{self, response};

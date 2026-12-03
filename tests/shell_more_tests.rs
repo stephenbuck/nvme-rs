@@ -87,6 +87,7 @@ fn nswp_pi_opal_virt_and_streams_views() {
         assert!(ssd.shell_exec("pi").await.to_string().contains("LBAF"));
         assert!(ssd.shell_exec("opal").await.to_string().contains("Opal locking SP"));
         assert!(ssd.shell_exec("virt").await.to_string().contains("secondary 1"));
+        #[cfg(feature = "streams")]
         assert!(ssd.shell_exec("streams").await.to_string().contains("Streams: disabled"));
         assert!(ssd.shell_exec("zrwa").await.to_string().contains("no zone has"));
     });

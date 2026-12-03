@@ -1,6 +1,7 @@
 //! The shell's `fabrics` and `tcp` commands.
 //!
 //! Run:  cargo test --release --features sim,shell,tcp --test shell_tcp_tests
+#![cfg(all(feature = "sim", feature = "shell", feature = "tcp"))]
 
 use nvme_rs::nvmetcp::Digests;
 use nvme_rs::{sim, Ssd};

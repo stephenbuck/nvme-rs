@@ -1,6 +1,7 @@
 //! The real TCP listener: a blocking socket client talks NVMe/TCP to the model through `TcpBridge`.
 //!
 //! Run:  cargo test --release --features sim,tcp --test nvmf_net_tests
+#![cfg(all(feature = "sim", feature = "tcp"))]
 
 use embassy_futures::select::select;
 use embassy_time::Timer;

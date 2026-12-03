@@ -37,6 +37,7 @@ pub const fn fid_enabled(fid: u8) -> bool {
         crate::thermal::FID_HCTM => cfg!(feature = "hctm"),
         crate::power::FID_APST => cfg!(feature = "apst"),
         crate::ratelimit::FID_RATE_LIMIT => cfg!(feature = "ratelimit"),
+        FID_IRQ_COALESCING => cfg!(feature = "coalescing"),
         crate::errrec::FID_LBA_RANGE_TYPE | crate::errrec::FID_ERROR_RECOVERY | crate::errrec::FID_READ_RECOVERY_LEVEL => cfg!(feature = "errrec"),
         #[cfg(feature = "fdp")]
         f if crate::fdp::is_fdp_fid(f) => true,

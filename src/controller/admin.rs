@@ -45,7 +45,9 @@ use crate::fw::Rm;
 use crate::nvme::*;
 use crate::ns::ns_managed;
 use crate::system::Ssd;
-use crate::time::{now_ns, sleep_ns, sleep_until_ns};
+use crate::time::{now_ns, sleep_ns};
+#[cfg(feature = "coalescing")]
+use crate::time::sleep_until_ns;
 use crate::types::*;
 use crate::eg_event::FID_EG_EVENT_CONFIG;
 use crate::iocs_profile::FID_IOCS_PROFILE;
@@ -365,8 +367,11 @@ pub struct NvmeCtl {
     pub(crate) aer_events: RefCell<Vec<u32>>,         // events waiting for an AER command
     aer_masked: Cell<u8>,                  // event types masked until their log is read
 
+    #[cfg(feature = "coalescing")]
     irq_pending: RefCell<Vec<(Cqe, u64, u16)>>, // completions held by interrupt coalescing
+    #[cfg(feature = "coalescing")]
     irq_deadline: Cell<u64>,
+    #[cfg(feature = "coalescing")]
     irq_kick: Signal<Rm, ()>,
     format_busy: Cell<bool>,
     /// Formats running on any controller of the subsystem (`Subsystem::fmt_active`).
@@ -403,6 +408,7 @@ pub struct NvmeCtl {
     /// MSI-X capability (see `msix.rs`).
     pub(crate) msix: crate::msix::MsixState,
     /// I/O rate limits (see `ratelimit.rs`).
+    #[cfg(feature = "ratelimit")]
     pub(crate) rate: crate::ratelimit::RateState,
     pub(crate) dbbuf: crate::dbbuf::DbBuf,
     pub(crate) arb: crate::arb::Arb,
@@ -494,8 +500,11 @@ impl NvmeCtl {
             aer_waiting: RefCell::new(Vec::new()),
             aer_events: RefCell::new(Vec::with_capacity(16)),
             aer_masked: Cell::new(0),
+            #[cfg(feature = "coalescing")]
             irq_pending: RefCell::new(Vec::new()),
+            #[cfg(feature = "coalescing")]
             irq_deadline: Cell::new(0),
+            #[cfg(feature = "coalescing")]
             irq_kick: Signal::new(),
             format_busy: Cell::new(false),
             fmt_shared: sub.fmt_active.clone(),
@@ -510,6 +519,7 @@ impl NvmeCtl {
             qmax: Cell::new(MAX_IO_QUEUES as u16),
             virt: crate::virt::VirtState::new(),
             msix: crate::msix::MsixState::new(),
+            #[cfg(feature = "ratelimit")]
             rate: crate::ratelimit::RateState::new(),
             dbbuf: crate::dbbuf::DbBuf::new(),
             arb: crate::arb::Arb::new(),
@@ -679,7 +689,9 @@ impl Ssd {
             OP_GET_FEATURES if (cmd.cdw10 & 0xFF) as u8 == FID_IRQ_VECTOR_CONFIG => self.admin_get_ivc(&cmd),
             crate::dbbuf::OP_DBBUF_CONFIG => self.admin_dbbuf_config(&cmd),
             crate::lbastatus::OP_GET_LBA_STATUS => self.admin_get_lba_status(&cmd).await,
+            #[cfg(feature = "ratelimit")]
             OP_SET_FEATURES if (cmd.cdw10 & 0xFF) as u8 == crate::ratelimit::FID_RATE_LIMIT => self.admin_set_rate_limit(&cmd).await,
+            #[cfg(feature = "ratelimit")]
             OP_GET_FEATURES if (cmd.cdw10 & 0xFF) as u8 == crate::ratelimit::FID_RATE_LIMIT => self.admin_get_rate_limit(&cmd).await,
             OP_CROSS_CONTROLLER_RESET => self.admin_cross_reset(&cmd),
             OP_VIRT_MGMT => self.admin_virt_mgmt(&cmd),
@@ -1924,7 +1936,27 @@ impl Ssd {
         self.deliver_completion_iv(cqe, submit_ns, tag);
     }
 
+    /// Completion path after the interrupt mask, without coalescing: straight to the host.
+    #[cfg(not(feature = "coalescing"))]
+    pub(crate) fn deliver_completion_iv(&self, cqe: Cqe, submit_ns: u64, tag: u16) {
+        self.led.kick();
+        self.dbbuf_cq_post(cqe.cid, false);
+        self.host.complete(Cqe { latency_ns: now_ns() - submit_ns, ..cqe });
+        self.msix_fire(tag);
+    }
+
+    /// Without coalescing nothing is held.
+    #[cfg(not(feature = "coalescing"))]
+    pub(crate) fn flush_irq(&self) {}
+
+    /// Without coalescing there is no timer: never finishes.
+    #[cfg(not(feature = "coalescing"))]
+    pub async fn irq_coalescer(&self) -> Infallible {
+        core::future::pending().await
+    }
+
     /// Completion path after the interrupt mask (coalescing, then the host).
+    #[cfg(feature = "coalescing")]
     pub(crate) fn deliver_completion_iv(&self, cqe: Cqe, submit_ns: u64, tag: u16) {
         self.led.kick();
         let (thr, time) = {
@@ -1955,6 +1987,7 @@ impl Ssd {
     }
 
     /// Raise the (single) interrupt for everything held so far.
+    #[cfg(feature = "coalescing")]
     pub(crate) fn flush_irq(&self) {
         let mut items = core::mem::take(&mut *self.nvme.irq_pending.borrow_mut());
         let now = now_ns();
@@ -1978,6 +2011,7 @@ impl Ssd {
     }
 
     /// Fires the coalescing timer: flush when the aggregation time expires.
+    #[cfg(feature = "coalescing")]
     pub async fn irq_coalescer(&self) -> Infallible {
         loop {
             self.nvme.irq_kick.wait().await;

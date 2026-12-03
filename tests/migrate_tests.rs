@@ -274,6 +274,7 @@ fn features_queues_timestamp_keep_alive_and_apst_follow_the_state() {
     run2(&a, &b, async {
         // configure the source
         assert!(a.set_feature(FID_ARBITRATION, 0x0000_0707).await.status.is_success());
+        #[cfg(feature = "coalescing")]
         assert!(a.set_feature(FID_IRQ_COALESCING, 0x0204).await.status.is_success());
         assert!(a.set_feature(FID_ASYNC_EVENT_CFG, 0x1F).await.status.is_success());
         assert!(a.set_feature(FID_VOLATILE_WC, 0).await.status.is_success());

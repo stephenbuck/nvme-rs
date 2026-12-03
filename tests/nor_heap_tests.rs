@@ -131,7 +131,9 @@ fn nor_processing_stays_off_the_heap() {
             let before = ssd.nor_stats().store.rotations;
             m!(format!("{pass}: 600 saves (log rotation)"), async {
                 for i in 0..600u32 {
-                    let c = ssd.admin(AdminCmd::set_features(FID_IRQ_COALESCING, i & 0x7F7F, true)).await;
+                    // a saveable feature with many values (Arbitration's AB field when coalescing is compiled out)
+                    let (fid, v) = if cfg!(feature = "coalescing") { (FID_IRQ_COALESCING, i & 0x7F7F) } else { (FID_ARBITRATION, i & 7) };
+                    let c = ssd.admin(AdminCmd::set_features(fid, v, true)).await;
                     assert!(c.status.is_success());
                 }
             });

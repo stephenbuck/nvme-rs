@@ -462,6 +462,7 @@ impl Ssd {
         }
         self.led.kick();
         self.ps_wait_awake().await;
+        #[cfg(feature = "ratelimit")]
         self.rate_admit(&sqe).await;
         self.thermal_note_command();
         // A Format NVM in progress holds off new I/O (checked and counted with no

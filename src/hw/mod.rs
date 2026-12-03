@@ -1,7 +1,27 @@
 //! Device models: media, DMA engine, sensors, LEDs, PCIe, memory buffers, fuses.
 
 pub mod adc;
+#[cfg(feature = "led")]
 pub mod led;
+#[cfg(not(feature = "led"))]
+pub mod led {
+    //! Stand-in for the compiled-out `led` feature (src/hw/led.rs, statusled.rs): command activity goes nowhere.
+    /// No activity LED: a kick does nothing.
+    #[derive(Default, Debug)]
+    pub struct LedState;
+    impl LedState {
+        #[must_use]
+        pub fn new() -> Self {
+            LedState
+        }
+        pub(crate) fn kick(&self) {}
+        /// Blinks emitted so far: none.
+        pub fn pulses(&self) -> u64 {
+            0
+        }
+    }
+}
+#[cfg(feature = "led")]
 pub mod statusled;
 pub mod watchdog;
 pub mod power_fail;

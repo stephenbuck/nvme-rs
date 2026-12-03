@@ -16,6 +16,21 @@ impl Ssd {
         self.execute(Op::Write, lba, n, addr).await.status
     }
     #[cfg(feature = "host")]
+    /// Write carrying directive type `dtype` (CDW12 bits 23:20) and specific value `dspec` (CDW13 bits 31:16).
+    pub async fn write_dtype(&self, nsid: u32, lba: u64, n: u32, addr: u64, dtype: u8, dspec: u16) -> Status {
+        let mut cdw = [0u32; 16];
+        cdw[12] = (u32::from(dtype) & 0xF) << 20;
+        cdw[13] = u32::from(dspec) << 16;
+        loop {
+            match self.submit_raw(1, Op::Write, nsid, lba, n, addr, cdw) {
+                Ok(t) => return self.wait(t).await.status,
+                Err(crate::types::HostError::QueueFull) => crate::time::sleep_ns(1000).await,
+                Err(_) => return Status::InvalidField,
+            }
+        }
+    }
+
+    #[cfg(feature = "host")]
     pub async fn flush(&self) -> Status {
         self.execute(Op::Flush, 0, 0, 0).await.status
     }

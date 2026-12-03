@@ -278,10 +278,13 @@ impl Ssd {
     }
 
     /// (CC.EN, CSTS.RDY, CSTS.CFS, CSTS.SHST) for the status LED.
+    #[cfg(feature = "led")]
     pub(crate) fn regs_status(&self) -> (bool, bool, bool, u8) {
         (self.regs.en(), self.regs.rdy_now(), self.regs.cfs.get(), self.regs.shst.get())
     }
 
+    /// Controller Fatal Status: the keep alive timer ran out, or a PCIe fatal error.
+    #[cfg_attr(not(any(feature = "keepalive", feature = "pcie")), allow(dead_code))] // its callers are in those features
     pub(crate) fn regs_set_cfs(&self) {
         self.regs.cfs.set(true);
     }
@@ -587,6 +590,7 @@ impl Ssd {
         self.nvme.ka.reset(); // keep alive is off again
         self.nvme.ps.reset(); // PS0, APST off
         self.nvme.mig.reset(); // running, not tracking
+        #[cfg(feature = "ratelimit")]
         self.nvme.rate.reset(); // no limits
         #[cfg(feature = "bootpart")]
         self.nvme.bp.reset(); // a boot partition read does not survive; the images do

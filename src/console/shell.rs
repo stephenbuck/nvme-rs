@@ -2685,7 +2685,7 @@ impl Ssd {
         }
     }
 
-    #[cfg(feature = "directives")]
+    #[cfg(feature = "streams")]
     fn sh_streams(&self, o: &mut ShellOut) {
         let (mine, n, rows) = self.dir_view();
         w!(o, "Streams: {} on this controller, enabled on {n} controller(s)\n", if mine { "enabled" } else { "disabled" });
@@ -3406,7 +3406,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("rot", "root of trust: boot record (slot, SVN, golden image), counters"),
     #[cfg(feature = "zns")]
     ("zrwa", "zones with a random write area: write pointer and window fill"),
-    #[cfg(feature = "directives")]
+    #[cfg(feature = "streams")]
     ("streams", "Streams directive: enabled controllers, per-namespace streams and write counts"),
     #[cfg(feature = "tcg")]
     ("opal", "[locks|block-sid confirm|psid-revert <psid> confirm]: Opal active, session, SID block state, locking ranges; `locks` lists every row, the namespace it guards and an open transaction; `block-sid` blocks SID authentication until a power cycle; `psid-revert` reverts the drive with the PSID"),
@@ -3763,7 +3763,7 @@ impl Ssd {
             "rot" => self.sh_rot(o),
             #[cfg(feature = "zns")]
             "zrwa" => self.sh_zrwa(o),
-            #[cfg(feature = "directives")]
+            #[cfg(feature = "streams")]
             "streams" => self.sh_streams(o),
             #[cfg(all(feature = "tcg", feature = "host"))]
             "opal" if args.first() == Some(&"block-sid") => match args {
@@ -4217,6 +4217,7 @@ impl Ssd {
             ("sanitize", cfg!(feature = "sanitize")),
             ("selftest", cfg!(feature = "selftest")),
             ("directives", cfg!(feature = "directives")),
+            ("streams", cfg!(feature = "streams")),
             ("dbbuf", cfg!(feature = "dbbuf")),
             ("virt", cfg!(feature = "virt")),
             ("migration", cfg!(feature = "migration")),

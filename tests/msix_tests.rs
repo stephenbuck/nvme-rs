@@ -157,6 +157,7 @@ fn enabling_with_everything_masked_leaves_interrupts_pending() {
     });
 }
 
+#[cfg(feature = "coalescing")]
 #[test]
 fn coalescing_gives_one_message_per_vector_per_flush() {
     let ssd = Ssd::new();
@@ -272,6 +273,7 @@ fn messages_carry_the_time_they_were_sent() {
 
 // ---- Interrupt Vector Configuration (FID 09h) -------------------------------------------------------
 
+#[cfg(feature = "coalescing")]
 #[test]
 fn coalescing_can_be_disabled_per_vector() {
     let ssd = Ssd::new();

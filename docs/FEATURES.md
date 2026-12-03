@@ -47,16 +47,17 @@ All of these are on by default.  Turn them off with `default-features = false` a
 capability is absent, the code stays linked).  Where code is compiled out, a **stand-in module** with the same names (doing nothing, or
 returning Invalid Opcode / Invalid Field / Invalid Log Page) replaces it, so the controller code that calls into it needs no `cfg` at its call sites;
 the stand-ins live next to the real code (`kv/stub.rs`, `zns/stub.rs`, `vendor/stub.rs`, `cs/compute_stub.rs`, `tcg/opal_stub.rs`,
-`mgmt/mctp_stub.rs`, and short ones in `features/mod.rs` and `virtualization/mod.rs`).
+`mgmt/mctp_stub.rs`, `features/keepalive_stub.rs`, `features/directive_stub.rs`, and short ones in `features/mod.rs`, `hw/mod.rs` and
+`virtualization/mod.rs`).
 
 | compiled out | switched off at run time only |
 |---|---|
-| `shell`, `uart`, `usb`, `telnet`, `sgl`, `tcp`, `rdma`, `smbus`, `kv`, `fdp`, `arb`, `vendor`, `cs`, `cs-ebpf`, `zns`, `tcg`, `mctp`, `selftest`, `telemetry`, `lockdown`, `virt` (virtual functions, SR-IOV), `migration`, `sanitize` (handler, log page, shell command; the small busy-state check stays), `pciem`, `pcie`, `hmb`, `cmb`, `rsv`, `otp`, `rot`, `nswp`, `hbs`, `pel` | the rest of the optional NVMe features (`nsmgmt`, `format`, `firmware`, `directives`, `dbbuf`, `lbastatus`, `timestamp`, ...) |
+| `shell`, `uart`, `usb`, `telnet`, `sgl`, `tcp`, `rdma`, `smbus`, `kv`, `fdp`, `arb`, `vendor`, `cs`, `cs-ebpf`, `zns`, `tcg`, `mctp`, `selftest`, `telemetry`, `lockdown`, `virt` (virtual functions, SR-IOV), `migration`, `sanitize` (handler, log page, shell command; the small busy-state check stays), `pciem`, `pcie`, `hmb`, `cmb`, `rsv`, `otp`, `rot`, `nswp`, `hbs`, `pel`, `ratelimit`, `keepalive`, `directives`, `streams` (the Streams directive inside `directives`), `coalescing` (interrupt coalescing: completions are posted at once), `led` (activity and status LEDs) | the rest of the optional NVMe features (`nsmgmt`, `format`, `firmware`, `dbbuf`, `lbastatus`, `timestamp`, ...) |
 
 Two shared helpers used to live inside a feature's module and were moved out so that feature can go: the DMA helpers (`dma_in`,
 `dma_out`, the extra-namespace dispatcher `do_ext`) are in `src/cmdset/nvm/iohelp.rs`, and the controller id list type is
 `subsystem::CtrlIds`.  `smbus` implies `mctp`; `cs-ebpf` implies `cs`; `cmb` and `pmr` imply `pcie`; `rot` implies `otp`; `fused` implies `compare`;
-`uart`, `usb`, `telnet` imply `shell`; `pciem` implies `std`, `tcp`, `host`.  A sweep that builds the crate with each default feature off in turn shows no
+`uart`, `usb`, `telnet` imply `shell`; `streams` implies `directives`; `tcp` and `rdma` imply `keepalive` (fabrics require Keep Alive); `pciem` implies `std`, `tcp`, `host`.  A sweep that builds the crate with each default feature off in turn shows no
 other hard dependency (all 54 build), but a few features are useless without a partner (`virt` without `pcie` has no SR-IOV config space on the bus).
 
 **Profiles.**  Features are additive, so a profile is a named list you enable with the defaults turned off:
@@ -69,7 +70,7 @@ nvme-rs = { version = "0.1", default-features = false, features = ["enterprise"]
 |---|---|
 | `full` (= `default`) | everything above that is on by default |
 | `enterprise` | `full` without the client features: `hmb`, `apst`, `hctm` |
-| `minimal` | `pcie`, `timestamp`, `keepalive`, `format`, `firmware`, `dsm`, `write-zeroes`, `shell`, `uart`: a PCIe SSD with trim, format, firmware update and a console; no fabrics, management, security, virtualization, computational, zoned or key-value |
+| `minimal` | `pcie`, `timestamp`, `keepalive`, `format`, `firmware`, `dsm`, `write-zeroes`, `shell`, `uart`, `coalescing`, `led`: a PCIe SSD with trim, format, firmware update and a console; no fabrics, management, security, virtualization, computational, zoned or key-value |
 
 Every profile builds (library and all tests; a test that needs a feature the profile lacks is skipped through `required-features`).  They were
 checked to **compile**; the full test suite was run only with the default (`full`) features plus the console transports.
@@ -82,8 +83,8 @@ test target and runs the ones that fit; it was **not** run, only compiled.
 
 ## Optional NVMe features (Cargo switches, run-time off)
 
-`nsmgmt` (Namespace Management / Attachment), `format`, `firmware` (download / commit), `sanitize`, `selftest`, `directives`,
-`dbbuf`, `virt`, `migration`, `lockdown`, `lbastatus`, `telemetry`, `timestamp`, `keepalive`, `hctm`, `apst`, `ratelimit`,
+`nsmgmt` (Namespace Management / Attachment), `format`, `firmware` (download / commit), `sanitize`, `selftest`, `directives`, `streams`,
+`dbbuf`, `virt`, `migration`, `lockdown`, `lbastatus`, `telemetry`, `timestamp`, `keepalive`, `hctm`, `apst`, `ratelimit`, `coalescing`, `led`,
 `compare`, `write-uncorrectable`, `dsm`, `write-zeroes`, `verify`, `copy`, `fused` (needs `compare`), `errrec`, `idlists`,
 `logpages` are all in `default`.  The miscellaneous feature IDs (11h, 13h-15h, 17h-1Ch, 1Fh) are always built and always on.  Switched off, each removes its opcodes
 (Invalid Opcode), feature IDs (Invalid Field), log pages (Invalid Log Page), Identify CNS values, and its Identify Controller /

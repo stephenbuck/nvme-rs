@@ -634,6 +634,7 @@ fn spare_exhaustion_raises_event() {
 
 // ---- interrupt coalescing -------------------------------------------------------------------------------
 
+#[cfg(feature = "coalescing")]
 #[test]
 fn interrupt_coalescing() {
     let ssd = Ssd::new();
@@ -800,6 +801,7 @@ fn power_cycle_resets_controller_state_keeps_smart() {
     let ssd = Ssd::new();
     let hb = ssd.host_alloc(PAGE_SIZE);
     run(&ssd, async {
+        #[cfg(feature = "coalescing")]
         assert!(ssd.set_feature(FID_IRQ_COALESCING, 3 | (10 << 8)).await.status.is_success());
         ssd.create_io_queue_pair(2, 8).await.unwrap();
         assert_eq!(write_fill(&ssd, 0, 1, 0x61, hb).await, Status::Success);

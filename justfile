@@ -4,7 +4,7 @@ default:
 
 # simulator shell
 sim:
-    cargo run --release --features sim,telnet --bin shell
+    cargo run --release --features sim --bin shell
 
 # the whole test suite on the simulator
 test:
@@ -23,6 +23,7 @@ check-all:
     cargo check --release --lib
     cargo check --release --lib --no-default-features --features minimal
     cargo check --release --lib --no-default-features --features minimal,log-text   # the firmware log ring (critical-section mutex) without std
+    cargo check --release --lib --no-default-features --features pcie,format   # a bare drive: no keep alive, coalescing, LEDs, directives, rate limits
     cargo check --release --lib --no-default-features --features pciem
     cargo check --release --lib --no-default-features --features pciem-linux   # the /dev/pciem backend (libc FFI, the event ring)
     cargo check --release --lib --features target-rp2350

@@ -661,6 +661,8 @@ fn features_stay_off_the_heap() {
         let buf = ssd.host_alloc(64 * 4096);
         ssd.host_copy_in(buf, &vec![0x5A; 16 * 4096]);
         // directives / streams (the first write on each stream used to insert into a map)
+        #[cfg(feature = "streams")]
+        {
         assert!(ssd.streams_enable(true).await.is_success());
         assert_eq!(ssd.streams_allocate(1, 4).await, Ok(4));
         for sid in 1..=4u32 {
@@ -669,6 +671,7 @@ fn features_stay_off_the_heap() {
             cdw[13] = sid << 16;
             let st = m!("stream write (first write on the stream)", ssd.execute_nvm(Op::Write, 1, sid as u64, 1, buf, cdw));
             assert_eq!(st, Status::Success);
+        }
         }
         // shadow doorbells
         let (shadow, event) = (ssd.host_alloc(4096), ssd.host_alloc(4096));

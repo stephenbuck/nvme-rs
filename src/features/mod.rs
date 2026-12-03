@@ -1,11 +1,22 @@
 //! Features and log pages: Set / Get Features, persistent state, health, thermal, power, reservations, event logs.
 
 pub mod ana;
+#[cfg(feature = "keepalive")]
+pub mod keepalive;
+#[cfg(not(feature = "keepalive"))]
+#[path = "keepalive_stub.rs"]
 pub mod keepalive;
 pub mod timestamp;
 pub mod msix;
 pub mod arb;
+#[cfg(feature = "ratelimit")]
 pub mod ratelimit;
+/// Without `ratelimit`: only the feature identifier, so the support tables can report it unsupported.
+#[cfg(not(feature = "ratelimit"))]
+pub mod ratelimit {
+    /// Vendor feature CEh, I/O rate limits (absent in this build).
+    pub const FID_RATE_LIMIT: u8 = 0xCE;
+}
 pub mod thermal;
 pub mod power;
 pub mod plp;
@@ -52,6 +63,10 @@ pub mod spinup;
 #[cfg(feature = "fdp")]
 pub mod fdp;
 pub mod lbastatus;
+#[cfg(feature = "directives")]
+pub mod directive;
+#[cfg(not(feature = "directives"))]
+#[path = "directive_stub.rs"]
 pub mod directive;
 pub mod dbbuf;
 #[cfg(feature = "nswp")]
