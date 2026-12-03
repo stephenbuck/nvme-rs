@@ -271,8 +271,6 @@ pub const AWUN_BLOCKS: usize = MAX_XFER_BLOCKS;
 pub const AWUPF_BLOCKS: usize = 1;
 
 // ---- Device Self-test (see selftest.rs) ----
-pub const SELFTEST_SEG_NS: u64 = model(5_000_000); // each of the fixed segments
-pub const SELFTEST_PER_LBA_NS: u64 = model(10_000); // throttle of the media scan: time per block
 pub const SELFTEST_SAMPLE: usize = 16; // blocks per namespace the short test reads
 
 /// MCTP: time to move one packet over the (PCIe VDM) binding, and to run an NVMe-MI command.

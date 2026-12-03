@@ -9,10 +9,10 @@ DSTO = 1 (one test at a time for the whole controller). Revisions 1.4 and 2.x.
 | Busy | A test is running: status 1/1Dh *Device Self-test in Progress* (value from memory). A Sanitize is running: *Sanitize in Progress*. |
 | Abort | STC = Fh. Nothing running: success, no log entry. |
 
-**Short test** (about 10-15 ms of simulated time), three segments: (1) the temperature is below the critical temperature,
+**Short test**, three segments: (1) the temperature is below the critical temperature,
 (2) NOR persistence works (a flush) when NOR is attached, (3) read-verify of `SELFTEST_SAMPLE` (16) evenly spread blocks of each namespace.
-**Extended test**: segments 1 and 2, then a read-verify of every mapped block (and every block marked uncorrectable), throttled to
-`SELFTEST_PER_LBA_NS` per block (10 us, so about 60 ms for the whole default namespace; EDSTT says 1 minute). Host I/O runs alongside.
+**Extended test**: segments 1 and 2, then a read-verify of every mapped block (and every block marked uncorrectable), in batches that yield to host I/O, which runs
+alongside (EDSTT says 1 minute, the least it can say).
 
 A block fails when a read cannot return it (Write Uncorrectable marked it, or the ECC gave up): status 7 *completed, segment failed*, segment 3, the
 failing NSID, the LBA relative to the namespace, SCT 2 / SC 81h. A hot sensor fails segment 1 (SC 06h), a NOR flush error segment 2.

@@ -102,6 +102,10 @@ struct Shared {
 }
 
 impl Shared {
+    fn stats(&self) -> VfioUserStats {
+        *self.stats.lock().expect("lock poisoned")
+    }
+
     fn bump(&self, f: impl FnOnce(&mut VfioUserStats)) {
         f(&mut self.stats.lock().expect("lock poisoned"));
     }
@@ -129,30 +133,39 @@ impl Shared {
     fn with_guest(&self, iova: u64, len: usize, access: Access, mut f: impl FnMut(*mut u8, usize, usize)) -> bool {
         let maps = self.maps.read().expect("lock poisoned");
         // check the whole range first, so a refused access copies nothing
-        let mut done = 0usize;
-        while done < len {
-            let a = iova + done as u64;
-            let Some(m) = maps.iter().find(|m| a >= m.iova && a < m.iova + m.len) else { return false };
-            if access == Access::Write && !m.writable {
-                return false;
+        let ok = spans(&maps, iova, len).all(|s| s.is_some_and(|(m, ..)| access == Access::Read || m.writable));
+        if ok {
+            for (m, a, done, n) in spans(&maps, iova, len).flatten() {
+                f((m.ptr + (a - m.iova) as usize) as *mut u8, done, n);
             }
-            done += ((m.iova + m.len - a) as usize).min(len - done);
         }
-        let mut done = 0usize;
-        while done < len {
-            let a = iova + done as u64;
-            let Some(m) = maps.iter().find(|m| a >= m.iova && a < m.iova + m.len) else { return false };
-            let n = ((m.iova + m.len - a) as usize).min(len - done);
-            f((m.ptr + (a - m.iova) as usize) as *mut u8, done, n);
-            done += n;
-        }
-        true
+        ok
     }
 
     fn forget_client(&self) {
         self.maps.write().expect("lock poisoned").clear();
         self.irqs.lock().expect("lock poisoned").clear();
     }
+}
+
+/// The mappings `[iova, iova + len)` falls in, in order: (map, guest address, offset into the range, bytes); `None` for a part that is not
+/// mapped (and nothing after it).
+fn spans(maps: &[Map], iova: u64, len: usize) -> impl Iterator<Item = Option<(&Map, u64, usize, usize)>> {
+    let mut done = 0usize;
+    core::iter::from_fn(move || {
+        if done >= len {
+            return None;
+        }
+        let a = iova + done as u64;
+        let Some(m) = maps.iter().find(|m| a >= m.iova && a < m.iova + m.len) else {
+            done = len; // stop after reporting the gap
+            return Some(None);
+        };
+        let n = ((m.iova + m.len - a) as usize).min(len - done);
+        let at = done;
+        done += n;
+        Some(Some((m, a, at, n)))
+    })
 }
 
 /// Splits an access into the pieces the bridge takes: naturally aligned, at most 8 bytes (4 in config space).
@@ -172,55 +185,50 @@ fn pieces(offset: u64, len: usize, max: usize) -> impl Iterator<Item = (u64, usi
     })
 }
 
-fn bar_of(region: u32) -> Option<u32> {
-    bars().iter().any(|b| b.index == region).then_some(region)
-}
-
 /// The server thread's backend: turns requests into events and keeps the DMA and interrupt tables.
 struct Backend {
     sh: Arc<Shared>,
+    /// The model's BARs (region numbers).
+    bars: Vec<u32>,
 }
 
 impl Backend {
-    fn read_piece(&self, kind: EventKind, bar: u32, off: u64, n: usize) -> u64 {
-        let seq = self.sh.push(kind, bar, off, n as u32, 0);
-        self.sh.wait(seq).unwrap_or_else(|| {
-            self.sh.bump(|s| s.read_timeouts += 1);
-            u64::MAX
-        })
+    /// The event kind, BAR and largest piece for an access to `region`; `None` for a region the model does not have.
+    fn target(&self, region: u32, access: Access) -> Option<(EventKind, u32, usize)> {
+        let write = access == Access::Write;
+        if region == VFIO_PCI_CONFIG_REGION_INDEX {
+            Some((if write { EventKind::CfgWrite } else { EventKind::CfgRead }, 0, 4))
+        } else if self.bars.contains(&region) {
+            Some((if write { EventKind::MmioWrite } else { EventKind::MmioRead }, region, 8))
+        } else {
+            None
+        }
     }
 }
 
 impl ServerBackend for Backend {
     fn region_read(&mut self, region: u32, offset: u64, data: &mut [u8]) -> Result<(), std::io::Error> {
         self.sh.bump(|s| s.region_reads += 1);
-        let (kind, bar, max) = match region {
-            VFIO_PCI_CONFIG_REGION_INDEX => (EventKind::CfgRead, 0, 4),
-            r => match bar_of(r) {
-                Some(b) => (EventKind::MmioRead, b, 8),
-                None => {
-                    data.fill(0xFF);
-                    return Ok(());
-                }
-            },
+        let Some((kind, bar, max)) = self.target(region, Access::Read) else {
+            data.fill(0xFF);
+            return Ok(());
         };
-        for (o, n) in pieces(offset, data.len(), max) {
-            let v = self.read_piece(kind, bar, o, n).to_le_bytes();
+        // every piece is queued before the first answer is waited for: the bridge answers them in one go
+        let reads: Vec<(u64, u64, usize)> = pieces(offset, data.len(), max).map(|(o, n)| (self.sh.push(kind, bar, o, n as u32, 0), o, n)).collect();
+        for (seq, o, n) in reads {
+            let v = self.sh.wait(seq).unwrap_or_else(|| {
+                self.sh.bump(|s| s.read_timeouts += 1);
+                u64::MAX
+            });
             let at = (o - offset) as usize;
-            data[at..at + n].copy_from_slice(&v[..n]);
+            data[at..at + n].copy_from_slice(&v.to_le_bytes()[..n]);
         }
         Ok(())
     }
 
     fn region_write(&mut self, region: u32, offset: u64, data: &[u8]) -> Result<(), std::io::Error> {
         self.sh.bump(|s| s.region_writes += 1);
-        let (kind, bar, max) = match region {
-            VFIO_PCI_CONFIG_REGION_INDEX => (EventKind::CfgWrite, 0, 4),
-            r => match bar_of(r) {
-                Some(b) => (EventKind::MmioWrite, b, 8),
-                None => return Ok(()),
-            },
-        };
+        let Some((kind, bar, max)) = self.target(region, Access::Write) else { return Ok(()) };
         for (o, n) in pieces(offset, data.len(), max) {
             let at = (o - offset) as usize;
             let mut v = [0u8; 8];
@@ -311,7 +319,7 @@ impl VfioUserServer {
         });
         let s2 = sh.clone();
         std::thread::Builder::new().name("vfio-user".into()).spawn(move || {
-            let mut be = Backend { sh: s2.clone() };
+            let mut be = Backend { sh: s2.clone(), bars: bars().iter().map(|b| b.index).collect() };
             loop {
                 if let Err(e) = server.run(&mut be) {
                     eprintln!("vfio-user: {e}");
@@ -337,7 +345,7 @@ pub struct VfioUserDev {
 
 impl VfioUserDev {
     pub fn stats(&self) -> VfioUserStats {
-        *self.sh.stats.lock().expect("lock poisoned")
+        self.sh.stats()
     }
     /// A handle for reading the statistics from another task or thread.
     pub fn stats_handle(&self) -> VfioUserStatsHandle {
@@ -351,7 +359,7 @@ pub struct VfioUserStatsHandle(Arc<Shared>);
 
 impl VfioUserStatsHandle {
     pub fn get(&self) -> VfioUserStats {
-        *self.0.stats.lock().expect("lock poisoned")
+        self.0.stats()
     }
 }
 

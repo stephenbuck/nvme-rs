@@ -116,61 +116,57 @@ mod pin {
     #[derive(Debug)]
     pub struct PinPowerFail<P: Wait> {
         pin: P,
-        active_low: bool,
+        /// The level that means "failing".
+        active_high: bool,
         debounce_ns: u64,
-        glitches: u32,
-        errors: u32,
+        stats: PinStats,
     }
 
     impl<P: Wait> PinPowerFail<P> {
         /// Failing while the line is low (the usual open-drain `PFAIL#`), for at least `debounce_ns`.
         pub fn active_low(pin: P, debounce_ns: u64) -> Self {
-            PinPowerFail { pin, active_low: true, debounce_ns, glitches: 0, errors: 0 }
+            Self::new(pin, false, debounce_ns)
         }
         /// Failing while the line is high, for at least `debounce_ns`.
         pub fn active_high(pin: P, debounce_ns: u64) -> Self {
-            PinPowerFail { pin, active_low: false, debounce_ns, glitches: 0, errors: 0 }
+            Self::new(pin, true, debounce_ns)
+        }
+        fn new(pin: P, active_high: bool, debounce_ns: u64) -> Self {
+            PinPowerFail { pin, active_high, debounce_ns, stats: PinStats::default() }
         }
         /// Pulses shorter than the debounce, and pin errors, so far.
         pub fn stats(&self) -> PinStats {
-            PinStats { glitches: self.glitches, errors: self.errors }
+            self.stats
         }
         pub fn into_pin(self) -> P {
             self.pin
         }
+    }
 
-        async fn active(&mut self) -> Result<(), P::Error> {
-            if self.active_low {
-                self.pin.wait_for_low().await
-            } else {
-                self.pin.wait_for_high().await
-            }
+    async fn wait_level<P: Wait>(pin: &mut P, high: bool) -> Result<(), P::Error> {
+        if high {
+            pin.wait_for_high().await
+        } else {
+            pin.wait_for_low().await
         }
     }
 
     impl<P: Wait> PowerFailSignal for PinPowerFail<P> {
         async fn wait_fail(&mut self) {
             loop {
-                if self.active().await.is_err() {
+                let active = self.active_high;
+                if wait_level(&mut self.pin, active).await.is_err() {
                     // a pin that cannot be read is not a power failure; try again a little later
-                    self.errors = self.errors.saturating_add(1);
+                    self.stats.errors = self.stats.errors.saturating_add(1);
                     sleep_ns(1_000_000).await;
                     continue;
                 }
                 if self.debounce_ns == 0 {
                     return;
                 }
-                let low = self.active_low;
-                let back = async {
-                    if low {
-                        self.pin.wait_for_high().await
-                    } else {
-                        self.pin.wait_for_low().await
-                    }
-                };
-                match select(back, sleep_ns(self.debounce_ns)).await {
-                    Either::First(Ok(())) => self.glitches = self.glitches.saturating_add(1),
-                    Either::First(Err(_)) => self.errors = self.errors.saturating_add(1),
+                match select(wait_level(&mut self.pin, !active), sleep_ns(self.debounce_ns)).await {
+                    Either::First(Ok(())) => self.stats.glitches = self.stats.glitches.saturating_add(1),
+                    Either::First(Err(_)) => self.stats.errors = self.stats.errors.saturating_add(1),
                     Either::Second(()) => return, // still active after the debounce
                 }
             }
@@ -225,17 +221,15 @@ pub struct RailReadings {
 pub struct RailMonitor<C: AdcChannel> {
     ch: C,
     cfg: RailConfig,
-    last_mv: Option<u32>,
-    min_mv: Option<u32>,
-    errors: u32,
+    readings: RailReadings,
 }
 
 impl<C: AdcChannel> RailMonitor<C> {
     pub fn new(ch: C, cfg: RailConfig) -> Self {
-        RailMonitor { ch, cfg, last_mv: None, min_mv: None, errors: 0 }
+        RailMonitor { ch, cfg, readings: RailReadings::default() }
     }
     pub fn readings(&self) -> RailReadings {
-        RailReadings { last_mv: self.last_mv, min_mv: self.min_mv, errors: self.errors }
+        self.readings
     }
     pub fn into_channel(self) -> C {
         self.ch
@@ -249,8 +243,9 @@ impl<C: AdcChannel> PowerFailSignal for RailMonitor<C> {
             match self.ch.read().await {
                 Ok(code) => {
                     let mv = self.cfg.code_to_mv(code);
-                    self.last_mv = Some(mv);
-                    self.min_mv = Some(self.min_mv.map_or(mv, |m| m.min(mv)));
+                    let r = &mut self.readings;
+                    r.last_mv = Some(mv);
+                    r.min_mv = Some(r.min_mv.map_or(mv, |m| m.min(mv)));
                     if mv < self.cfg.threshold_mv {
                         below += 1;
                         if below >= self.cfg.samples.max(1) {
@@ -260,7 +255,7 @@ impl<C: AdcChannel> PowerFailSignal for RailMonitor<C> {
                         below = 0;
                     }
                 }
-                Err(_) => self.errors = self.errors.saturating_add(1), // not a reading: the count of low ones is kept
+                Err(_) => self.readings.errors = self.readings.errors.saturating_add(1), // not a reading: the count of low ones is kept
             }
             sleep_ns(self.cfg.period_ns).await;
         }

@@ -8,12 +8,15 @@
 //! (feature `file-media`) it is kept in `DIR`.  The telnet console has NO authentication or encryption: bind it to loopback unless
 //! the network is trusted.
 
+#[path = "common/drive.rs"]
+mod drive;
+
 use embassy_futures::select::select;
 use embassy_time::Timer;
 use nvme_rs::console::shell::IoError;
 use nvme_rs::telnet::TelnetStream;
 use nvme_rs::transport::nvmf::net::TcpBridge;
-use nvme_rs::{sim, Ssd};
+use nvme_rs::sim;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 
@@ -83,25 +86,7 @@ fn main() {
             _ => usage(),
         }
     }
-    let ssd = match dir {
-        None => Ssd::new_ram(),
-        #[cfg(feature = "file-media")]
-        Some(d) => {
-            let f = nvme_rs::file_drive::DriveFiles::in_dir(&d);
-            match sim::run(nvme_rs::file_drive::open_drive(&f, Default::default())) {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("cannot open the drive: {e}");
-                    std::process::exit(1);
-                }
-            }
-        }
-        #[cfg(not(feature = "file-media"))]
-        Some(_) => {
-            eprintln!("--dir needs the file-media feature");
-            std::process::exit(2);
-        }
-    };
+    let ssd = drive::open(dir);
     let bridge = TcpBridge::bind(&ssd, listen.as_str()).unwrap_or_else(|e| {
         eprintln!("cannot listen on {listen}: {e}");
         std::process::exit(1);

@@ -102,7 +102,7 @@ impl Default for StState {
     }
 }
 
-/// Minutes the worst case extended test takes (Identify EDSTT; at least 1, and the scan takes far less).
+/// Identify EDSTT, in minutes: 1, the least a drive may report (the scan takes far less).
 pub fn extended_test_minutes() -> u16 {
     1
 }
@@ -279,10 +279,8 @@ impl Ssd {
         }
         self.st.pct.set(5);
         // segment 2: NOR persistence
-        if self.nor.attached() {
-            if self.nor_sync().await.is_err() {
-                return self.st_finish(r, DST_FAILED_SEGMENT, 2, None, None, Some(NvmeStatus::INTERNAL_ERROR));
-            }
+        if self.nor.attached() && self.nor_sync().await.is_err() {
+            return self.st_finish(r, DST_FAILED_SEGMENT, 2, None, None, Some(NvmeStatus::INTERNAL_ERROR));
         }
         self.st_step().await;
         if !self.st_alive(r) {
@@ -314,12 +312,8 @@ impl Ssd {
                 while n < 16 && rel < nsze && rel / stride < count {
                     let lba = (base + rel) as u32;
                     if self.fw.poison.borrow().contains(lba) || self.ftl.lock().await.is_mapped(lba) {
-                        let res = self.media_block_dev(lba, now, po).await;
-                        match res {
-                            Ok(_) => {}
-                            Err(_) => {
-                                return self.st_finish(r, DST_FAILED_SEGMENT, 3, Some(nsid), Some(rel), Some(NvmeStatus::UNRECOVERED_READ));
-                            }
+                        if self.media_block_dev(lba, now, po).await.is_err() {
+                            return self.st_finish(r, DST_FAILED_SEGMENT, 3, Some(nsid), Some(rel), Some(NvmeStatus::UNRECOVERED_READ));
                         }
                     }
                     rel += stride;

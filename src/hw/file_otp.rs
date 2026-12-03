@@ -22,7 +22,7 @@ use crate::util::crc::crc32;
 
 const MAGIC: &[u8; 8] = b"SSDOTP01";
 const VERSION: u32 = 1;
-const LEN: usize = 8 + 4 + 4 + 4 * OTP_WORDS + 24 + 4;
+const LEN: usize = 8 + 4 + 4 + OtpStats::STORED_LEN + 4;
 
 pub struct OtpFile {
     path: PathBuf,
@@ -53,13 +53,7 @@ impl OtpFile {
         if crate::util::bytes::get_u32(&b, 8) != VERSION || crate::util::bytes::get_u32(&b, 12) as usize != OTP_WORDS {
             return Err(BackingError::Corrupt);
         }
-        let mut w = [0u32; OTP_WORDS];
-        for (i, x) in w.iter_mut().enumerate() {
-            *x = crate::util::bytes::get_u32(&b, 16 + 4 * i);
-        }
-        let o = 16 + 4 * OTP_WORDS;
-        let g = |k: usize| crate::util::bytes::get_u64(&b, o + 8 * k);
-        Ok(Some((w, OtpStats { programs: g(0), bits_blown: g(1), rejected: g(2) })))
+        Ok(Some(OtpStats::decode(&b[16..])))
     }
 }
 
@@ -70,7 +64,7 @@ impl OtpBacking for OtpFile {
 
     fn store(&mut self, w: &[u32; OTP_WORDS], stats: &OtpStats) -> Result<(), BackingError> {
         if let Some((old, _)) = self.read_file()? {
-            if old.iter().zip(w).any(|(o, n)| o & !n != 0) {
+            if crate::otp::clears_a_fuse(&old, w) {
                 return Err(BackingError::WouldClear);
             }
         }
@@ -78,12 +72,7 @@ impl OtpBacking for OtpFile {
         b.extend_from_slice(MAGIC);
         b.extend_from_slice(&VERSION.to_le_bytes());
         b.extend_from_slice(&(OTP_WORDS as u32).to_le_bytes());
-        for x in w {
-            b.extend_from_slice(&x.to_le_bytes());
-        }
-        for v in [stats.programs, stats.bits_blown, stats.rejected] {
-            b.extend_from_slice(&v.to_le_bytes());
-        }
+        OtpStats::encode(w, stats, &mut b);
         let c = crc32(&b);
         b.extend_from_slice(&c.to_le_bytes());
         debug_assert_eq!(b.len(), LEN);

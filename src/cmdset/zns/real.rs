@@ -715,7 +715,6 @@ impl Ssd {
         if at + n > ZNS_ZONE_CAP {
             return fail(NvmeStatus::ZONE_BOUNDARY_ERROR);
         }
-        let was = zs[z];
         if matches!(zs[z].state, ZoneState::Empty | ZoneState::Closed) {
             if let Err(e) = acquire_open(&mut zs[..], z) {
                 return fail(e);
@@ -754,7 +753,6 @@ impl Ssd {
             return fail(NvmeStatus::WRITE_FAULT);
         }
         zns.zones.borrow_mut()[z].written = at + n;
-        let _ = was;
         // a zone that filled up on this write changes no sticky state; the table is only written when one does
         if self.zns_sync_table(&mut g).await.is_err() {
             return fail(NvmeStatus::WRITE_FAULT);

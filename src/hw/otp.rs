@@ -119,6 +119,34 @@ pub struct OtpStats {
     pub rejected: u64,
 }
 
+#[cfg(any(feature = "file-media", feature = "nor-media"))]
+impl OtpStats {
+    /// The fuse words and the statistics as the backings store them: the words, then `programs`, `bits_blown`, `rejected`, little-endian.
+    pub(crate) const STORED_LEN: usize = 4 * OTP_WORDS + 24;
+
+    pub(crate) fn encode(w: &[u32; OTP_WORDS], stats: &OtpStats, out: &mut alloc::vec::Vec<u8>) {
+        for x in w {
+            out.extend_from_slice(&x.to_le_bytes());
+        }
+        for v in [stats.programs, stats.bits_blown, stats.rejected] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+
+    /// Read back what [`OtpStats::encode`] wrote (`b` holds at least [`OtpStats::STORED_LEN`] bytes).
+    pub(crate) fn decode(b: &[u8]) -> ([u32; OTP_WORDS], OtpStats) {
+        let w = core::array::from_fn(|i| crate::util::bytes::get_u32(b, 4 * i));
+        let g = |k: usize| crate::util::bytes::get_u64(b, 4 * OTP_WORDS + 8 * k);
+        (w, OtpStats { programs: g(0), bits_blown: g(1), rejected: g(2) })
+    }
+}
+
+#[cfg(any(feature = "file-media", feature = "nor-media"))]
+/// Would storing `new` over `old` clear a blown fuse (which a backing must refuse)?
+pub(crate) fn clears_a_fuse(old: &[u32; OTP_WORDS], new: &[u32; OTP_WORDS]) -> bool {
+    old.iter().zip(new).any(|(o, n)| o & !n != 0)
+}
+
 /// Where the fuse array is kept when it must outlive the process (a file on the host: `hw/file_otp.rs`).  The array is written through after every
 /// change; a backing that cannot store makes the programming fail (and the fuses stay as they were).
 pub trait OtpBacking {

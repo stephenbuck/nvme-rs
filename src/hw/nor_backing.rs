@@ -44,13 +44,16 @@ pub struct Ring {
     seq: u32,
     /// Where the next record goes: (sector 0 / 1, slot).
     next: (usize, usize),
+    /// A record being built, and a slot read back (one slot each, allocated once).
+    rec: Vec<u8>,
+    probe: Vec<u8>,
 }
 
 impl Ring {
     pub fn new<F: BlockingNor>(base: u32, payload: usize) -> Self {
         let slot = (payload + 12).div_ceil(F::WRITE_SIZE) * F::WRITE_SIZE;
         assert!(slot <= F::ERASE_SIZE, "a record must fit an erase sector");
-        Ring { base, es: F::ERASE_SIZE, slot, payload, seq: 0, next: (0, 0) }
+        Ring { base, es: F::ERASE_SIZE, slot, payload, seq: 0, next: (0, 0), rec: vec![0; slot], probe: vec![0; slot] }
     }
 
     /// Bytes the ring takes.
@@ -68,70 +71,71 @@ impl Ring {
 
     /// Find the newest record; `Ok(None)` when there is none.  Sets where the next one goes.
     pub fn scan<F: BlockingNor>(&mut self, f: &mut F) -> Result<Option<Vec<u8>>, FlashIoError> {
-        let mut b = vec![0u8; self.slot];
-        let mut best: Option<(u32, usize, usize, Vec<u8>)> = None;
+        let mut b = core::mem::take(&mut self.probe);
+        let mut best: Option<(u32, usize, usize)> = None;
         for s in 0..2 {
             for i in 0..self.per() {
                 f.read(self.at(s, i), &mut b).map_err(|_| FlashIoError)?;
                 if let Some(seq) = self.check(&b) {
-                    if best.as_ref().is_none_or(|x| seq > x.0) {
-                        best = Some((seq, s, i, b[8..8 + self.payload].to_vec()));
+                    if best.is_none_or(|x| seq > x.0) {
+                        best = Some((seq, s, i));
                     }
                 }
             }
         }
-        match best {
+        let r = match best {
             None => {
                 self.seq = 0;
                 self.next = (0, 0);
-                Ok(None)
+                None
             }
-            Some((seq, s, i, p)) => {
+            Some((seq, s, i)) => {
+                f.read(self.at(s, i), &mut b).map_err(|_| FlashIoError)?;
                 self.seq = seq;
                 self.next = (s, i + 1);
-                Ok(Some(p))
+                Some(b[8..8 + self.payload].to_vec())
             }
-        }
+        };
+        self.probe = b;
+        Ok(r)
     }
 
     fn check(&self, b: &[u8]) -> Option<u32> {
         let n = 8 + self.payload;
-        let g = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+        let g = |o: usize| crate::util::bytes::get_u32(b, o);
         (g(0) == MAGIC && g(n) == crc32(&b[..n])).then(|| g(4))
     }
 
     /// Append a record.  The ring must have been scanned.
     pub fn append<F: BlockingNor>(&mut self, f: &mut F, payload: &[u8]) -> Result<(), FlashIoError> {
         debug_assert_eq!(payload.len(), self.payload);
-        let mut b = vec![0xFFu8; self.slot];
         let n = 8 + self.payload;
+        let b = &mut self.rec;
+        b.fill(0xFF);
         b[0..4].copy_from_slice(&MAGIC.to_le_bytes());
         b[4..8].copy_from_slice(&(self.seq + 1).to_le_bytes());
         b[8..n].copy_from_slice(payload);
         let c = crc32(&b[..n]);
         b[n..n + 4].copy_from_slice(&c.to_le_bytes());
-        let mut probe = vec![0u8; self.slot];
+        // the next blank slot: a slot left half-written by a cut is skipped, and a full sector moves the ring on to a freshly erased one
         loop {
             let (s, i) = self.next;
             if i >= self.per() || self.seq == 0 && s == 0 && i == 0 {
-                // a fresh sector: the other one (or the first, for an empty ring) is erased first
+                // the other sector (or the first, for an empty ring) is erased; its first slot is blank
                 let t = if self.seq == 0 && i == 0 { 0 } else { 1 - s };
                 let a = self.at(t, 0);
                 f.erase(a, a + self.es as u32).map_err(|_| FlashIoError)?;
                 self.next = (t, 0);
-            } else {
-                // a slot left half-written by a cut is not blank: skip it
-                f.read(self.at(s, i), &mut probe).map_err(|_| FlashIoError)?;
-                if probe.iter().all(|&x| x == 0xFF) {
-                    break;
-                }
-                self.next = (s, i + 1);
-                continue;
+                break;
             }
-            break;
+            f.read(self.at(s, i), &mut self.probe).map_err(|_| FlashIoError)?;
+            if self.probe.iter().all(|&x| x == 0xFF) {
+                break;
+            }
+            self.next = (s, i + 1);
         }
         let (s, i) = self.next;
-        f.write(self.at(s, i), &b).map_err(|_| FlashIoError)?;
+        f.write(self.at(s, i), &self.rec).map_err(|_| FlashIoError)?;
         self.seq += 1;
         self.next = (s, i + 1);
         Ok(())
@@ -148,7 +152,7 @@ mod otp {
     use super::*;
     use crate::otp::{BackingError, OtpBacking, OtpStats, OTP_WORDS};
 
-    const PAYLOAD: usize = 4 * OTP_WORDS + 24;
+    const PAYLOAD: usize = OtpStats::STORED_LEN;
 
     /// The fuse array in two sectors of a flash.
     #[derive(Debug)]
@@ -179,14 +183,9 @@ mod otp {
                 self.held = None;
                 return Ok(None);
             };
-            let mut w = [0u32; OTP_WORDS];
-            for (i, x) in w.iter_mut().enumerate() {
-                *x = crate::util::bytes::get_u32(&p, 4 * i);
-            }
-            let o = 4 * OTP_WORDS;
-            let g = |k: usize| crate::util::bytes::get_u64(&p, o + 8 * k);
+            let (w, stats) = OtpStats::decode(&p);
             self.held = Some(w);
-            Ok(Some((w, OtpStats { programs: g(0), bits_blown: g(1), rejected: g(2) })))
+            Ok(Some((w, stats)))
         }
     }
 
@@ -200,17 +199,12 @@ mod otp {
                 self.read()?;
             }
             if let Some(old) = &self.held {
-                if old.iter().zip(w).any(|(o, n)| o & !n != 0) {
+                if crate::otp::clears_a_fuse(old, w) {
                     return Err(BackingError::WouldClear);
                 }
             }
             let mut p = Vec::with_capacity(PAYLOAD);
-            for x in w {
-                p.extend_from_slice(&x.to_le_bytes());
-            }
-            for v in [stats.programs, stats.bits_blown, stats.rejected] {
-                p.extend_from_slice(&v.to_le_bytes());
-            }
+            OtpStats::encode(w, stats, &mut p);
             self.ring.append(&mut self.f, &p).map_err(|_| BackingError::Io)?;
             self.held = Some(*w);
             Ok(())

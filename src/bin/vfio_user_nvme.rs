@@ -10,11 +10,14 @@
 //! of its reach and the commands touching it fail.  The firmware runs on the simulator's clock paced to wall time.  The drive is in
 //! RAM; with `--dir DIR` (feature `file-media`) it is kept in `DIR`.  See docs/VFIO_USER.md.
 
+#[path = "common/drive.rs"]
+mod drive;
+
 use std::time::Duration;
 
 use nvme_rs::pciem::PciemBridge;
 use nvme_rs::vfio_user::VfioUserServer;
-use nvme_rs::{sim, Ssd};
+use nvme_rs::sim;
 
 fn usage() -> ! {
     eprintln!("usage: vfio-user-nvme [--socket PATH] [--dir DRIVE_DIRECTORY]");
@@ -31,25 +34,7 @@ fn main() {
             _ => usage(),
         }
     }
-    let ssd = match dir {
-        None => Ssd::new_ram(),
-        #[cfg(feature = "file-media")]
-        Some(d) => {
-            let f = nvme_rs::file_drive::DriveFiles::in_dir(&d);
-            match sim::run(nvme_rs::file_drive::open_drive(&f, Default::default())) {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("cannot open the drive: {e}");
-                    std::process::exit(1);
-                }
-            }
-        }
-        #[cfg(not(feature = "file-media"))]
-        Some(_) => {
-            eprintln!("--dir needs the file-media feature");
-            std::process::exit(2);
-        }
-    };
+    let ssd = drive::open(dir);
     let (server, dev) = VfioUserServer::start(&socket).unwrap_or_else(|e| {
         eprintln!("cannot listen on {socket}: {e}");
         std::process::exit(1);
