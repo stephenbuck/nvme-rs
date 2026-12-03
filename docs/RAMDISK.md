@@ -25,5 +25,5 @@ From the shell binary: `cargo run --release --features sim --bin shell -- --ram`
 * Pages are allocated on first write; a trimmed or formatted page goes to a pool and the next write reuses it, so a steady workload allocates nothing after warm-up.
 * A read of an unmapped or out-of-range block returns zeros (out of range also returns an error); a short write zero-fills the rest of the page.
 * `free_blocks()` is the unwritten capacity in erase-block units, so the shell's and SMART's free-space figures stay meaningful.
-* Not modelled: fault injection (`inject` commands do nothing), FDP (`fdp_mode` is `None`), die placement, wear (`wear`/`bad` report zeros).
+* Not modelled: fault injection (`inject` commands do nothing), FDP (`fdp_mode` is `None`), die placement, wear (`wear`/`blocks bad` report zeros).
 * Tests: `tests/ram_media_tests.rs`.

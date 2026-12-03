@@ -43,7 +43,7 @@ Static dispatch: no allocation, and no `dyn` on the firmware's hot path.
 | `Greedy` | fewest valid pages (first on a tie): the least copying now | yes |
 | `CostBenefit` | largest `(1 − u) · age / (1 + u)`, `u` the valid fraction (Rosenblum and Ousterhout, LFS): an old, mostly-invalid block first; a young block whose hot data may still be overwritten waits | with feature `gc-cost-benefit` |
 
-The firmware (`bg_task`'s "urgent" test) and the shell (`gcstat`, `gc`) read the policy's name and thresholds through `Media::gc_info()`.
+The firmware (`bg_task`'s "urgent" test) and the shell (`gc`) read the policy's name and thresholds through `Media::gc_info()`.
 
 ## Measured
 

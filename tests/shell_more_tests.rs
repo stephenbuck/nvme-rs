@@ -83,7 +83,7 @@ fn otp_and_rot_show_the_security_state() {
 fn nswp_pi_opal_virt_and_streams_views() {
     let ssd = Ssd::new();
     run(&ssd, async {
-        assert!(ssd.shell_exec("nswp").await.to_string().contains("commands refused"));
+        assert!(ssd.shell_exec("ns wp").await.to_string().contains("commands refused"));
         assert!(ssd.shell_exec("pi").await.to_string().contains("LBAF"));
         assert!(ssd.shell_exec("opal").await.to_string().contains("Opal locking SP"));
         assert!(ssd.shell_exec("virt").await.to_string().contains("secondary 1"));

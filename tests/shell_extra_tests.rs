@@ -28,14 +28,18 @@ fn cmp_finds_the_first_difference() {
 }
 
 #[test]
-fn wl_gcstat_qd_ctl_events_mem_read_state() {
+fn wear_gc_queues_ctl_events_mem_read_state() {
     let ssd = Ssd::new();
     run(&ssd, async {
         ssd.shell_exec("fill 1 0 128 inc confirm").await;
-        let w = ssd.shell_exec("wl").await;
-        assert!(w.contains("coldest:") && w.contains("hottest:") && w.contains("spread") && w.contains("not due"), "{w}");
-        let g = ssd.shell_exec("gcstat").await;
-        assert!(g.contains("die  0:") && g.contains("write amplification") && g.contains("free blocks"), "{g}");
+        let w = ssd.shell_exec("wear").await;
+        assert!(w.contains("most worn:") && w.contains("coldest:") && w.contains("not due") && w.contains("runs so far"), "wear holds the wear-levelling view: {w}");
+        let g = ssd.shell_exec("gc").await;
+        let victim = g.contains("cheapest GC victim") || g.contains("no full block to collect");
+        assert!(g.contains("die  0:") && victim && g.contains("write amplification") && g.contains("free blocks"), "gc holds the per-die view: {g}");
+        for gone in ["wl", "gcstat", "bad", "nswp", "set", "source"] {
+            assert!(ssd.shell_exec(gone).await.contains("command not found"), "{gone} was merged into another command");
+        }
         let q = ssd.shell_exec("queues").await;
         assert!(q.contains("admin") && q.contains("PRP pool pages free") && q.contains("oldest"), "{q}");
         assert!(ssd.shell_exec("qd").await.contains("command not found"), "merged into `queues`");

@@ -212,7 +212,7 @@ pub const EXT_CMDS: &[(&str, &str)] = &[
     ("regs", "controller registers (CAP VS CC CSTS AQA ASQ ACQ) decoded"),
     ("identify", "ctrl [cmdset] | ns [nsid] | kv | zns | compute | slm | list: decoded Identify data of any namespace's command set"),
     ("getfeat", "<fid|name> [sel]: Get Features"),
-    ("setfeat", "<fid|name> <value> [save]: Set Features"),
+    ("setfeat", "<fid|name> <value> [save]: Set Features; `save` sets the Save bit and writes the saved value to NOR now"),
     ("cmds", "commands in flight"),
     ("lastcmd", "[n]: the last completed commands (I/O and admin)"),
     ("trace", "on [err] [op=x] [q=n] [ns=n] | off | filter | dump [n] [skip] | clear"),
@@ -224,13 +224,11 @@ pub const EXT_CMDS: &[(&str, &str)] = &[
     ("trim", "<nsid> <lba> <n> confirm: deallocate"),
     ("bench", "<nsid> seq|rand r|w <secs> [confirm]: queue depth 1 load"),
     ("lat", "[reset]: read / write latency percentiles"),
-    ("wear", "erase count distribution and the most worn blocks"),
-    ("bad", "bad block list"),
+    ("wear", "erase counts: distribution, most worn and coldest blocks, and whether static wear levelling is due"),
     ("scrub", "[pages] | reset: read pages to flag blocks for refresh"),
     ("selftest", "short | ext | abort: device self-test"),
     ("pf", "confirm: abrupt subsystem reset (no shutdown notification)"),
     ("flr", "PCIe function level reset"),
-    ("set", "<name|fid> <value>: Set Features, then persist to NOR"),
     ("save", "persist to NOR now"),
     ("ratelimit", "show [nsid] | set <nsid> <iops> <kib_s> <burst_us>"),
     ("time", "clock and the timestamp feature"),
@@ -239,12 +237,9 @@ pub const EXT_CMDS: &[(&str, &str)] = &[
     ("repeat", "<n> <command...>: run a command n times (n <= 50)"),
     ("alias", "[name [command...]]: define or list aliases (`;` separates commands inside quotes)"),
     ("unalias", "<name>"),
-    ("run", "<alias>: run an alias (also `source`)"),
-    ("source", "<alias>: run an alias"),
+    ("run", "<alias>: run an alias"),
     ("more", "<command...>: page long output (interactive sessions)"),
     ("cmp", "<nsid> <lba> <n> <hexbyte|inc|zero>: read and compare with the pattern `write` stores; first mismatch"),
-    ("wl", "wear levelling: erase-count spread, coldest and hottest blocks, whether a move is due"),
-    ("gcstat", "free / open / full / bad blocks per die, GC thresholds, cheapest victim, write amplification"),
     ("nand", "the media backend (FTL or RAM disk) and the NAND driver under it, the geometry, and the flash controller's counters (reads, programs, erases, ECC, read retries, failures)"),
     ("heap", "[mark | reset]: heap allocations, live and peak bytes (needs the counting allocator), allocations since `heap mark`"),
     ("cut", "now | after <n> writes | in <ms> | cancel | status: request a power cut (the owner of the drive power-cycles it)"),
@@ -254,7 +249,7 @@ pub const EXT_CMDS: &[(&str, &str)] = &[
     ("export", "[file]: counters, snapshot difference and namespaces as JSON"),
     ("expect", "[!]<text> : <command>: PASS when the output has (lacks) the text; `expect` shows the tally, `expect reset`"),
     ("lba", "<nsid> <lba>: where a block lives (die, channel, block, page) and its flash block's valid pages and erase count; unmapped or uncorrectable"),
-    ("blocks", "[die]: map of block states (F free, O open, U full, B bad) with valid pages and wear"),
+    ("blocks", "[die] | bad: map of block states (F free, O open, U full, B bad) with valid pages and wear; `bad` lists the bad blocks"),
     #[cfg(feature = "otp")]
     ("otp", "fuse array: lifecycle, configuration, locks, ROTPK hashes, security version"),
     #[cfg(feature = "rot")]
@@ -265,8 +260,6 @@ pub const EXT_CMDS: &[(&str, &str)] = &[
     ("streams", "Streams directive: enabled controllers, per-namespace streams and write counts"),
     #[cfg(feature = "tcg")]
     ("opal", "[locks|block-sid confirm|psid-revert <psid> confirm]: Opal active, session, SID block state, locking ranges; `locks` lists every row, the namespace it guards and an open transaction; `block-sid` blocks SID authentication until a power cycle; `psid-revert` reverts the drive with the PSID"),
-    #[cfg(feature = "nswp")]
-    ("nswp", "namespace write protection per namespace"),
     #[cfg(feature = "pi")]
     ("pi", "protection information and metadata format per namespace"),
     #[cfg(feature = "virt")]
@@ -753,7 +746,7 @@ impl Ssd {
         }
         let mut exp = [0u8; SHELL_LINE_MAX];
         let mut n = 0usize;
-        let body = if first == "run" || first == "source" {
+        let body = if first == "run" {
             self.alias_get(first_word(tail)).map(|a| (a, ""))
         } else {
             self.alias_get(first).map(|a| (a, tail))
@@ -856,7 +849,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("blocks", "blocks 0"),
     ("getfeat", "getfeat volatile-wc"),
     ("setfeat", "setfeat volatile-wc 1"),
-    ("set", "set temp-threshold 0x15e"),
+    ("setfeat", "setfeat temp-threshold 0x15e save"),
     ("log", "log 02 ; log 02 512"),
     ("identify", "identify ns 1"),
     ("trace", "trace on err ; trace dump 5"),
@@ -874,7 +867,7 @@ const EXAMPLES: &[(&str, &str)] = &[
 ];
 
 /// Commands whose first argument is a feature (name or id).
-const FEATURE_ARG: &[&str] = &["getfeat", "setfeat", "set"];
+const FEATURE_ARG: &[&str] = &["getfeat", "setfeat"];
 /// Commands whose first argument is a namespace id.
 const NSID_ARG: &[&str] = &["read", "write", "verify", "fill", "trim", "bench", "lba", "cmp"];
 
@@ -940,8 +933,7 @@ impl Ssd {
             "regs" => self.sh_regs(o),
             "identify" => self.sh_identify(a, o).await,
             "getfeat" => self.sh_getfeat(a, o).await,
-            "setfeat" => self.sh_setfeat(a, o, false).await,
-            "set" => self.sh_setfeat(a, o, true).await,
+            "setfeat" => self.sh_setfeat(a, o).await,
             "cmds" => self.sh_cmds(o),
             "lastcmd" => self.sh_lastcmd(a, o),
             "trace" => self.sh_trace(a, o),
@@ -962,7 +954,6 @@ impl Ssd {
             "bench" => self.sh_bench(a, o).await,
             "lat" => self.sh_lat(a, o),
             "wear" => self.sh_wear(o),
-            "bad" => self.sh_bad(o),
             "scrub" => self.sh_scrub(a, o).await,
             "selftest" => self.sh_selftest(a, o).await,
             "pf" => {
@@ -1002,7 +993,7 @@ impl Ssd {
                 }
                 None => o.push_str("usage: unalias <name>\n"),
             },
-            "run" | "source" => o.push_str("usage: run <alias>   (no such alias)\n"), // a defined alias is run by the line executor
+            "run" => o.push_str("usage: run <alias>   (no such alias)\n"), // a defined alias is run by the line executor
             "more" => o.push_str("usage: more <command...>\n"),
             "repeat" => o.push_str("usage: repeat <n> <command...>\n"),
             "lba" => self.sh_lba(a, o),
@@ -1033,8 +1024,6 @@ impl Ssd {
             },
             #[cfg(feature = "tcg")]
             "opal" => self.sh_opal(a, o),
-            #[cfg(feature = "nswp")]
-            "nswp" => self.sh_nswp(o),
             #[cfg(feature = "pi")]
             "pi" => self.sh_pi(o),
             #[cfg(feature = "virt")]
@@ -1045,8 +1034,6 @@ impl Ssd {
             "diff" => self.sh_diff(a, o),
             "watch" => o.push_str("usage: watch <n> <ms> <command...>\n"),
             "cmp" => self.sh_cmp(a, o).await,
-            "wl" => self.sh_wl(o),
-            "gcstat" => self.sh_gcstat(o),
             "nand" => self.sh_nand(o),
             "heap" => self.sh_heap(a, o),
             "cut" => self.sh_cut(a, o),
@@ -1286,13 +1273,14 @@ impl Ssd {
         }
     }
 
-    async fn sh_setfeat(&self, a: &[&str], o: &mut ShellOut, persist: bool) {
+    async fn sh_setfeat(&self, a: &[&str], o: &mut ShellOut) {
         let (Some(fid), Some(val)) = (a.first().and_then(|s| fid_of(s)), a.get(1).and_then(|s| num(s))) else { return o.push_str("usage: setfeat <fid hex|name> <value> [save]\n") };
         let save = a.get(2) == Some(&"save");
         let buf = self.admin_buf();
         let c = self.admin(AdminCmd { prp1: buf, ..AdminCmd::set_features(fid, val as u32, save) }).await;
         w!(o, "setfeat {fid:#04x} ({}) = {val:#x}: {}  result {:#x}\n", fid_name(fid), c.status, c.dw0);
-        if persist && c.status.is_success() {
+        // a saved value goes to NOR now rather than at the next flush
+        if save && c.status.is_success() {
             self.sh_save(o).await;
         }
     }
@@ -2380,6 +2368,8 @@ impl Ssd {
             w!(o, "  blk {gb} (die {} #{}) {pe}", gb / BLOCKS_PER_DIE, gb % BLOCKS_PER_DIE);
         }
         o.push_str("\n");
+        drop(ftl); // wl_lines takes the media again
+        self.wl_lines(o);
     }
 
     fn sh_bad(&self, o: &mut ShellOut) {
@@ -2585,7 +2575,7 @@ impl Ssd {
     // ---- namespaces ----
 
     async fn sh_ns_ext(&self, a: &[&str], o: &mut ShellOut) {
-        let usage = "usage: ns | ns create <blocks> [shared] [group N] | ns create <bytes> kv | ns delete <nsid> confirm | ns attach <nsid> | ns detach <nsid>\n";
+        let usage = "usage: ns | ns wp | ns create <blocks> [shared] [group N] | ns create <bytes> kv | ns delete <nsid> confirm | ns attach <nsid> | ns detach <nsid>\n";
         let id = a.get(1).and_then(|s| num(s));
         match (a[0], id) {
             ("create", Some(blocks)) if blocks > 0 => self.sh_ns_create_opts(blocks, &a[2..], o).await,
@@ -2777,6 +2767,9 @@ impl Ssd {
     }
 
     fn sh_blocks(&self, a: &[&str], o: &mut ShellOut) {
+        if a.first() == Some(&"bad") {
+            return self.sh_bad(o);
+        }
         let Some(ftl) = self.ftl.try_get() else { return o.push_str("media busy (a flash operation is in flight): try again\n") };
         if ftl.block_state(0).is_none() {
             return o.push_str("this media does not report block states\n");
@@ -3126,94 +3119,37 @@ impl Ssd {
 
     // ---- wl ----
 
-    fn sh_wl(&self, o: &mut ShellOut) {
+    /// The wear-levelling part of `wear` (whose caller has already said when the media does not report wear): the coldest blocks,
+    /// whether a static move is due, and the moves so far.
+    fn wl_lines(&self, o: &mut ShellOut) {
         let Some(ftl) = self.ftl.try_get() else { return o.push_str(NO_FTL) };
-        if ftl.block_info(0).is_none() {
-            return o.push_str("this media does not report block wear\n");
-        }
         let mut cold = [(u32::MAX, 0usize); 3];
-        let mut hot = [(0u32, 0usize); 3];
-        let (mut n, mut sum, mut bad) = (0u64, 0u64, 0u32);
+        let mut hi = None::<u32>;
         for gb in 0..TOTAL_BLOCKS {
-            let Some((pe, b)) = ftl.block_info(gb) else { break };
-            if b {
-                bad += 1;
+            let Some((pe, bad)) = ftl.block_info(gb) else { break };
+            if bad {
                 continue;
             }
-            n += 1;
-            sum += pe as u64;
+            hi = Some(hi.map_or(pe, |h| h.max(pe)));
             if pe < cold[2].0 {
                 cold[2] = (pe, gb);
                 cold.sort_unstable_by_key(|t| t.0);
             }
-            if pe > hot[2].0 || (hot[2].0 == 0 && pe == 0 && hot[2].1 == 0) {
-                hot[2] = (pe, gb);
-                hot.sort_unstable_by_key(|t| core::cmp::Reverse(t.0));
-            }
         }
-        if n == 0 {
-            return o.push_str("no usable blocks\n");
+        let Some(hi) = hi else { return }; // no usable block (`wear` said so)
+        let lo = cold[0].0;
+        o.push_str("coldest:");
+        for (pe, gb) in cold.iter().filter(|t| t.0 != u32::MAX) {
+            let st = ftl.block_state(*gb).map_or('?', |s| s.0);
+            w!(o, "  block {gb} ({pe}x, {st})");
         }
-        let (lo, hi) = (cold[0].0, hot[0].0);
-        w!(o, "{n} usable blocks ({bad} bad)  erase count min {lo} avg {} max {hi}  spread {}\n", sum / n, hi - lo);
-        let show = |o: &mut ShellOut, name: &str, v: &[(u32, usize); 3]| {
-            w!(o, "{name}:");
-            for (pe, gb) in v.iter().filter(|t| t.0 != u32::MAX) {
-                let st = ftl.block_state(*gb).map_or('?', |s| s.0);
-                w!(o, "  block {gb} ({pe}x, {st})");
-            }
-            o.push_str("\n");
-        };
-        show(o, "coldest", &cold);
-        show(o, "hottest", &hot);
+        o.push_str("\n");
         let s = ftl.stats();
         w!(o, "static wear levelling moves a cold block when the spread reaches {WL_DELTA} (at most every {WL_ERASE_INTERVAL} erases): {}\n", if hi - lo >= WL_DELTA { "due" } else { "not due" });
         w!(o, "runs so far {}  pages moved {}\n", s.wl_runs, s.wl_pages_moved);
     }
 
     // ---- gcstat ----
-
-    fn sh_gcstat(&self, o: &mut ShellOut) {
-        let Some(ftl) = self.ftl.try_get() else { return o.push_str(NO_FTL) };
-        if ftl.block_state(0).is_none() {
-            return o.push_str("this media does not report block states\n");
-        }
-        let s = ftl.stats();
-        if PLANES > 1 {
-            w!(o, "{PLANES} planes per die: writes are striped over {NUM_LANES} lanes (die, plane)\n");
-        }
-        let (pol, bg, fg) = ftl.gc_info();
-        w!(o, "GC policy {pol}  free blocks {}  background GC below {bg} (wanted now: {})  foreground GC at {fg} or fewer\n", ftl.free_blocks(), ftl.bg_needed());
-        let mut victim: Option<(usize, u16)> = None;
-        let mut gone = false;
-        for die in 0..NUM_DIES {
-            let mut c = [0u32; 4]; // free, open, full, bad
-            for b in 0..BLOCKS_PER_DIE {
-                let gb = die * BLOCKS_PER_DIE + b;
-                let Some((st, valid, meta)) = ftl.block_state(gb) else { gone = true; break };
-                c[match st {
-                    'F' => 0,
-                    'O' => 1,
-                    'B' => 3,
-                    _ => 2,
-                }] += 1;
-                if st == 'U' && !meta && victim.map_or(true, |v| valid < v.1) {
-                    victim = Some((gb, valid));
-                }
-            }
-            if gone {
-                break;
-            }
-            w!(o, "die {die:>2}: free {:>4} open {:>2} full {:>4} bad {:>3}\n", c[0], c[1], c[2], c[3]);
-        }
-        match victim {
-            Some((gb, v)) => w!(o, "cheapest GC victim: block {gb} with {v} of {PAGES_PER_BLOCK} pages valid\n"),
-            None => o.push_str("no full block to collect\n"),
-        }
-        let host = s.host_writes.max(1);
-        let all = host + s.gc_pages_moved + s.wl_pages_moved;
-        w!(o, "GC runs {}  pages moved {}  foreground stalls {}  write amplification {}.{:02}\n", s.gc_runs, s.gc_pages_moved, s.fg_gc_stalls, all / host, all * 100 / host % 100);
-    }
 
     // ---- nand, heap ----
 
@@ -3528,7 +3464,7 @@ const BUILTINS: &[(&str, &str)] = &[
     ("fw", "firmware slots; `fw confirm`, `fw activate <slot>`"),
     ("boot", "boot state (trial / revert)"),
     ("nor", "NOR flash persistence: the flash backend and counters; `nor flush`, `nor shutdown`"),
-    ("ns", "namespaces: allocation, attachment, free space"),
+    ("ns", "[wp | create | delete | attach | detach]: namespaces: allocation, attachment, free space; `wp` their write protection"),
     ("topology", "NVM subsystem: controllers, shared resources, namespace attachment"),
     ("ana", "asymmetric namespace access: `ana` shows, `ana <cntlid> <group> opt|nonopt|inacc|loss|change` sets"),
     ("queues", "the admin and I/O queues (size, outstanding and tracked commands, CQ, priority and commands served), commands in flight, the oldest one, PRP pool"),
@@ -3560,7 +3496,7 @@ const BUILTINS: &[(&str, &str)] = &[
     ("hmb", "Host Memory Buffer: state, hit / miss counters"),
     #[cfg(feature = "rsv")]
     ("rsv", "[nsid] reservations: holders, registrants, counters"),
-    ("gc", "garbage collection and wear levelling counters; `gc run` does one pass"),
+    ("gc", "[run]: garbage collection: policy and thresholds, blocks per die, cheapest victim, counters, write amplification; `run` does one pass"),
     ("aer", "async event requests waiting, events queued, masked types"),
     #[cfg(feature = "zns")]
     ("zones", "[n | changed | die] zoned namespace: zone states and write pointers; changed zone lists; zone placement on the dies"),
@@ -3708,12 +3644,12 @@ fn pcie_error_by_name(n: &str) -> Option<crate::pcie::PcieError> {
 
 /// Command categories shown by `help`: (name, heading, members).  Both the categories and the members of each are in name order (`categories_and_members_are_sorted` checks it).  A member that is not compiled in (or not registered) is left out.
 const CATEGORIES: &[(&str, &str, &[&str])] = &[
-    ("controller", "controller state and features:\n", &["ana", "ctl", "events", "fabrics", "features", "getfeat", "identify", "log", "ns", "nswp", "opal", "queues", "ratelimit", "regs", "save", "set", "setfeat", "topology", "virt"]),
+    ("controller", "controller state and features:\n", &["ana", "ctl", "events", "fabrics", "features", "getfeat", "identify", "log", "ns", "opal", "queues", "ratelimit", "regs", "save", "setfeat", "topology", "virt"]),
     ("data", "data path and namespaces:\n", &["bench", "cmp", "compute", "fill", "hexdump", "kv", "lba", "pi", "read", "sanitize", "scrub", "streams", "trim", "verify", "write", "zones", "zrwa"]),
     ("firmware", "firmware and persistence:\n", &["boot", "fw", "nor", "otp", "rot"]),
     ("hardware", "transports and hardware:\n", &["fdp", "hmb", "pcie", "pmr", "rsv", "smbus", "tcp", "telnet", "uart", "usb"]),
-    ("health", "health and performance:\n", &["aer", "bad", "blocks", "diff", "dma", "errors", "ftl", "gc", "gcstat", "lat", "nand", "power", "smart", "snap", "stats", "temp", "wear", "wl"]),
-    ("shell", "the shell itself:\n", &["alias", "echo", "expect", "help", "more", "repeat", "run", "source", "unalias", "watch"]),
+    ("health", "health and performance:\n", &["aer", "blocks", "diff", "dma", "errors", "ftl", "gc", "lat", "nand", "power", "smart", "snap", "stats", "temp", "wear"]),
+    ("shell", "the shell itself:\n", &["alias", "echo", "expect", "help", "more", "repeat", "run", "unalias", "watch"]),
     ("system", "system:\n", &["board", "config", "debug", "dumpstate", "export", "flr", "heap", "mem", "panic", "pf", "powerfail", "reset", "status", "tasks", "time", "uptime", "version", "watchdog"]),
     ("test", "fault injection and self-test:\n", &["cut", "fault", "inject", "selftest"]),
     ("trace", "command log and tracing:\n", &["cmds", "dmesg", "lastcmd", "trace"]),
@@ -3796,12 +3732,12 @@ impl Ssd {
             "fw" => self.sh_fw(args, o).await,
             "boot" => self.sh_boot(o),
             "nor" => self.sh_nor(args, o).await,
-            "ns" => {
-                if !args.is_empty() {
-                    return self.sh_ns_ext(args, o).await;
-                }
-                self.ns_summary_to(o)
-            }
+            "ns" => match args.first().copied() {
+                None => self.ns_summary_to(o),
+                #[cfg(feature = "nswp")]
+                Some("wp") => self.sh_nswp(o),
+                Some(_) => self.sh_ns_ext(args, o).await,
+            },
             "topology" => self.sh_topology(o),
             "ana" => self.sh_ana(args, o),
             "queues" => self.sh_queues(o),
@@ -4359,10 +4295,42 @@ impl Ssd {
             let moved = self.ftl.lock().await.background().await;
             w!(o, "{}\n", if moved { "one background pass done" } else { "nothing to do" });
         }
-        let Some(f) = self.ftl.try_get() else { return o.push_str("media busy (a flash operation is in flight): try again\n") };
+        self.gc_report(o);
+    }
+
+    /// `gc`: policy and thresholds, the blocks of each die, the cheapest victim, then the counters and the write amplification.
+    fn gc_report(&self, o: &mut ShellOut) {
+        let Some(f) = self.ftl.try_get() else { return o.push_str(NO_FTL) };
         let s = f.stats();
         let (pol, bg, fg) = f.gc_info();
-        w!(o, "GC policy {pol}  free blocks {} (background GC below {bg}, foreground at {fg})  background wanted: {}\n", f.free_blocks(), f.bg_needed());
+        if PLANES > 1 {
+            w!(o, "{PLANES} planes per die: writes are striped over {NUM_LANES} lanes (die, plane)\n");
+        }
+        w!(o, "GC policy {pol}  free blocks {} (background GC below {bg}, foreground at {fg} or fewer)  background wanted: {}\n", f.free_blocks(), f.bg_needed());
+        if f.block_state(0).is_some() {
+            let mut victim: Option<(usize, u16)> = None;
+            'dies: for die in 0..NUM_DIES {
+                let mut c = [0u32; 4]; // free, open, full, bad
+                for b in 0..BLOCKS_PER_DIE {
+                    let gb = die * BLOCKS_PER_DIE + b;
+                    let Some((st, valid, meta)) = f.block_state(gb) else { break 'dies };
+                    c[match st {
+                        'F' => 0,
+                        'O' => 1,
+                        'B' => 3,
+                        _ => 2,
+                    }] += 1;
+                    if st == 'U' && !meta && victim.map_or(true, |v| valid < v.1) {
+                        victim = Some((gb, valid));
+                    }
+                }
+                w!(o, "die {die:>2}: free {:>4} open {:>2} full {:>4} bad {:>3}\n", c[0], c[1], c[2], c[3]);
+            }
+            match victim {
+                Some((gb, v)) => w!(o, "cheapest GC victim: block {gb} with {v} of {PAGES_PER_BLOCK} pages valid\n"),
+                None => o.push_str("no full block to collect\n"),
+            }
+        }
         w!(o, "GC runs {}  pages moved {}  foreground stalls {}\n", s.gc_runs, s.gc_pages_moved, s.fg_gc_stalls);
         w!(o, "wear levelling runs {}  pages moved {}\n", s.wl_runs, s.wl_pages_moved);
         w!(o, "program failures {}  blocks retired {}  refresh flagged {}  lost pages {}\n", s.program_failures, s.blocks_retired, s.refresh_flagged, s.lost_pages);

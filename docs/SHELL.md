@@ -6,7 +6,7 @@ boxed async handlers, `Shell::run(input, output)`, history, completion), but not
 here, so this is a small self-contained implementation. Sketch of forwarding to it: see the module docs (untested).
 
 Editing: echo, backspace, Ctrl-U, Ctrl-C, Ctrl-D (on an empty line ends the session), CR / LF / CRLF; lines are cut at `SHELL_LINE_MAX` (128) with a bell.
-Up / Down recall the last 8 lines, Tab completes the command name and, for `getfeat` / `setfeat` / `set`, the feature name and, for `read write verify fill trim bench lba cmp`, the id of an attached namespace (a second Tab lists the candidates); `help <name>` and `<name> -h` add an example line where there is one, `more <cmd>` pages output 20 lines at a time
+Up / Down recall the last 8 lines, Tab completes the command name and, for `getfeat` / `setfeat`, the feature name and, for `read write verify fill trim bench lba cmp`, the id of an attached namespace (a second Tab lists the candidates); `help <name>` and `<name> -h` add an example line where there is one, `more <cmd>` pages output 20 lines at a time
 (space: next page, `q`: stop); other escape sequences are still ignored.  Without it: no history, no completion.
 
 ## Running it
@@ -45,7 +45,7 @@ creates one.  On real hardware, give `shell_run` a UART implementing `ShellIo`.
 | `config` | the product name and model number (`PRODUCT_NAME`, `MODEL_NUMBER` in `config.rs`; the model number is Identify Controller MN), compile-time geometry (channels, dies, blocks, page size, over-provisioning), transfer and queue limits, and which Cargo features are on / off |
 | `hmb` | (feature `hmb`) enabled or not, size, descriptors, cache slots, hit / miss / update / error counters |
 | `rsv` | (feature `rsv`) `[nsid]` reservation counters and, per namespace, type, holder, generation, PTPL, registrant count |
-| `gc` | free blocks and GC thresholds, GC / wear levelling / retirement counters, write amplification; `gc run` does one background pass |
+| `gc [run]` | the GC policy, free blocks and thresholds and whether background GC is wanted; free / open / full / bad blocks per die (and the lanes with planes); the cheapest victim block; GC / wear levelling / retirement counters and write amplification. `gc run` does one background pass first |
 | `aer` | async event requests waiting, events queued, masked event types |
 | `zones` | (feature `zns`) zone state totals; `zones [n]` lists used zones or zone n; `zones changed` shows each controller's Changed Zone List (not cleared); `zones die` shows the die each zone is meant for, where its pages really are, and how many GC moved off the die |
 | `kv` | (feature `kv`) the store backend, key count, bytes used and log state |
@@ -100,29 +100,28 @@ the extended commands in `src/console/shell.rs`, tests `tests/shell_ext_tests.rs
 |---|---|
 | `regs` | CAP, VS, INTMS, CC, CSTS, AQA, ASQ, ACQ decoded |
 | `identify ctrl [nvm\|kv\|zns\|compute\|slm]` / `ns [n]` / `kv` / `zns` / `compute` / `slm` / `list` | decoded Identify data. `ctrl` is Identify Controller; with a command set, that set's controller structure (CNS 06h: ZASL and version for zoned, the version for compute and SLM). `ns n` names the namespace's command set, shows the NVM structure (CNS 00h, with LBA formats) for NVM and zoned namespaces, and the command set's own structure (CNS 05h) for the others: KV formats and limits, zone size and resource limits, SLM size and Memory Copy limits, compute program limits. `kv`, `zns`, `compute` and `slm` are `ns` of those namespaces (4, 5, 2, 3). `list` gives each active namespace with its command set |
-| `getfeat <fid\|name> [sel]`, `setfeat <fid\|name> <value> [save]` | Get / Set Features by number or name (`kato`, `timestamp`, `arbitration`, ...), data shown for features that return it |
-| `set <name> <value>`, `save` | Set Features then flush NOR; flush NOR |
+| `getfeat <fid\|name> [sel]`, `setfeat <fid\|name> <value> [save]` | Get / Set Features by number or name (`kato`, `timestamp`, `arbitration`, ...), data shown for features that return it. `save` sets the Save bit and flushes NOR, so the saved value is on flash at once |
+| `save` | flush NOR |
 | `cmds`, `lastcmd [n]`, `trace ...` | command log, see below |
 | `read <nsid> <lba> [n]`, `hexdump [off] [len]` | read up to 16 blocks, show 64 bytes; dump the buffer |
 | `write <nsid> <lba> <hexbyte\|inc\|rand> [n] confirm`, `fill ... confirm`, `trim <nsid> <lba> <n> confirm` | modify data |
 | `verify <nsid> <lba> <n>` | Verify in chunks of 64, failing LBAs listed (first 8) |
 | `bench <nsid> seq\|rand r\|w <secs> [confirm]` | queue depth 1, 4 KiB: IOPS, MB/s, average, p50 / p99 as power-of-two bucket bounds, max. Capped at 60 s and 200000 operations; the shell is busy meanwhile |
 | `lat [reset]` | read / write average, p50, p90, p99, p99.9, max from the firmware histogram |
-| `wear`, `bad`, `scrub [pages]\|reset` | erase count distribution and most worn blocks; bad block list; read pages (from a cursor) so blocks with many corrected bits are flagged for refresh |
+| `wear`, `scrub [pages]\|reset` | erase count distribution, the most worn and the three coldest blocks (with state), whether static wear levelling is due, its runs and pages moved; read pages (from a cursor) so blocks with many corrected bits are flagged for refresh |
 | `inject list\|clear\|delay <us> [n]\|uncorrectable <lba> [n]\|bitflip <lba> <bits>` | added to the earlier `inject` forms |
 | `selftest short\|ext\|abort`, `flr`, `pf confirm` | `pf` is an abrupt NVM subsystem reset, **not** a power loss (the device cannot cut its own power) |
 | `ratelimit show [nsid]\|set <nsid> <iops> <kib_s> <burst_us>` | the vendor rate limiter (feature `ratelimit`) |
 | `topology` | the NVM subsystem: controllers (id, slot, kind), what they share, per-controller namespace attachment matrix, free space |
-| `ns create <blocks> [shared] [group N]\|create <bytes> kv\|delete <n> confirm\|attach <n>\|detach <n>` | namespace management (feature `nsmgmt`); `shared` creates a shareable namespace, `group` sets its ANA group; `kv` creates the key-value namespace (NSID 4, after `ns delete 4`) holding `<bytes>` of keys + values |
+| `ns wp`, `ns create <blocks> [shared] [group N]\|create <bytes> kv\|delete <n> confirm\|attach <n>\|detach <n>` | `wp`: each namespace's write protection and the commands refused (feature `nswp`); namespace management (feature `nsmgmt`); `shared` creates a shareable namespace, `group` sets its ANA group; `kv` creates the key-value namespace (NSID 4, after `ns delete 4`) holding `<bytes>` of keys + values |
 | `lba <nsid> <lba>` | where one logical block lives: the FTL lba, then die (and channel), block within the die, page within the block (plane with multi-plane), global block and physical page; then that flash block's valid pages, state and erase count; or "not mapped", and the uncorrectable mark |
-| `blocks [die]` | one line per die: `.` free, `O` open, `B` bad, a digit for a full block (valid pages in tenths: low digits are garbage-collection candidates) |
+| `blocks [die]`, `blocks bad` | `bad`: the bad block list and spare; otherwise one line per die: `.` free, `O` open, `B` bad, a digit for a full block (valid pages in tenths: low digits are garbage-collection candidates) |
 | `otp`, `rot` | fuse array (lifecycle, config bits, region locks, ROTPK hash prefixes, security version) and the root-of-trust boot record and counters (features `otp`, `rot`) |
-| `zrwa`, `streams`, `opal`, `nswp`, `pi`, `virt` | read-only views of ZNS random write areas, the Streams directive, Opal locking state, namespace write protection, protection information format, and SR-IOV resources (each needs its feature) |
+| `zrwa`, `streams`, `opal`, `pi`, `virt` | read-only views of ZNS random write areas, the Streams directive, Opal locking state, protection information format, and SR-IOV resources (each needs its feature) |
 | `pmr`, `pmr flush`, `pmr lossy on\|off` | Persistent Memory Region: enabled / ready / memory space, writes not yet persistent, counters; make everything persistent; choose whether a power loss takes back un-persisted writes (feature `pmr`) |
 | `snap` \| `diff` | `snap` records the I/O and FTL counters, `diff` prints only what changed since (`snap clear` forgets all). `snap a` / `snap b` / `snap c` fill named slots; `diff x y` compares two of `snap`, `a`, `b`, `c`, `now` (y minus x) |
 | `watch <n> <ms> <command...>` | runs a command n times (at most 20), ms apart (at most 10000) |
 | `cmp <nsid> <lba> <n> <hexbyte\|inc\|zero>` | reads and compares with what `write ... <pattern> <n>` stores; the first differing byte (LBA, offset, read, expected) and the count |
-| `wl` | erase-count spread, the three coldest and hottest blocks (with state), whether static wear levelling is due, runs and pages moved |
 | `opal locks` | every locking row that is a namespace's global row or has a range or a lock: the namespace it guards (rows 20–23 are NSIDs 2–5), read / write lock state and enable, lock on reset, and whether a transaction is open |
 | `opal block-sid confirm` | (features `tcg`, `host`) block SID authentication until the next power cycle; `opal` then shows it as BLOCKED |
 | `opal psid-revert <psid> confirm` | revert the whole drive with the PSID (erases every namespace, SID password back to MSID, Locking SP inactive) |
@@ -145,7 +144,6 @@ the extended commands in `src/console/shell.rs`, tests `tests/shell_ext_tests.rs
 | `compute selftest` | fill local memory with a pattern, run the device programs (and the eBPF sample) and compare with host-computed results |
 | `nand` | the media backend (FTL or RAM disk) and the NAND driver under it (simulated, file image, NOR, flash controller), the geometry, and (when there is NAND) the flash controller counters: page reads, programs, erases, ECC corrected pages and bits, read retries, uncorrectable pages, failed programs and erases, bad blocks (totals; the model keeps no per-die ECC counters or read levels).  Replaces `nandctl` |
 | `heap [mark \| reset]` | allocations, frees, live and peak bytes, allocations since `heap mark`. Needs the global allocator wrapped in `heapstat::Counting`; otherwise it says so |
-| `gcstat` | free / open / full / bad blocks per die, the GC policy and its thresholds and whether background GC is wanted, the cheapest victim block, write amplification |
 | `ctl` | every controller of the subsystem: kind, attached namespaces, ANA state per group; queue counts of this one |
 | `events` | queued asynchronous events (type, info, log page), requests waiting, masked types |
 | `fault read\|prog <die> [n]` | `prog`: the next program of n open (else free) blocks of the die fails; `read`: n mapped pages of the die read with more bit errors than the ECC corrects (`erase`: not modelled) |
@@ -154,7 +152,7 @@ the extended commands in `src/console/shell.rs`, tests `tests/shell_ext_tests.rs
 | `expect [!]<text> : <command>` | runs the command, `PASS` if its output has (with `!`: lacks) the text, else `FAIL` and the output; `expect` shows the tally, `expect reset` clears it |
 | `mem` | now also a `live use:` part: host RAM handed out, PRP pool, parked Execute completions, PMR writes not durable, commands tracked |
 | `time`, `dumpstate` | |
-| `echo`, `repeat <n> <cmd>` (n <= 50), `alias [name "cmd; cmd"]`, `unalias`, `run <alias>` / `source` | `;` separates commands (not inside double quotes); 4 aliases of 12-character names and 64-character bodies; an alias cannot hide a command; no alias inside an alias; `repeat` does not nest |
+| `echo`, `repeat <n> <cmd>` (n <= 50), `alias [name "cmd; cmd"]`, `unalias`, `run <alias>` | `;` separates commands (not inside double quotes); 4 aliases of 12-character names and 64-character bodies; an alias cannot hide a command; no alias inside an alias; `repeat` does not nest |
 
 ### Command log
 

@@ -177,7 +177,7 @@ fn faults_latency_and_wear() {
         assert!(ssd.shell_exec("lat").await.contains("no samples"));
         let w = ssd.shell_exec("wear").await;
         assert!(w.contains("erase count") && w.contains("most worn"), "{w}");
-        assert!(ssd.shell_exec("bad").await.contains("bad blocks"));
+        assert!(ssd.shell_exec("blocks bad").await.contains("bad blocks"));
         let s = ssd.shell_exec("scrub 16").await;
         assert!(s.contains("scrubbed") && s.contains("uncorrectable"), "{s}");
         assert!(ssd.shell_exec("scrub reset").await.contains("LBA 0"));
