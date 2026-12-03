@@ -364,7 +364,7 @@ impl<T: embedded_storage::nor_flash::NorFlash> BlockingNor for HalNor<T> {
     /// interrupts off (embassy-rp: the whole range under one critical section) then keeps them off for one sector at a time, tens of
     /// ms, not for a block's worth (16 sectors, most of a second).
     fn erase(&mut self, from: u32, to: u32) -> Result<(), NorFail> {
-        let step = Self::ERASE_SIZE as u32;
+        let step = Self::ERASE_SIZE as u32; // a flash sector (4 KiB or so): far below u32::MAX
         let mut a = from;
         while a < to {
             let b = (a + step).min(to);

@@ -83,7 +83,7 @@ impl DmaCopy for RpDma {
 
 /// The hardware watchdog's timeout.  Flash erase and program are synchronous (`NorNand` on `HalNor`), so the executor, and with it the
 /// feeder, does not run while a block is erased: 18 sectors, about 45 ms each typically, 400 ms at the flash's rated maximum (W25Q32,
-/// a datasheet figure from memory), so up to about 7.2 s.  8 s covers that; the RP2350's limit is 0xFF_FFFF us (about 16.7 s).
+/// a datasheet figure from memory), so up to about 7.2 s.  8 s covers that; the RP2350's limit is `0xFF_FFFF` us (about 16.7 s).
 const WATCHDOG_TIMEOUT: embassy_time::Duration = embassy_time::Duration::from_secs(8);
 
 /// embassy-rp's watchdog as the library's [`nvme_rs::watchdog::Watchdog`]: fed only while no command is stuck.

@@ -17,8 +17,9 @@ use super::compute::Mem;
 pub struct ExecCtx<'a> {
     /// The data buffer that follows the memory range descriptors.
     pub pdata: &'a [u8],
-    /// Command parameters 1 and 2 (CDW 12-15).
+    /// Command parameter 1 (CDW 12-13).
     pub p1: u64,
+    /// Command parameter 2 (CDW 14-15).
     pub p2: u64,
     /// The controller's time, for programs that read a clock.
     pub time_ns: u64,
@@ -82,6 +83,7 @@ pub enum Loaded {
     /// Not loaded (an empty or partly loaded slot).
     #[default]
     None,
+    /// A verified eBPF program.
     #[cfg(feature = "cs-ebpf")]
     Ebpf(<Ebpf as ProgramRuntime>::Program),
 }
@@ -93,11 +95,13 @@ pub const RUNTIMES: &[(u8, u32)] = &[
 ];
 
 /// Is there a runtime for this Program Type?
+#[must_use]
 pub fn supported(ptype: u8) -> bool {
     RUNTIMES.iter().any(|&(t, _)| t == ptype)
 }
 
 /// Load a complete image with the runtime of `ptype`; `None` if it is rejected or no runtime has that type.
+#[must_use]
 pub fn load(ptype: u8, image: &[u8]) -> Option<Loaded> {
     match ptype {
         #[cfg(feature = "cs-ebpf")]
