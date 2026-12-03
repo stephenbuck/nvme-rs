@@ -55,6 +55,33 @@ std::thread_local! {
     static STATS: std::cell::Cell<SimStats> = const { std::cell::Cell::new(SimStats { alarms: 0, jumps: 0, polls: 0 }) };
     /// `run_realtime`: sleep for the virtual time a jump skips, so the clock follows the wall clock.
     static PACED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// `run_realtime`: what waits in place of that sleep ([`set_idle_wait`]).
+    static IDLE_WAIT: RefCell<Option<IdleWait>> = const { RefCell::new(None) };
+}
+
+/// See [`set_idle_wait`].
+pub type IdleWait = Box<dyn FnMut(u64) -> bool>;
+
+/// For [`run_realtime`]: `wait(us)` replaces the sleep while every task waits for a timer.  It waits at most `us` microseconds and
+/// returns `true` as soon as there is input, having woken the task that handles it; the clock then moves on by the time that really
+/// passed, not to the next alarm.  The TCP bridge waits on its sockets this way, so a request is seen when it arrives instead of
+/// after an idle sleep.  The wait must not use the simulator (timers, [`spawner`]).  Returns the wait it replaces; `None` restores
+/// the plain sleep.
+pub fn set_idle_wait(wait: Option<IdleWait>) -> Option<IdleWait> {
+    IDLE_WAIT.with(|h| core::mem::replace(&mut *h.borrow_mut(), wait))
+}
+
+/// Wait up to `us` microseconds of real time (the idle wait, or a sleep); the microseconds that passed.
+fn idle_wait(us: u64) -> u64 {
+    let t0 = std::time::Instant::now();
+    match IDLE_WAIT.with(|h| h.borrow_mut().as_mut().map(|f| f(us))) {
+        Some(true) => u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX).min(us),
+        Some(false) => us,
+        None => {
+            std::thread::sleep(std::time::Duration::from_micros(us));
+            us
+        }
+    }
 }
 
 struct SimDriver;
@@ -88,20 +115,36 @@ embassy_time_driver::time_driver_impl!(static DRIVER: SimDriver = SimDriver);
 /// Jump the clock to the earliest pending alarm and wake it.
 /// Returns `false` if there are no alarms.
 pub fn advance_to_next() -> bool {
+    let Some((next, now)) = STATE.with(|s| {
+        let s = s.borrow();
+        s.alarms.iter().map(|a| a.at).min().map(|n| (n, s.now))
+    }) else {
+        return false;
+    };
+    STATS.with(|t| t.set(SimStats { jumps: t.get().jumps + 1, ..t.get() }));
+    if PACED.with(core::cell::Cell::get) && next > now {
+        // ticks are microseconds (embassy-time `tick-hz-1_000_000`); cap one wait so a far alarm cannot stall a socket.  The wait runs
+        // outside the state's borrow: an idle wait wakes a task.
+        let us = (next - now).min(2_000);
+        let waited = idle_wait(us);
+        let (now, first) = STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.now += waited;
+            (s.now, s.alarms.first().map(|a| a.waker.clone()))
+        });
+        if waited < us {
+            return true; // the idle wait saw input and woke the task that handles it
+        }
+        if now < next {
+            // woke early to look at the sockets: the alarm stays pending, wake whoever is polling
+            if let Some(w) = first {
+                w.wake();
+            }
+            return true;
+        }
+    }
     let woken: Option<Vec<Waker>> = STATE.with(|s| {
         let mut s = s.borrow_mut();
-        let next = s.alarms.iter().map(|a| a.at).min()?;
-        STATS.with(|t| t.set(SimStats { jumps: t.get().jumps + 1, ..t.get() }));
-        if PACED.with(core::cell::Cell::get) && next > s.now {
-            // ticks are microseconds (embassy-time `tick-hz-1_000_000`); cap one sleep so a far alarm cannot stall a socket
-            let us = (next - s.now).min(2_000);
-            std::thread::sleep(std::time::Duration::from_micros(us));
-            s.now += us;
-            if s.now < next {
-                // woke early to look at the sockets: the alarm stays pending, wake whoever is polling
-                return Some(Vec::from_iter(s.alarms.iter().map(|a| a.waker.clone()).take(1)));
-            }
-        }
         s.now = next;
         let mut ready = Vec::new();
         let mut i = 0;
@@ -197,9 +240,7 @@ pub fn run<F: Future>(fut: F) -> F::Output {
         if flag.0.load(Ordering::SeqCst) || pend.load(Ordering::SeqCst) {
             continue; // progress was made (a wake happened): poll again
         }
-        if !advance_to_next() {
-            panic!("simulation deadlock: all tasks blocked and no timers pending");
-        }
+        assert!(advance_to_next(), "simulation deadlock: all tasks blocked and no timers pending");
     };
     EXECUTOR.with(|e| e.set(outer));
     // Futures are dropped when this function returns; forget their alarms.

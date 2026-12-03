@@ -205,7 +205,7 @@ vfio-user = ["pciem", "std", "dep:vfio_user", "dep:vfio-bindings", "dep:libc"]
 # Deterministic virtual-time driver + runner (`sim::run`) so the firmware can be
 # exercised on a PC without hardware.  Implies `std`.
 # `sim` also drives a raw `embassy-executor` (no platform feature: `sim.rs` provides `__pender`), so executor tasks run on the virtual clock.
-sim = ["std", "host", "kv-redb-file", "dep:embassy-time-driver", "dep:embassy-executor", "dep:critical-section"]
+sim = ["std", "host", "kv-redb-file", "dep:embassy-time-driver", "dep:embassy-executor", "dep:critical-section", "dep:libc"]
 # Ready-made `#[embassy_executor::task]` wrappers (see src/tasks.rs).
 executor = ["dep:embassy-executor"]
 # Adapter for Embassy HAL flash drivers (embedded-storage-async NorFlash), see src/hw/nor.rs.

@@ -171,7 +171,25 @@ runs vary by about 20 %.
 | NAND | write | 877 → 455 | 1488 → 645 | 1111 → 2233 (+101 %) |
 | NAND | read | 1034 → 482 | 1945 → 677 | 930 → 2065 (+122 %) |
 
-The rest of the 0.45 ms is still the server's socket polling (`net.rs` sleeps 200 us when idle).
+The rest of the 0.45 ms was the server's socket polling, measured afterwards; see below.
+
+### Afterwards: the bridge waits on its sockets
+
+With the model gone, a QD1 command cost about 26 us of work and one idle sleep of the bridge.  The client sends its next command
+about 20 us after a reply, so the bridge had always just started its 200 us sleep (about 260 us with the kernel's timer slack) and
+saw the command only after it (`strace`; latency followed the sleep: p50 430 / 145 / 100 / 28 us for `IDLE_US` 200 / 50 / 10 / 0,
+the last one a busy loop).  Now the simulator's paced sleep is a `ppoll` on the bridge's listener and connections, ended the moment
+one is ready (`sim::set_idle_wait`, Linux); the clock moves on by the real time waited.  `just bench-timing net`, 3 runs:
+
+| media | op | p50 us | p99 us | IOPS |
+|---|---|---:|---:|---:|
+| RAM disk (`nvmf-server`) | write | 423-488 → 37-45 | 581-756 → 91-105 | 2.1-2.6k → 20.7-26.3k |
+| RAM disk (`nvmf-server`) | read | 419-495 → 40-41 | 532-945 → 78-98 | 2.1-2.4k → 22.9-23.7k |
+| NAND | write | 451-490 → 32-39 | 584-666 → 91-108 | 2.1-2.3k → 24.7-27.1k |
+| NAND | read | 432-487 → 43-59 | 579-653 → 106-112 | 2.1-2.3k → 18.8-20.1k |
+
+CPU for the 8000 commands: 2.4-2.8 s → 0.43-0.46 s.  An idle `nvmf-server` uses the same CPU as before (1.5-1.7 s in 10 s): the
+200 us idle timer still sets the wake rate, since output the controller makes on its own (an AER completion) has no socket event.
 
 ### RP2350 firmware (`boards/pico2`)
 
