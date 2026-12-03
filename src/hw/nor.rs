@@ -123,6 +123,8 @@ pub const KEY_BOOT: u16 = 0x0020;
 /// Namespace table (see `ns.rs`).
 pub const KEY_NS: u16 = 0x0030;
 pub const KEY_ANA: u16 = 0x0031; // ANA groups, states and change counts
+/// The TCG Opal TPer's durable state: passwords (hashed), users, locking ranges and their locks, ACEs, activation (`cmdset/tcg/opal.rs`).
+pub const KEY_OPAL: u16 = 0x0040;
 pub const KEY_ERR: u16 = 0x0100; // + error_count % NOR_ERRLOG_ENTRIES
 
 const SEC_MAGIC: u32 = 0x3152_4F4E; // "NOR1"
@@ -778,6 +780,8 @@ pub struct NorState {
     /// Power is gone ([`Ssd::nor_power_lost`]): a stop writes nothing more, so the next boot counts an unsafe shutdown.
     power_lost: Cell<bool>,
     stats: Cell<NorStats>,
+    /// The last flush could not fit the Opal record into the log (the rest was written).
+    opal_unsaved: Cell<bool>,
     /// The panic record (`features/panicrec.rs`).
     pub(crate) panic: crate::panicrec::PanicState,
 }
@@ -804,6 +808,7 @@ impl NorState {
             clean: Cell::new(false),
             power_lost: Cell::new(false),
             stats: Cell::new(NorStats::default()),
+            opal_unsaved: Cell::new(false),
             panic: Default::default(),
         }
     }
@@ -1004,7 +1009,22 @@ impl Ssd {
         }
         let n = self.sub.ana.persist().write_to(&mut b);
         put!(KEY_ANA, n);
+        #[cfg(feature = "tcg")]
+        {
+            // last, and on its own: a record too large for the log leaves everything else saved and is reported, not retried forever
+            let v = self.opal.durable();
+            match st.put(KEY_OPAL, &v).await {
+                Ok(_) => self.nor.opal_unsaved.set(false),
+                Err(StoreError::TooLarge) => self.nor.opal_unsaved.set(true),
+                Err(_) => return false,
+            }
+        }
         true
+    }
+
+    /// The Opal state changed but could not be written to the NOR log (it does not fit the space left): it is lost at the next restart.
+    pub fn nor_opal_unsaved(&self) -> bool {
+        self.nor.opal_unsaved.get()
     }
 
     /// Mount `flash`, restore SMART, saved features, the error log and the firmware slots from it, and
@@ -1040,6 +1060,11 @@ impl Ssd {
         }
         if let Some(p) = st.get(KEY_ANA).and_then(crate::ana::AnaPersist::from_bytes) {
             self.sub.ana.restore(p);
+        }
+        #[cfg(feature = "tcg")]
+        if let Some(b) = st.get(KEY_OPAL) {
+            // the record is the TPer's state: passwords, ranges and locks as they were (LockOnReset ranges lock again)
+            let _ = self.opal.restore_durable(b);
         }
         self.nor_restore_fw(&mut st).await;
         self.panic_boot(&mut st).await;

@@ -486,6 +486,9 @@ struct Opal {
     txn_erase: Erase,
     /// Block SID Authentication: SID authentication is refused until the next power cycle (PSID is not affected).
     block_sid: bool,
+    /// The stored hash of the MSID (the factory password), computed once: PBKDF2 costs milliseconds on a microcontroller, and the
+    /// durable record and Level 0 Discovery compare against it often.
+    msid_hash: [u8; 32],
 }
 
 type FreshLocking = (Vec<u8>, [User; USERS], [Range; ROWS], [u16; ROWS], [u16; ROWS]);
@@ -502,10 +505,11 @@ fn fresh_locking() -> FreshLocking {
 impl Opal {
     fn new() -> Self {
         let (a1, users, ranges, rd, wr) = fresh_locking();
+        let msid_hash = hash_pin_arr(MSID);
         Opal {
-            sid_pin: hash_pin(MSID),
+            sid_pin: msid_hash.to_vec(),
             admin1_a_enabled: false,
-            admin1_a_pin: hash_pin(MSID),
+            admin1_a_pin: msid_hash.to_vec(),
             active: false,
             admin1_pin: a1,
             users,
@@ -519,6 +523,7 @@ impl Opal {
             txn: None,
             txn_erase: Erase::new(),
             block_sid: false,
+            msid_hash,
         }
     }
 
@@ -654,6 +659,231 @@ impl OpalState {
     }
 }
 
+// ---- durable state ----------------------------------------------------------------------------------------------
+//
+// What must outlive the process (and a board's reboot) goes to the NOR record log as one record, `nor::KEY_OPAL`: one record so that a power
+// cut leaves the old state or the new one, never a mix.  It is written before a Security Send that changed it completes, and read back at
+// boot (`nor_boot`), after which the usual restart rules apply (sessions end, failed tries and Block SID clear, LockOnReset ranges lock).
+// While a transaction is open the record holds the state at its start: uncommitted changes are never made durable.
+//
+// Layout (version 1), compact because the whole live log must fit one erase sector: anything at its factory value costs a byte or nothing.
+//   "OP" 1 | flags (bit 0 Admin1 of the Admin SP enabled, bit 1 Locking SP active)
+//   | pin SID | pin Admin1 (Admin SP) | pin Admin1 (Locking SP)            pin = 0 (factory value) or 1, len u8, the stored hash
+//   | users' Enabled u16 | 8 x pin
+//   | n u8, n x (row u8, start v, length v, locks u8, key generation v, NSID v)    only rows that differ from their default; v = LEB128
+//   | n u8, n x (row u8, read-lock users v, write-lock users v)                    only rows with an ACE
+
+const DUR_MAGIC: &[u8; 2] = b"OP";
+const DUR_VERSION: u8 = 1;
+
+fn put_var(v: &mut Vec<u8>, mut x: u64) {
+    loop {
+        let b = (x & 0x7F) as u8;
+        x >>= 7;
+        if x == 0 {
+            v.push(b);
+            return;
+        }
+        v.push(b | 0x80);
+    }
+}
+
+fn put_pin(v: &mut Vec<u8>, pin: &[u8], factory: &[u8]) {
+    if pin == factory {
+        v.push(0);
+    } else {
+        v.push(1);
+        v.push(pin.len() as u8);
+        v.extend_from_slice(pin);
+    }
+}
+
+struct Rd<'a> {
+    b: &'a [u8],
+    i: usize,
+}
+
+impl Rd<'_> {
+    fn u8(&mut self) -> Option<u8> {
+        let x = *self.b.get(self.i)?;
+        self.i += 1;
+        Some(x)
+    }
+    fn var(&mut self) -> Option<u64> {
+        let mut x = 0u64;
+        for sh in (0..64).step_by(7) {
+            let b = self.u8()?;
+            x |= ((b & 0x7F) as u64) << sh;
+            if b & 0x80 == 0 {
+                return Some(x);
+            }
+        }
+        None
+    }
+    fn bytes(&mut self, n: usize) -> Option<&[u8]> {
+        let s = self.b.get(self.i..self.i + n)?;
+        self.i += n;
+        Some(s)
+    }
+    fn pin(&mut self, factory: &[u8]) -> Option<Vec<u8>> {
+        match self.u8()? {
+            0 => Some(factory.to_vec()),
+            1 => {
+                let n = self.u8()? as usize;
+                Some(self.bytes(n)?.to_vec())
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The durable fields, from the live state or from a transaction's snapshot.
+struct Dur<'a> {
+    msid_hash: &'a [u8; 32],
+    sid_pin: &'a [u8],
+    admin1_a_enabled: bool,
+    admin1_a_pin: &'a [u8],
+    active: bool,
+    admin1_pin: &'a [u8],
+    users: &'a [User; USERS],
+    ranges: &'a [Range; ROWS],
+    ace_rd: &'a [u16; ROWS],
+    ace_wr: &'a [u16; ROWS],
+}
+
+fn lock_bits(r: &Range) -> u8 {
+    r.rle as u8 | (r.wle as u8) << 1 | (r.rl as u8) << 2 | (r.wl as u8) << 3 | (r.lor as u8) << 4
+}
+
+impl Dur<'_> {
+    fn encode(&self) -> Vec<u8> {
+        let msid: &[u8] = self.msid_hash;
+        let mut v = Vec::with_capacity(256);
+        v.extend_from_slice(DUR_MAGIC);
+        v.push(DUR_VERSION);
+        v.push(self.admin1_a_enabled as u8 | (self.active as u8) << 1);
+        put_pin(&mut v, self.sid_pin, msid);
+        put_pin(&mut v, self.admin1_a_pin, msid);
+        put_pin(&mut v, self.admin1_pin, &[]);
+        let en = self.users.iter().enumerate().fold(0u16, |a, (i, u)| a | (u.enabled as u16) << i);
+        v.extend_from_slice(&en.to_le_bytes());
+        for u in self.users.iter() {
+            put_pin(&mut v, &u.pin, &[]);
+        }
+        let dflt = |n: usize, r: &Range| {
+            r.start == 0 && r.len == 0 && lock_bits(r) == 1 << 4 && r.key_gen == 0 && r.nsid == row_default_ns(n)
+        };
+        let rows: Vec<usize> = (0..ROWS).filter(|&n| !dflt(n, &self.ranges[n])).collect();
+        v.push(rows.len() as u8);
+        for n in rows {
+            let r = &self.ranges[n];
+            v.push(n as u8);
+            put_var(&mut v, r.start);
+            put_var(&mut v, r.len);
+            v.push(lock_bits(r));
+            put_var(&mut v, r.key_gen as u64);
+            put_var(&mut v, r.nsid as u64);
+        }
+        let aces: Vec<usize> = (0..ROWS).filter(|&n| self.ace_rd[n] != 0 || self.ace_wr[n] != 0).collect();
+        v.push(aces.len() as u8);
+        for n in aces {
+            v.push(n as u8);
+            put_var(&mut v, self.ace_rd[n] as u64);
+            put_var(&mut v, self.ace_wr[n] as u64);
+        }
+        v
+    }
+}
+
+impl Opal {
+    fn durable(&self) -> Vec<u8> {
+        match self.txn.as_deref() {
+            Some(s) => Dur {
+                msid_hash: &self.msid_hash,
+                sid_pin: &s.sid_pin,
+                admin1_a_enabled: s.admin1_a_enabled,
+                admin1_a_pin: &s.admin1_a_pin,
+                active: s.active,
+                admin1_pin: &s.admin1_pin,
+                users: &s.users,
+                ranges: &s.ranges,
+                ace_rd: &s.ace_rd,
+                ace_wr: &s.ace_wr,
+            },
+            None => Dur {
+                msid_hash: &self.msid_hash,
+                sid_pin: &self.sid_pin,
+                admin1_a_enabled: self.admin1_a_enabled,
+                admin1_a_pin: &self.admin1_a_pin,
+                active: self.active,
+                admin1_pin: &self.admin1_pin,
+                users: &self.users,
+                ranges: &self.ranges,
+                ace_rd: &self.ace_rd,
+                ace_wr: &self.ace_wr,
+            },
+        }
+        .encode()
+    }
+
+    /// The TPer a durable record describes (factory state for what it leaves out); `None` if the record is not one this build reads.
+    fn from_durable(b: &[u8]) -> Option<Opal> {
+        let mut r = Rd { b, i: 0 };
+        if r.bytes(2)? != DUR_MAGIC || r.u8()? != DUR_VERSION {
+            return None;
+        }
+        let mut o = Opal::new();
+        let msid = o.msid_hash;
+        let f = r.u8()?;
+        o.admin1_a_enabled = f & 1 != 0;
+        o.active = f & 2 != 0;
+        o.sid_pin = r.pin(&msid)?;
+        o.admin1_a_pin = r.pin(&msid)?;
+        o.admin1_pin = r.pin(&[])?;
+        let en = u16::from_le_bytes([r.u8()?, r.u8()?]);
+        for (i, u) in o.users.iter_mut().enumerate() {
+            u.enabled = en >> i & 1 != 0;
+            u.pin = r.pin(&[])?;
+        }
+        for _ in 0..r.u8()? {
+            let n = r.u8()? as usize;
+            let g = o.ranges.get_mut(n)?;
+            g.start = r.var()?;
+            g.len = r.var()?;
+            let l = r.u8()?;
+            (g.rle, g.wle, g.rl, g.wl, g.lor) = (l & 1 != 0, l & 2 != 0, l & 4 != 0, l & 8 != 0, l & 16 != 0);
+            g.key_gen = u32::try_from(r.var()?).ok()?;
+            g.nsid = u32::try_from(r.var()?).ok()?;
+        }
+        for _ in 0..r.u8()? {
+            let n = r.u8()? as usize;
+            if n >= ROWS {
+                return None;
+            }
+            o.ace_rd[n] = u16::try_from(r.var()?).ok()?;
+            o.ace_wr[n] = u16::try_from(r.var()?).ok()?;
+        }
+        (r.i == b.len()).then_some(o)
+    }
+}
+
+impl OpalState {
+    /// The record the NOR log keeps (`nor::KEY_OPAL`).
+    pub(crate) fn durable(&self) -> Vec<u8> {
+        self.inner.borrow().durable()
+    }
+    /// Take the state from a record read at boot, as after a power cycle.  `false` (and nothing changes) if the record cannot be read.
+    pub(crate) fn restore_durable(&self, b: &[u8]) -> bool {
+        match Opal::from_durable(b) {
+            Some(o) => {
+                self.restore(OpalPersist(o));
+                true
+            }
+            None => false,
+        }
+    }
+}
+
 // ---- Level 0 Discovery ------------------------------------------------------------------------------------------
 
 /// Parsed Level 0 Discovery response (the fields the host API reports).
@@ -759,7 +989,7 @@ impl Ssd {
         });
         // Block SID Authentication: layout from memory, unchecked.  d[0]: bit 0 SID value state (the SID password is no longer MSID),
         // bit 1 SID authentication blocked
-        put_feature(w, 0x0402, 16, |d| d[0] = (o.sid_pin[..] != hash_pin_arr(MSID)[..]) as u8 | (o.block_sid as u8) << 1);
+        put_feature(w, 0x0402, 16, |d| d[0] = (o.sid_pin[..] != o.msid_hash[..]) as u8 | (o.block_sid as u8) << 1);
         // Configurable Namespace Locking: layout from memory, unchecked
         put_feature(w, 0x0403, 16, |d| {
             d[0] = 1 << 7; // Range_C: ranges can be bound to namespaces
@@ -796,6 +1026,7 @@ impl Ssd {
         }
         // the ComPacket is parsed and executed straight out of the pool page (the TPer state does not touch `mem`);
         // the page is zeroed afterwards (it held passwords), and so are the heap copies the TPer made of them
+        let before = self.opal.durable();
         let resp = match self
             .admin_data_in_secret(cmd.prp1, cmd.prp2, tl, |data| match unwrap_compacket_ref(data) {
                 Some((comid, tsn, hsn, payload)) if comid == COMID_BASE => self.opal_process(tsn, hsn, payload),
@@ -811,11 +1042,17 @@ impl Ssd {
             self.opal_erase(ns, s, l).await;
         }
         // a malformed ComPacket produces no response (the host reads an empty ComPacket)
-        let mut o = self.opal.inner.borrow_mut();
-        if let Some(old) = o.response.as_mut() {
-            old.wipe(); // an unread response is replaced
+        {
+            let mut o = self.opal.inner.borrow_mut();
+            if let Some(old) = o.response.as_mut() {
+                old.wipe(); // an unread response is replaced
+            }
+            o.response = resp;
         }
-        o.response = resp;
+        // a change of passwords, users, ranges, locks or activation is durable (in the NOR log) before the command completes
+        if self.opal.durable() != before && (self.nor_sync().await.is_err() || self.nor_opal_unsaved()) {
+            return (NvmeStatus::INTERNAL_ERROR, 0);
+        }
         (NvmeStatus::SUCCESS, 0)
     }
 

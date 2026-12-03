@@ -513,6 +513,11 @@ path = "tests/pi_tests.rs"
 required-features = ["sim", "pi"]
 
 [[test]]
+name = "opal_persist_tests"
+path = "tests/opal_persist_tests.rs"
+required-features = ["sim", "tcg"]
+
+[[test]]
 name = "opal_tests"
 path = "tests/opal_tests.rs"
 required-features = ["sim", "tcg"]
