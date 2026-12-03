@@ -95,6 +95,7 @@ fn write_then_read_with_the_controller_disabled() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "timing-model"), ignore = "needs the timing model")]
 fn read_takes_time_and_a_second_select_is_ignored() {
     let ssd = Ssd::with_version(NvmeVersion::V2_4);
     run(&ssd, async {

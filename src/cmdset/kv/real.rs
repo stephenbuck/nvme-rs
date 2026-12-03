@@ -84,6 +84,12 @@ impl KvState {
     pub fn restore(&self, p: KvPersist) {
         self.be.restore(p.0)
     }
+    /// Keep the namespaces' databases in `dir` (kept, never removed): a drive on files puts them beside its flash image.  Before the
+    /// store is first mounted.
+    #[cfg(all(feature = "kv-redb-file", not(any(feature = "kv-stub", feature = "kv-redb-mem"))))]
+    pub fn use_dir(&self, dir: impl Into<std::path::PathBuf>) {
+        self.be.restore(Some(super::redb::RedbDir::at(dir)))
+    }
     pub fn mounted(&self) -> bool {
         self.be.mounted()
     }

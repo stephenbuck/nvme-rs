@@ -1,10 +1,11 @@
 //! A whole drive on files (feature `file-media`, needs `std`): where the paths are given.
 //!
-//! [`DriveFiles`] names the two files a drive keeps:
+//! [`DriveFiles`] names the files a drive keeps:
 //!
 //! | file | holds |
 //! |---|---|
-//! | `flash.img` (`FileNand`) | all the flash: the block namespace, the key-value log, the zoned namespace, the FTL's own checkpoint and journal |
+//! | `flash.img` (`FileNand`) | all the flash: the block namespace, the zoned namespace, the FTL's own checkpoint and journal |
+//! | `kv/` (with `kv-redb-file`, which `sim` turns on) | the key-value store: one redb database per KV namespace (`ns4.g0.redb`), each Store and Delete committed before it completes |
 //! | `otp.bin` (`OtpFile`, with feature `otp`) | the fuse array |
 //! | `nor.img` (`FileNor`, with feature `nor-media`) | what the controller keeps in NOR: SMART counters, the error log, saved features, firmware slots |
 //!
@@ -14,8 +15,8 @@
 //! drive_files(&ssd, &files, async { ... }).await?;     // runs the firmware with the NOR file mounted (feature nor-media); `ssd.drive(..)` runs without it
 //! ```
 //!
-//! `open_drive` creates what is missing, mounts the FTL from the image (so the mapping, the KV store and the zones come back), and attaches the OTP file.
-//! The key-value store and the zones are *in* `flash.img` (hidden FTL pages): they have no files of their own.  Controller state that is not on the flash
+//! `open_drive` creates what is missing, mounts the FTL from the image (so the mapping and the zones come back), points the key-value store at `kv/`,
+//! and attaches the OTP file.  The zones are *in* `flash.img` (hidden FTL pages); the keys are in their databases.  Controller state that is not on the flash
 //! in this build (the namespace table, SMART counters, saved features, TCG state, reservations ...) starts fresh every time a drive is opened.
 
 use std::path::{Path, PathBuf};
@@ -35,13 +36,15 @@ pub struct DriveFiles {
     pub otp: PathBuf,
     pub nor: PathBuf,
     pub pmr: PathBuf,
+    /// The key-value store: a directory of redb databases, one per KV namespace (`ns<nsid>.g<gen>.redb`).
+    pub kv: PathBuf,
 }
 
 impl DriveFiles {
-    /// `dir/flash.img` and `dir/otp.bin`.
+    /// `dir/flash.img`, `dir/otp.bin`, `dir/nor.img`, `dir/pmr.img` and `dir/kv/`.
     pub fn in_dir(dir: impl AsRef<Path>) -> Self {
         let d = dir.as_ref();
-        DriveFiles { flash: d.join("flash.img"), otp: d.join("otp.bin"), nor: d.join("nor.img"), pmr: d.join("pmr.img") }
+        DriveFiles { flash: d.join("flash.img"), otp: d.join("otp.bin"), nor: d.join("nor.img"), pmr: d.join("pmr.img"), kv: d.join("kv") }
     }
 }
 
@@ -57,6 +60,9 @@ pub async fn open_drive(files: &DriveFiles, ver: NvmeVersion) -> Result<Ssd, Str
     let mut ftl = Ftl::new(nand);
     ftl.mount().await;
     let ssd = Ssd::with_media(ftl, ver);
+    // the key-value databases live beside the image (made when a namespace first opens one)
+    #[cfg(all(feature = "kv-redb-file", not(any(feature = "kv-stub", feature = "kv-redb-mem"))))]
+    ssd.nvme.kv.use_dir(&files.kv);
     #[cfg(feature = "otp")]
     ssd.otp_attach_backing(Box::new(crate::file_otp::OtpFile::new(&files.otp))).map_err(|e| format!("{}: {e:?}", files.otp.display()))?;
     #[cfg(feature = "pmr")]

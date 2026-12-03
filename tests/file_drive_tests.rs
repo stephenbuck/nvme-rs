@@ -1,5 +1,5 @@
-//! A drive on files (`src/hw/file_drive.rs`): the block namespace, the key-value store and the zoned namespace come back from `flash.img`, the fuses from
-//! `otp.bin`.  Written and run on a PC only.
+//! A drive on files (`src/hw/file_drive.rs`): the block namespace and the zoned namespace come back from `flash.img`, the key-value store from `kv/`,
+//! the fuses from `otp.bin`.  Written and run on a PC only.
 //!
 //! Run:  cargo test --release --features sim,file-media,otp --test file_drive_tests
 
@@ -94,7 +94,7 @@ fn block_kv_and_zones_come_back_when_the_drive_is_reopened() {
 }
 
 #[test]
-fn the_flash_image_is_where_the_kv_store_and_the_zones_live() {
+fn the_kv_store_lives_in_kv_and_the_zones_in_the_flash_image() {
     let d = Dir::new("img");
     let before;
     {
@@ -107,8 +107,10 @@ fn the_flash_image_is_where_the_kv_store_and_the_zones_live() {
     }
     let after = std::fs::read(&d.files().flash).unwrap();
     assert_eq!(before.len(), after.len());
-    assert!(after.windows(512).any(|w| w.iter().all(|&b| b == 0xC3)), "the key's value is in the image");
     assert!(after.windows(512).any(|w| w.iter().all(|&b| b == 0xD4)), "the zone's data is in the image");
+    let db = std::fs::read(d.files().kv.join("ns4.g0.redb")).expect("the KV namespace's database is in kv/");
+    assert!(db.windows(512).any(|w| w.iter().all(|&b| b == 0xC3)), "the key's value is in its database");
+    assert!(!after.windows(512).any(|w| w.iter().all(|&b| b == 0xC3)), "and not in the image");
 }
 
 #[test]

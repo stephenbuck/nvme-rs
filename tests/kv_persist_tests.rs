@@ -52,6 +52,33 @@ async fn dump(ssd: &Ssd) -> BTreeMap<Vec<u8>, Vec<u8>> {
     m
 }
 
+/// A controller reset (CC.EN cleared and set again, the I/O queues made again) leaves the store alone: it is the namespace's, not the
+/// controller's.
+#[test]
+fn keys_survive_a_controller_reset() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        ssd.kv_store(b"alpha", b"1").await.unwrap();
+        ssd.kv_store(b"beta", &val(5, 9000)).await.unwrap();
+        ssd.kv_set_ednek(true).await.unwrap();
+        ssd.ctrl_disable().await.unwrap();
+        let asq = ssd.host_alloc(8 * 64);
+        let acq = ssd.host_alloc(8 * 16);
+        ssd.ctrl_enable(8, asq, acq).await.unwrap();
+        ssd.create_io_queue_pair(1, QUEUE_DEPTH as u16).await.unwrap();
+        let m = dump(&ssd).await;
+        assert_eq!(m.len(), 2);
+        assert_eq!(m[&b"alpha".to_vec()], b"1");
+        assert_eq!(m[&b"beta".to_vec()], val(5, 9000));
+        assert_eq!(ssd.kv_identify_namespace().await.unwrap().nuse, (5 + 1 + 4 + 9000) as u64);
+        // the setting is kept in the namespace's database (as across a power cycle): a reset does not return it to the default
+        assert!(ssd.kv_get_ednek().await.unwrap());
+        // and the store carries on
+        ssd.kv_store(b"gamma", b"3").await.unwrap();
+        assert_eq!(dump(&ssd).await.len(), 3);
+    });
+}
+
 #[test]
 fn setting_and_keys_come_back_after_a_power_cycle() {
     let ssd = Ssd::new();

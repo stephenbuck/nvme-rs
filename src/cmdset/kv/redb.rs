@@ -7,8 +7,8 @@
 //! (durable for a file) before the command completes.
 //!
 //! * [`RedbFileClient`] (`kv-redb-file`, needs `std`): a namespace's database is the host file `<dir>/ns<nsid>.g<gen>.redb`; only the
-//!   open namespace's file is held open.  `<dir>` is `$SSD_KV_REDB_DIR` when set (and is kept), otherwise a fresh directory under the
-//!   system temp directory that is removed with the drive.  The files survive a power cycle (the `Ssd` hands the directory to the next one).
+//!   open namespace's file is held open.  `<dir>` is the drive directory's `kv/` for a drive on files ([`crate::file_drive`]), else
+//!   `$SSD_KV_REDB_DIR` when set (both are kept), otherwise a fresh directory under the system temp directory that is removed with the drive.  The files survive a power cycle (the `Ssd` hands the directory to the next one).
 //! * [`RedbMemClient`] (`kv-redb-mem`): each namespace's database is a redb `InMemoryBackend` of its own: RAM, gone at a power cycle.
 //!   redb is built `no_std` for it on a board (it needs `alloc` and atomic compare-and-swap).
 
@@ -279,6 +279,10 @@ mod file {
             // made when a database is first opened in it: most drives never open one
             let path = std::env::temp_dir().join(std::format!("{TEMP_PREFIX}{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
             RedbDir { path, temp: true }
+        }
+        /// `path`, the caller's directory: kept (a drive directory's `kv/`, [`crate::file_drive`]).
+        pub fn at(path: impl Into<PathBuf>) -> Self {
+            RedbDir { path: path.into(), temp: false }
         }
         /// A namespace's database file (the directory is made when it is first needed).
         fn file(&self, name: &str) -> PathBuf {

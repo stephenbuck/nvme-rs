@@ -3,8 +3,8 @@
 //! Run:  cargo run --release --features sim --bin shell
 //!       cargo run --release --features sim,file-media --bin shell -- --dir my-drive
 //!
-//! With `--dir DIR` (feature `file-media`) the drive lives in `DIR/flash.img` (the block namespace, the KV store and the zones) and `DIR/otp.bin` (the
-//! fuses): it is created if missing and kept between runs.  Without it the drive is in RAM.
+//! With `--dir DIR` (feature `file-media`) the drive lives in `DIR/flash.img` (the block namespace and the zones), `DIR/kv/` (the key-value store),
+//! `DIR/otp.bin` (the fuses) and `DIR/nor.img`: it is created if missing and kept between runs.  Without it the drive is in RAM.
 //!
 //! On a terminal the line discipline is switched to raw (via `stty`) so the shell does its own echo and editing;
 //! it is restored on exit.  Input can also be piped:  `printf 'status\nsmart\n' | cargo run ... --bin shell`.
