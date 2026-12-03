@@ -56,6 +56,14 @@ global range.  A command that touches any locked block fails with **Access Denie
 Ranges with LockOnReset lock again (ReadLocked = ReadLockEnabled, same for write) at every power cycle.  Passwords, ranges and
 users are kept across `power_cycle`.
 
+**Persistence.**  With NOR attached, the TPer state is one record of the NOR record log (`nor::KEY_OPAL`): passwords (as their hashes),
+the Admin1 and Locking SP state, users, ranges with their locks, key generations and namespace bindings, and the lock ACEs.  A Security
+Send that changes any of it completes only once the record is written (Internal Error if it cannot be), so the state survives a
+restart of the process or a board's reboot; at boot it is read back and the restart rules apply (sessions end, failed tries and Block
+SID clear, LockOnReset ranges lock).  While a transaction is open the record holds the state at its start: uncommitted changes are
+never made durable.  The record is compact (values at their factory setting cost a byte or nothing; a fully configured TPer is a few
+hundred bytes) and fits the log next to a full error log.  `Ssd::nor_opal_unsaved()` reports a record that did not fit.
+
 **Media encryption is modelled, not performed.**  Level 0 reports media encryption, and GenKey, Revert and RevertSP erase by
 deallocating the blocks (reads return zeros) instead of making the old data unreadable by changing a key.  Nothing is encrypted in the NAND model.
 
@@ -65,8 +73,8 @@ deallocating the blocks (reads return zeros) instead of making the old data unre
   reveals).  A PSID session can run Revert and nothing else.  Host API `opal_psid_revert(psid)`; shell `opal psid-revert <psid> confirm`.
 * **Block SID Authentication** (security protocol 02h, ComID 0005h, `opal_block_sid()`): SID authentication is refused (and not counted as a try) until the next power
   cycle; PSID and anonymous sessions are unaffected, and Revert does not lift the block.  Level 0 feature 0402h reports the state (layout from memory, unchecked).
-* Passwords are compared in time that does not depend on where they differ.  Failed-attempt counters are still reset by a power cycle, as for a C_PIN with Persistence = False;
-  passwords are still plain bytes in RAM (no hashing: the SHA-256 code lives behind the `rot` feature).
+* Passwords are compared in time that does not depend on where they differ.  Failed-attempt counters are still reset by a power cycle, as for a C_PIN with Persistence = False.
+  Passwords are kept as PBKDF2-HMAC-SHA-256 hashes (a fixed per-device salt, 64 iterations: enough that a copy of the state does not hold them, not a vault).
 
 ## Gaps
 
@@ -74,7 +82,8 @@ deallocating the blocks (reads return zeros) instead of making the old data unre
   GetACL methods; no byte tables; no Admin SP users besides SID / Admin1; Admin SP Admin1 cannot activate the Locking SP unless the SID enabled it.
 * Copy and Trim are checked conservatively (see above).
 * One ComID, one session, no session timeouts, no sequence numbers or acknowledgements, no ComID management (protocol 02h).
-* Passwords are plain bytes in RAM; no hashing, no key store.  State is held in RAM and survives `power_cycle` of this model but is not stored in NAND or NOR.
+* No key store: the password hashes use a fixed salt and few iterations, and media encryption is modelled (see above).  Without NOR attached the state lives in RAM
+  only (it survives `power_cycle` of this model, not a restart).
 * A locked drive still answers Identify and the logs, and the admin namespace commands do not check locks.
 
 ## Configurable Namespace Locking (CNL)

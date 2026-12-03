@@ -4,8 +4,7 @@
 //! the firmware's reaction to that signal, and the shell command `powerfail` raises it:
 //!
 //! 1. new I/O commands are refused from now on (admin commands still run);
-//! 2. writes whose data transfer was under way are given the chance to reach the write buffer;
-//! 3. the programs in the write buffer are allowed to finish: the hold-up energy pays for them;
+//! 2. writes already running are given the chance to finish (a write is on the media when it completes, so there is no cache to drain);
 //! 4. the TRIM journal is written (`Media::flush_meta`), so deallocations survive;
 //! 5. if all that fit into the hold-up **budget** the shutdown counts as clean (no unsafe-shutdown increment at the next power-up),
 //!    otherwise the power is gone at the end of the budget and whatever was still being programmed is torn (the flash model does that to
@@ -23,7 +22,6 @@
 
 use core::cell::Cell;
 
-use crate::config::*;
 use crate::system::Ssd;
 use crate::time::{now_ns, sleep_ns, sleep_until_ns};
 
@@ -38,7 +36,7 @@ pub struct PlpReport {
     /// When the signal arrived.
     pub at_ns: u64,
     pub budget_ns: u64,
-    /// Time the write buffer needed to empty (programs still running at the signal).
+    /// Time the writes still running at the signal needed to finish.
     pub drain_ns: u64,
     /// Time the journal write took after that.
     pub meta_ns: u64,
@@ -153,4 +151,3 @@ impl Ssd {
     }
 }
 
-const _: () = assert!(DEFAULT_BUDGET_NS > T_PROG_NS);

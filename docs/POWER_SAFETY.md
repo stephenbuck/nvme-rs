@@ -48,14 +48,23 @@ PLP is **off by default** (`Ssd::set_plp(true)` enables it); the hold-up budget 
 `Ssd::power_fail().await` (also the shell command `powerfail`) runs the sequence a hold-up capacitor would pay for:
 
 1. Mark the controller failed: new commands are refused with an internal error.
-2. Wait for writes already running (bounded by the deadline).
-3. Drain the write buffer to flash.
-4. `flush_meta`: write the pending TRIM journal.
-5. If all of it finished inside the budget the shutdown counts as **clean**; otherwise the report says so and the tail is lost.
+2. Wait for writes already running (bounded by the deadline).  A write is on the flash when it completes: there is no write cache to drain.
+3. `flush_meta`: write the pending TRIM journal.
+4. If all of it finished inside the budget the shutdown counts as **clean**; otherwise the report says so and the tail is lost.
 
-Without PLP, `power_fail` reports `plp = false` and flushes nothing: whatever was acknowledged but not yet programmed is lost, and the next boot counts an **unsafe shutdown** (SMART).
+Without PLP, `power_fail` reports `plp = false` and flushes nothing: TRIMs not yet in the journal may come back, and the next boot counts an **unsafe shutdown** (SMART).
 
-**Cache policy.**  With PLP the write cache is treated as non-volatile: Flush returns at once.  Without PLP, Flush waits for the write buffer to drain and writes the journal (`wbuf_drain_time`, then `flush_meta`).  The Volatile Write Cache feature behaves as before (cache disabled = write-through).
+**Flush and FUA.**  There is no write cache: acknowledged writes are already on the flash.  Without PLP, Flush (and FUA) write the TRIM journal (`flush_meta`); with PLP they return at once, since the power-fail sequence writes it.
+
+**Where the signal comes from** (`src/hw/power_fail.rs`).  A board runs `Ssd::power_fail_task(source)` as a task of its own: it waits on the source, runs `power_fail`, hands the report back to the source (`PowerFailSignal::held_up`, where a board whose rail can recover may reset the chip) and then does nothing more until power-up.  Sources:
+
+| source | what it watches |
+|---|---|
+| `PinPowerFail` (feature `embedded-hal-async`) | the power-fail output of a supervisor chip or comparator on a GPIO (`active_low`, the usual `PFAIL#`, or `active_high`), with a debounce: a pulse shorter than it is counted as a glitch |
+| `RailMonitor` | the supply rail through a resistor divider on an ADC channel (`RailConfig`, e.g. `usb_5v`), failing after `samples` readings in a row below `threshold_mv`; a failed conversion is counted, not taken as a failure |
+| `SimPowerFail` (host builds) | a handle tests and the simulator `trigger`; it keeps the reports it was given |
+
+Tests: `tests/power_fail_tests.rs`.
 
 `Ssd::power_cycle` counts an unsafe shutdown only if the host did not shut down cleanly (`CC.SHN`) *and* the PLP sequence did not complete cleanly.
 
