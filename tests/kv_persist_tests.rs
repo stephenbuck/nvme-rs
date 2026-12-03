@@ -363,4 +363,49 @@ mod nand {
         }
         assert!(saw_aborted && saw_old && saw_new, "the sweep cut inside the snapshot and on both sides of the record ({ops} operations)");
     }
+
+    /// The flash runs out under a Store (blocks worn out): the Store fails with Capacity Exceeded, the store is not marked failed, and after
+    /// a power cycle exactly the Stores that succeeded are there (the failed records left nothing a mount would apply).
+    #[test]
+    fn running_out_of_flash_fails_the_store_but_not_the_log() {
+        let mut ssd = Ssd::new();
+        ssd.ftl.borrow_mut().set_endurance(3);
+        let hb = ssd.host_alloc(PAGE_SIZE);
+        let mut model: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+        let mut saw_full = false;
+        run(&ssd, async {
+            for i in 0..4u64 {
+                let (k, v) = (format!("base{i}").into_bytes(), val(i, 3000));
+                ssd.kv_store(&k, &v).await.unwrap();
+                model.insert(k, v);
+            }
+            // wear the flash out with host writes until it reports no space
+            let mut r = Rng(3);
+            for _ in 0..200_000 {
+                ssd.host_fill(hb, PAGE_SIZE, r.next() as u8);
+                if ssd.write(r.below(3000), 1, hb).await == Status::NoSpace {
+                    break;
+                }
+            }
+            for i in 0..200u64 {
+                let (k, v) = (format!("k{}", i % 8).into_bytes(), val(1000 + i, 5000));
+                match ssd.kv_store(&k, &v).await {
+                    Ok(()) => {
+                        model.insert(k, v);
+                    }
+                    Err(e) => {
+                        assert_eq!(e, NvmeStatus::CAPACITY_EXCEEDED, "store {i}");
+                        assert!(!ssd.kv_failed(), "running out of flash does not mark the log failed");
+                        saw_full = true;
+                    }
+                }
+            }
+            assert_eq!(dump(&ssd).await, model, "before the power cycle");
+        });
+        assert!(saw_full, "the flash ran out under a Store");
+        ssd = ssd.power_cycle();
+        run(&ssd, async {
+            assert_eq!(dump(&ssd).await, model, "after the power cycle: every Store that succeeded, nothing of those that failed");
+        });
+    }
 }

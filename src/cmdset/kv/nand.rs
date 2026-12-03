@@ -28,9 +28,6 @@
 //! Limits: keys of 1..=16 bytes, values up to `KV_MAX_VALUE`, `KV_NAND_MAX_KEYS` keys, and a namespace of at most `KV_CAPACITY` bytes (the
 //! ring is sized for a snapshot of that much; `KV_CAPACITY_MAX` follows).
 
-// The log state and the index are RefCells held across the flash awaits on purpose: every path that changes them holds `NandKv::lock`.
-#![allow(clippy::await_holding_refcell_ref)]
-
 use alloc::boxed::Box;
 use core::cell::{Cell, RefCell};
 
@@ -40,7 +37,7 @@ use crate::media::AnyMedia;
 use crate::nvme::NvmeStatus;
 use crate::sync::FifoLock;
 use crate::system::Ssd;
-use crate::util::bytes::{get_u32, get_u64};
+use crate::util::bytes::{get_u32, get_u64, put_u32, put_u64};
 use crate::util::crc::crc32c;
 
 use super::backend::{KvBackend, KvLimits, Stage};
@@ -57,7 +54,16 @@ const R_DEL: u8 = 2;
 const R_CFG: u8 = 3;
 const REC_HDR: usize = 6;
 
-const _: () = assert!(KV_LOG_HDR >= 40);
+// The page header: byte offsets of its fields (all little endian); the CRC-32C covers everything from `H_SEQ` to the end of the page.
+const H_MAGIC: usize = 0;
+const H_CRC: usize = 4;
+const H_SEQ: usize = 8;
+const H_START: usize = 16;
+const H_SNAP: usize = 24;
+const H_USED: usize = 32;
+const H_GEN: usize = 36;
+const H_END: usize = 40;
+const _: () = assert!(KV_LOG_HDR >= H_END);
 
 /// What the last mount found (the shell's `kv` and the tests).
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -122,20 +128,20 @@ impl Index {
                 self.n += 1;
                 let mut sl = Slot::EMPTY;
                 sl.key[..key.len()].copy_from_slice(key);
-                sl.klen = key.len() as u8;
+                sl.klen = key.len() as u8; // at most KV_MAX_KEY_LEN (16)
                 self.slots[i] = sl;
                 i
             }
         };
         self.slots[i].pos = pos;
-        self.slots[i].vlen = len as u32;
+        self.slots[i].vlen = len as u32; // at most KV_MAX_VALUE
     }
     fn remove(&mut self, i: usize) {
         self.slots.copy_within(i + 1..self.n, i);
         self.n -= 1;
     }
     fn used(&self) -> u64 {
-        self.live().iter().map(|s| s.klen as u64 + s.vlen as u64).sum()
+        self.live().iter().map(|s| u64::from(s.klen) + u64::from(s.vlen)).sum()
     }
 }
 
@@ -189,7 +195,7 @@ enum Part<'a> {
 }
 
 fn lba(seq: u64) -> u32 {
-    (KV_LBA_BASE as u64 + seq % N) as u32
+    (KV_LBA_BASE as u64 + seq % N) as u32 // below FTL_LBAS, which fits an LBA
 }
 
 #[derive(Clone, Copy)]
@@ -202,14 +208,21 @@ struct Hdr {
 }
 
 fn parse_hdr(p: &[u8]) -> Option<Hdr> {
-    if get_u32(p, 0) != MAGIC || get_u32(p, 4) != crc32c(&p[8..PAGE_SIZE]) {
+    if get_u32(p, H_MAGIC) != MAGIC || get_u32(p, H_CRC) != crc32c(&p[H_SEQ..PAGE_SIZE]) {
         return None;
     }
-    let used = get_u32(p, 32) as usize;
-    (used <= KV_LOG_PAYLOAD).then(|| Hdr { seq: get_u64(p, 8), start: get_u64(p, 16), snap_from: Some(get_u64(p, 24)).filter(|&s| s != NO_SNAPSHOT), used, ns_gen: get_u32(p, 36) })
+    let used = get_u32(p, H_USED) as usize;
+    (used <= KV_LOG_PAYLOAD).then(|| Hdr {
+        seq: get_u64(p, H_SEQ),
+        start: get_u64(p, H_START),
+        snap_from: Some(get_u64(p, H_SNAP)).filter(|&s| s != NO_SNAPSHOT),
+        used,
+        ns_gen: get_u32(p, H_GEN),
+    })
 }
 
 fn rec_hdr(tag: u8, klen: usize, vlen: usize) -> [u8; REC_HDR] {
+    // klen is at most KV_MAX_KEY_LEN and vlen at most KV_MAX_VALUE: neither cast truncates
     let v = (vlen as u32).to_le_bytes();
     [tag, klen as u8, v[0], v[1], v[2], v[3]]
 }
@@ -398,6 +411,10 @@ pub struct KvLogStats {
     pub ring_pages: usize,
 }
 
+/// The key-value backend kept in a record log on the drive's flash (feature `kv-nand`).
+///
+/// `idx` and `st` are borrowed across flash awaits by the paths that hold `lock`; whatever reads the store without the lock (the shell,
+/// Identify's NUSE, `Debug`) reads the `Cell`s, which are brought up to date when each locked operation ends.
 pub struct NandKv {
     idx: RefCell<Index>,
     st: RefCell<LogState>,
@@ -406,6 +423,9 @@ pub struct NandKv {
     mounted: Cell<Mounted>,
     failed: Cell<bool>,
     used: Cell<u64>,
+    /// Keys stored and ring pages in use, as of the end of the last locked operation.
+    keys: Cell<usize>,
+    pages_in_use: Cell<u64>,
     stats: Cell<KvMountStats>,
 }
 
@@ -413,15 +433,15 @@ impl NandKv {
     /// Program the head page as it is.
     async fn flush(m: &mut AnyMedia, st: &mut LogState) -> Result<(), FtlError> {
         let p = &mut st.page;
-        p[0..4].copy_from_slice(&MAGIC.to_le_bytes());
-        p[8..16].copy_from_slice(&st.head.to_le_bytes());
-        p[16..24].copy_from_slice(&st.start.to_le_bytes());
-        p[24..32].copy_from_slice(&st.snap_from.unwrap_or(NO_SNAPSHOT).to_le_bytes());
-        p[32..36].copy_from_slice(&(st.fill as u32).to_le_bytes());
-        p[36..40].copy_from_slice(&st.ns_gen.to_le_bytes());
-        p[40..KV_LOG_HDR].fill(0);
-        let c = crc32c(&p[8..PAGE_SIZE]);
-        p[4..8].copy_from_slice(&c.to_le_bytes());
+        put_u32(p, H_MAGIC, MAGIC);
+        put_u64(p, H_SEQ, st.head);
+        put_u64(p, H_START, st.start);
+        put_u64(p, H_SNAP, st.snap_from.unwrap_or(NO_SNAPSHOT));
+        put_u32(p, H_USED, st.fill as u32); // at most a page's payload
+        put_u32(p, H_GEN, st.ns_gen);
+        p[H_END..KV_LOG_HDR].fill(0);
+        let c = crc32c(&p[H_SEQ..PAGE_SIZE]);
+        put_u32(p, H_CRC, c);
         m.write(lba(st.head), &st.page).await
     }
 
@@ -461,7 +481,9 @@ impl NandKv {
         Self::flush(m, st).await
     }
 
-    /// Write the live store (and `cfg`) as a snapshot and retire the old log.  The caller holds the lock.
+    /// Write the live store (and `cfg`) as a snapshot and retire the old log.  The caller holds the lock.  An error means the snapshot was
+    /// not committed: the old log and the index are as they were.
+    #[allow(clippy::await_holding_refcell_ref)] // `st` / `idx` stay borrowed across the flash awaits: the caller holds `lock`
     async fn compact(&self, ssd: &Ssd, m: &mut AnyMedia, st: &mut LogState, cfg: u8) -> Result<(), FtlError> {
         let old_start = st.start;
         if st.fill > 0 {
@@ -508,28 +530,33 @@ impl NandKv {
             for sl in &mut idx.slots[..n] {
                 p += (REC_HDR + sl.klen as usize) as u64;
                 sl.pos = p;
-                p += sl.vlen as u64;
+                p += u64::from(sl.vlen);
             }
         }
         for s in old_start..k {
             m.trim(lba(s));
         }
         if k > old_start {
-            m.flush_meta().await?;
+            // Best effort, so that nothing after the commit can fail: a lost trim leaves stale pages that the next mount trims.
+            let _ = m.flush_meta().await;
         }
         Ok(())
     }
 
     /// Append one record of `bytes` and make it durable; the stream position just after its key (where a PUT's value is).
+    #[allow(clippy::await_holding_refcell_ref)] // `st` / `idx` stay borrowed across the flash awaits: the caller holds `lock`
     async fn record(&self, ssd: &Ssd, parts: &[Part<'_>], bytes: usize, klen: usize) -> Result<u64, NvmeStatus> {
         if self.failed.get() {
             return Err(NvmeStatus::KV_UNRECOVERED_ERROR);
         }
         let mut g = ssd.ftl.lock().await;
         let mut st = self.st.borrow_mut();
+        // where the record begins: after the compaction, if one runs (a compaction that fails has not committed)
+        let mut mark = (st.start, st.head, st.fill);
         let r = async {
             if st.pages_in_use() as usize + rec_pages(bytes) + KV_LIVE_PAGES + 2 > KV_LOG_PAGES {
-                self.compact(ssd, &mut g, &mut st, ssd.nvme.kv.ednek.get() as u8).await?;
+                self.compact(ssd, &mut g, &mut st, u8::from(ssd.nvme.kv.ednek.get())).await?;
+                mark = (st.start, st.head, st.fill);
             }
             let at = st.head * PAY + (st.fill + REC_HDR + klen) as u64;
             Self::append(ssd, &mut g, &mut st, parts).await?;
@@ -537,10 +564,38 @@ impl NandKv {
             Ok(at)
         }
         .await;
-        r.map_err(|e| {
+        if let Err(FtlError::NoSpace) = r {
+            // Nothing was committed: go back to where the record began, so the next one does not follow a partial one.  Pages written
+            // past that point carry later sequences; the next appends overwrite them, and a mount stops at the partial record in them.
+            (st.start, st.head, st.fill) = mark;
+            st.snap_from = None;
+            st.page.fill(0);
+            if st.fill > 0 {
+                let st = &mut *st;
+                if read_page(&mut g, st.head, st.ns_gen, &mut st.rd).await.is_none() {
+                    self.failed.set(true);
+                    return Err(NvmeStatus::KV_UNRECOVERED_ERROR);
+                }
+                st.page[KV_LOG_HDR..KV_LOG_HDR + st.fill].copy_from_slice(&st.rd[KV_LOG_HDR..KV_LOG_HDR + st.fill]);
+            }
+        }
+        r.map_err(|e| self.fail(e))
+    }
+
+    /// The status for a flash error in `record`.  A media error may have left the log damaged, so the store refuses writes until a Format or
+    /// a power cycle; running out of flash does not (`record` has gone back to where the record began).
+    fn fail(&self, e: FtlError) -> NvmeStatus {
+        if matches!(e, FtlError::Media) {
             self.failed.set(true);
-            status(e)
-        })
+        }
+        status(e)
+    }
+
+    /// The status for a flash error while the whole log is rewritten (Format, Sanitize, a new namespace): the index was emptied first, so
+    /// the log no longer matches it and the store refuses writes, whatever the error.
+    fn fail_rewrite(&self, e: FtlError) -> NvmeStatus {
+        self.failed.set(true);
+        status(e)
     }
 
     /// Trim every page of the ring (a namespace created or deleted).
@@ -556,6 +611,7 @@ impl NandKv {
     }
 
     /// Replay generation `ns_gen`'s log.  The caller holds the lock.
+    #[allow(clippy::await_holding_refcell_ref)] // `st` / `idx` stay borrowed across the flash awaits: the caller holds `lock`
     async fn replay(&self, ssd: &Ssd, ns_gen: u32) {
         let mut m = ssd.ftl.lock().await;
         let mut st = self.st.borrow_mut();
@@ -642,15 +698,22 @@ impl NandKv {
         self.stats.set(ms);
     }
 
+    /// Bring the counters the lock-free readers see up to date.  Called with the lock held and no borrow of `idx` or `st` outstanding.
+    fn publish(&self) {
+        self.keys.set(self.idx.borrow().n);
+        self.pages_in_use.set(self.st.borrow().pages_in_use());
+    }
+
+    /// The log's mount statistics and how full its ring is.  Never borrows the log, so it is safe while an operation is in flight.
     #[must_use]
     pub fn log_stats(&self) -> KvLogStats {
-        KvLogStats { mount: self.stats.get(), pages_in_use: self.st.borrow().pages_in_use(), ring_pages: KV_LOG_PAGES }
+        KvLogStats { mount: self.stats.get(), pages_in_use: self.pages_in_use.get(), ring_pages: KV_LOG_PAGES }
     }
 }
 
 impl core::fmt::Debug for NandKv {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("NandKv").field("keys", &self.idx.borrow().n).field("used", &self.used.get()).field("failed", &self.failed.get()).field("log", &self.log_stats()).finish_non_exhaustive()
+        f.debug_struct("NandKv").field("keys", &self.keys.get()).field("used", &self.used.get()).field("failed", &self.failed.get()).field("log", &self.log_stats()).finish_non_exhaustive()
     }
 }
 
@@ -668,6 +731,8 @@ impl KvBackend for NandKv {
             mounted: Cell::new(Mounted::No),
             failed: Cell::new(false),
             used: Cell::new(0),
+            keys: Cell::new(0),
+            pages_in_use: Cell::new(1),
             stats: Cell::new(KvMountStats::default()),
         }
     }
@@ -692,8 +757,10 @@ impl KvBackend for NandKv {
             }
         }
         self.mounted.set(Mounted::of(ns_gen));
+        self.publish();
     }
 
+    #[allow(clippy::await_holding_refcell_ref)] // `st` / `idx` stay borrowed across the flash awaits: the caller holds `lock`
     async fn start(&self, ssd: &Ssd) -> Result<(), NvmeStatus> {
         let _l = self.lock.lock().await;
         let ns_gen = ssd.ns.kv_gen();
@@ -707,10 +774,9 @@ impl KvBackend for NandKv {
         let mut st = self.st.borrow_mut();
         st.reset(ns_gen);
         let r = self.compact(ssd, &mut g, &mut st, 0).await;
-        r.map_err(|e| {
-            self.failed.set(true);
-            status(e)
-        })
+        drop(st);
+        self.publish();
+        r.map_err(|e| self.fail_rewrite(e))
     }
 
     async fn stop(&self, ssd: &Ssd) {
@@ -720,8 +786,10 @@ impl KvBackend for NandKv {
         self.used.set(0);
         self.st.borrow_mut().reset(0);
         self.mounted.set(Mounted::NoNamespace);
+        self.publish();
     }
 
+    #[allow(clippy::await_holding_refcell_ref)] // `st` / `idx` stay borrowed across the flash awaits: the caller holds `lock`
     async fn clear(&self, ssd: &Ssd) -> Result<(), NvmeStatus> {
         if self.mounted.get() == Mounted::NoNamespace {
             return Ok(()); // no namespace
@@ -732,17 +800,18 @@ impl KvBackend for NandKv {
         self.failed.set(false); // a snapshot starts the log afresh
         let mut g = ssd.ftl.lock().await;
         let mut st = self.st.borrow_mut();
-        let r = self.compact(ssd, &mut g, &mut st, ssd.nvme.kv.ednek.get() as u8).await;
-        r.map_err(|e| {
-            self.failed.set(true);
-            status(e)
-        })
+        let r = self.compact(ssd, &mut g, &mut st, u8::from(ssd.nvme.kv.ednek.get())).await;
+        drop(st);
+        self.publish();
+        r.map_err(|e| self.fail_rewrite(e))
     }
 
     async fn save_config(&self, ssd: &Ssd) -> Result<(), NvmeStatus> {
         let _l = self.lock.lock().await;
-        let v = [ssd.nvme.kv.ednek.get() as u8];
-        self.record(ssd, &[Part::Bytes(&rec_hdr(R_CFG, 0, 1)), Part::Bytes(&v)], REC_HDR + 1, 0).await.map(|_| ())
+        let v = [u8::from(ssd.nvme.kv.ednek.get())];
+        let r = self.record(ssd, &[Part::Bytes(&rec_hdr(R_CFG, 0, 1)), Part::Bytes(&v)], REC_HDR + 1, 0).await;
+        self.publish();
+        r.map(|_| ())
     }
 
     async fn put(&self, ssd: &Ssd, key: &[u8], val: Stage, so: u32, cap: u64) -> Result<(), NvmeStatus> {
@@ -758,12 +827,16 @@ impl KvBackend for NandKv {
             return Err(NvmeStatus::CAPACITY_EXCEEDED);
         }
         let h = rec_hdr(R_PUT, key.len(), val.len);
-        let pos = self.record(ssd, &[Part::Bytes(&h), Part::Bytes(key), Part::Staged(val)], REC_HDR + key.len() + val.len, key.len()).await?;
-        self.idx.borrow_mut().commit(key, pos, val.len);
-        self.used.set(nu);
-        Ok(())
+        let r = self.record(ssd, &[Part::Bytes(&h), Part::Bytes(key), Part::Staged(val)], REC_HDR + key.len() + val.len, key.len()).await;
+        if let Ok(pos) = r {
+            self.idx.borrow_mut().commit(key, pos, val.len);
+            self.used.set(nu);
+        }
+        self.publish();
+        r.map(|_| ())
     }
 
+    #[allow(clippy::await_holding_refcell_ref)] // `st` / `idx` stay borrowed across the flash awaits: the caller holds `lock`
     async fn get(&self, ssd: &Ssd, key: &[u8], dst: Stage) -> Result<usize, NvmeStatus> {
         let _l = self.lock.lock().await; // no compaction moves the value meanwhile
         let (pos, vlen) = {
@@ -788,15 +861,18 @@ impl KvBackend for NandKv {
 
     async fn delete(&self, ssd: &Ssd, key: &[u8]) -> Result<bool, NvmeStatus> {
         let _l = self.lock.lock().await;
-        let Some(vlen) = self.idx.borrow().get(key).map(|s| s.vlen as u64) else { return Ok(false) };
-        self.record(ssd, &[Part::Bytes(&rec_hdr(R_DEL, key.len(), 0)), Part::Bytes(key)], REC_HDR + key.len(), key.len()).await?;
-        let mut idx = self.idx.borrow_mut();
-        if let Ok(i) = idx.find(key) {
-            idx.remove(i);
+        let Some(vlen) = self.idx.borrow().get(key).map(|s| u64::from(s.vlen)) else { return Ok(false) };
+        let r = self.record(ssd, &[Part::Bytes(&rec_hdr(R_DEL, key.len(), 0)), Part::Bytes(key)], REC_HDR + key.len(), key.len()).await;
+        if r.is_ok() {
+            let mut idx = self.idx.borrow_mut();
+            if let Ok(i) = idx.find(key) {
+                idx.remove(i);
+            }
+            drop(idx);
+            self.used.set(self.used.get() - key.len() as u64 - vlen);
         }
-        drop(idx);
-        self.used.set(self.used.get() - key.len() as u64 - vlen);
-        Ok(true)
+        self.publish();
+        r.map(|_| true)
     }
 
     async fn exists(&self, _ssd: &Ssd, key: &[u8]) -> Result<bool, NvmeStatus> {
@@ -815,7 +891,7 @@ impl KvBackend for NandKv {
     }
 
     fn len(&self) -> usize {
-        self.idx.borrow().n
+        self.keys.get()
     }
     fn bytes_used(&self) -> u64 {
         self.used.get()

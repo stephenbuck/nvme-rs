@@ -611,6 +611,11 @@ impl Ssd {
         self.nvme.kv.mounted()
     }
 
+    /// Does the store refuse writes after a write error (until a Format or a power cycle)?
+    pub fn kv_failed(&self) -> bool {
+        self.nvme.kv.failed()
+    }
+
     #[cfg(feature = "host")]
     /// Format NVM of the KV namespace (`nsid` = 4) or of everything (FFFFFFFFh).
     pub async fn kv_format(&self, nsid: u32) -> NvmeStatus {
