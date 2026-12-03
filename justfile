@@ -62,6 +62,27 @@ kv-server backend="redb-file" listen="127.0.0.1:4420" console="127.0.0.1:2323":
 vfio-user socket="/tmp/nvme-rs.sock":
     cargo run --release --features sim,vfio-user --bin vfio-user-nvme -- --socket {{socket}}
 
+# e.g.  just qemu -drive file=guest.qcow2,if=virtio -nographic        (QEMU=..., QEMU_MEM=..., NVME_RS_SOCK=... override the defaults)
+# Starts `just vfio-user`'s server, then QEMU with ARGS (your guest disk, kernel, ...); the server stops when QEMU exits.
+# the drive as a PCI NVMe device of a QEMU guest, server and QEMU in one (QEMU 10.1+: vfio-user-pci)
+qemu *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    qemu="${QEMU:-qemu-system-x86_64}"; mem="${QEMU_MEM:-2G}"; sock="${NVME_RS_SOCK:-/tmp/nvme-rs.sock}"
+    if ! "$qemu" -device help 2>/dev/null | grep -q '"vfio-user-pci"'; then
+        echo "$qemu has no vfio-user-pci device: QEMU 10.1 or later is needed ($("$qemu" --version 2>/dev/null | head -1 || echo "$qemu not found")); set QEMU=/path/to/qemu-system-x86_64" >&2
+        exit 1
+    fi
+    cargo build --release --features sim,vfio-user --bin vfio-user-nvme
+    target/release/vfio-user-nvme --socket "$sock" & server=$!
+    trap 'kill $server 2>/dev/null || true' EXIT
+    for _ in $(seq 100); do [ -S "$sock" ] && break; kill -0 $server 2>/dev/null || exit 1; sleep 0.1; done
+    [ -S "$sock" ] || { echo "the server did not create $sock" >&2; exit 1; }
+    kvm=(); [ -w /dev/kvm ] && kvm=(-enable-kvm)
+    # guest memory must be shared: the server maps it from the descriptors QEMU sends (docs/VFIO_USER.md)
+    "$qemu" "${kvm[@]}" -m "$mem" -object memory-backend-memfd,id=mem,size="$mem",share=on -machine q35,memory-backend=mem \
+        -device '{"driver":"vfio-user-pci","socket":{"type":"unix","path":"'"$sock"'"}}' {{args}}
+
 # the key-value server with the keys (redb, in DIR/kv) and the drive (namespace table, settings) kept in DIR between runs
 kv-server-dir dir="my-kv" listen="127.0.0.1:4420" console="127.0.0.1:2323":
     SSD_KV_REDB_DIR={{dir}}/kv cargo run --release --features sim,tcp,telnet,file-media,kv-redb-file --bin nvmf-server -- --dir {{dir}} --listen {{listen}} --telnet {{console}}

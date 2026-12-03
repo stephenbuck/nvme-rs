@@ -14,6 +14,10 @@ qemu-system-x86_64 -enable-kvm -m 2G \
 # in the guest:  nvme list ; fio ...
 ```
 
+Or both in one: `just qemu -drive file=guest.qcow2,if=virtio -nographic` builds and starts the server, waits for its socket, runs QEMU with
+the options above (KVM when `/dev/kvm` is writable) and your arguments, and stops the server when QEMU exits.  `QEMU`, `QEMU_MEM` and
+`NVME_RS_SOCK` override the binary, the guest memory (2G) and the socket.  It checks first that the QEMU has `vfio-user-pci` (10.1+).
+
 **Guest memory must be shared** (`memory-backend-memfd,share=on`): the server maps it from the descriptors QEMU sends with DMA_MAP.  The
 crate's server cannot ask the client to move data (DMA_READ / DMA_WRITE), so memory QEMU does not share is out of reach; the binary prints a
 warning when that happens.
