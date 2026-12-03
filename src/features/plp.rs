@@ -46,6 +46,7 @@ pub struct PlpReport {
     pub in_budget: bool,
 }
 
+#[derive(Debug)]
 pub struct PlpState {
     enabled: Cell<bool>,
     budget_ns: Cell<u64>,
@@ -56,6 +57,7 @@ pub struct PlpState {
 }
 
 impl PlpState {
+    #[must_use]
     pub fn new() -> Self {
         PlpState { enabled: Cell::new(false), budget_ns: Cell::new(DEFAULT_BUDGET_NS), failed: Cell::new(false), clean: Cell::new(false), last: Cell::new(None), signals: Cell::new(0) }
     }

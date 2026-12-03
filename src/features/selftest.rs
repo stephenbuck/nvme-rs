@@ -90,7 +90,14 @@ pub struct StState {
     release: Signal<Rm, ()>,
 }
 
+impl core::fmt::Debug for StState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("StState").finish_non_exhaustive()
+    }
+}
+
 impl StState {
+    #[must_use]
     pub fn new() -> Self {
         StState { run: Cell::new(None), next_id: Cell::new(1), pct: Cell::new(0), results: RefCell::new(Vec::with_capacity(RESULTS)), kick: Signal::new(), hold: Cell::new(None), release: Signal::new() }
     }
@@ -103,11 +110,13 @@ impl Default for StState {
 }
 
 /// Identify EDSTT, in minutes: 1, the least a drive may report (the scan takes far less).
+#[must_use]
 pub fn extended_test_minutes() -> u16 {
     1
 }
 
 /// Parse the Device Self-test log page.
+#[must_use]
 pub fn parse_self_test_log(b: &[u8]) -> SelfTestLog {
     let mut results = Vec::new();
     for i in 0..RESULTS {
@@ -145,7 +154,7 @@ impl Ssd {
             let e = 4 + 28 * i;
             b[e] = (r.status << 4) | (r.code & 0xF);
             b[e + 1] = r.segment;
-            b[e + 2] = r.nsid.is_some() as u8 | (r.flba.is_some() as u8) << 1 | (r.sct.is_some() as u8) << 2 | (r.sc.is_some() as u8) << 3;
+            b[e + 2] = u8::from(r.nsid.is_some()) | u8::from(r.flba.is_some()) << 1 | u8::from(r.sct.is_some()) << 2 | u8::from(r.sc.is_some()) << 3;
             put_u64(b, e + 4, r.power_on_hours);
             put_u32(b, e + 12, r.nsid.unwrap_or(0));
             put_u64(b, e + 16, r.flba.unwrap_or(0));

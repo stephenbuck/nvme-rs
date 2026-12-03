@@ -276,6 +276,7 @@ impl<N: NandDriver + 'static, G: GcPolicy + 'static> Media for Ftl<N, G> {
 
 impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
     /// Power cycle: what is on the flash survives, the mapping is rebuilt from it.
+    #[must_use = "the FTL after the power cycle replaces this one"]
     pub fn power_cycled(self) -> Self {
         let (mut nand, gc) = self.into_parts();
         // power is lost: an armed cut tore its operation and the later ones never reached the cells
@@ -287,12 +288,14 @@ impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
 }
 
 /// A RAM disk of the full logical capacity (`RamMedia`): no FTL, no flash model.
+#[must_use]
 pub fn ram() -> AnyMedia {
     AnyMedia::Ram(crate::ram_media::RamMedia::new())
 }
 
 /// A new drive on the simulated media (fixed seed, `INITIAL_BAD_BLOCKS` factory bad blocks).  The only place the default
 /// implementation is chosen: to put another driver under the firmware, pass it to `Ssd::with_media`.
+#[must_use]
 pub fn model() -> AnyMedia {
     AnyMedia::Model(Ftl::new(crate::nand::Nand::new(0xC0FFEE, crate::config::INITIAL_BAD_BLOCKS)))
 }
@@ -313,6 +316,12 @@ pub enum AnyMedia {
     File(FileFtl),
     /// A media the crate cannot name: a board's flash driver, a test wrapper.
     Other(Box<dyn Media>),
+}
+
+impl core::fmt::Debug for AnyMedia {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("AnyMedia").finish_non_exhaustive()
+    }
 }
 
 impl From<Ftl<crate::nand::Nand>> for AnyMedia {
@@ -392,69 +401,86 @@ impl AnyMedia {
     pub fn trim(&mut self, lba: u32) {
         each!(self, m => m.trim(lba));
     }
+    #[must_use]
     pub fn is_mapped(&self, lba: u32) -> bool {
         each!(self, m => m.is_mapped(lba))
     }
+    #[must_use]
     pub fn lookup(&self, lba: u32) -> Option<u32> {
         each!(self, m => m.lookup(lba))
     }
+    #[must_use]
     pub fn bg_needed(&self) -> bool {
         each!(self, m => m.bg_needed())
     }
     pub fn set_wl_params(&mut self, enabled: bool, delta: u32, interval: u32) {
         each!(self, m => m.set_wl_params(enabled, delta, interval));
     }
+    #[must_use]
     pub fn free_blocks(&self) -> usize {
         each!(self, m => m.free_blocks())
     }
+    #[must_use]
     pub fn gc_info(&self) -> (&'static str, usize, usize) {
         each!(self, m => m.gc_info())
     }
+    #[must_use]
     pub fn erase_spread(&self) -> (u32, u32, u32) {
         each!(self, m => m.erase_spread())
     }
+    #[must_use]
     pub fn valid_pages(&self) -> u32 {
         each!(self, m => m.valid_pages())
     }
+    #[must_use]
     pub fn block_info(&self, gb: usize) -> Option<(u32, bool)> {
         each!(self, m => m.block_info(gb))
     }
+    #[must_use]
     pub fn block_state(&self, gb: usize) -> Option<(char, u16, bool)> {
         each!(self, m => m.block_state(gb))
     }
     pub fn fdp_configure(&mut self, mode: Option<bool>) {
         each!(self, m => m.fdp_configure(mode));
     }
+    #[must_use]
     pub fn fdp_mode(&self) -> Option<bool> {
         each!(self, m => m.fdp_mode())
     }
     pub fn ruh_update(&mut self, ruh: usize, first_die: usize, ndies: usize) -> bool {
         each!(self, m => m.ruh_update(ruh, first_die, ndies))
     }
+    #[must_use]
     pub fn ruh_available(&self, ruh: usize, first_die: usize, ndies: usize) -> u64 {
         each!(self, m => m.ruh_available(ruh, first_die, ndies))
     }
+    #[must_use]
     pub fn ruh_pages(&self, ruh: usize) -> u64 {
         each!(self, m => m.ruh_pages(ruh))
     }
+    #[must_use]
     pub fn ruh_blocks(&self, ruh: usize) -> usize {
         each!(self, m => m.ruh_blocks(ruh))
     }
+    #[must_use]
     pub fn stats(&self) -> &FtlStats {
         each!(self, m => m.stats())
     }
     pub fn stats_reset(&mut self) {
         each!(self, m => m.stats_reset());
     }
+    #[must_use]
     pub fn nand_stats(&self) -> &NandStats {
         each!(self, m => m.nand_stats())
     }
+    #[must_use]
     pub fn backend(&self) -> (&'static str, Option<&'static str>) {
         each!(self, m => m.backend())
     }
     pub fn nand_stats_reset(&mut self) {
         each!(self, m => m.nand_stats_reset());
     }
+    #[must_use]
     pub fn meta_stats(&self) -> MetaStats {
         each!(self, m => m.meta_stats())
     }
@@ -464,6 +490,7 @@ impl AnyMedia {
     pub fn end_group(&mut self) {
         each!(self, m => m.end_group());
     }
+    #[must_use]
     pub fn mount_stats(&self) -> MountStats {
         each!(self, m => m.mount_stats())
     }
@@ -479,6 +506,7 @@ impl AnyMedia {
     pub fn arm_cut(&mut self, n: u32) {
         each!(self, m => m.arm_cut(n));
     }
+    #[must_use]
     pub fn cut_gone(&self) -> bool {
         each!(self, m => m.cut_gone())
     }
@@ -487,6 +515,7 @@ impl AnyMedia {
     }
 
     /// Power cycle (see [`Media::power_cycle`]); the built-in media stay what they are.
+    #[must_use]
     pub fn power_cycle(self) -> AnyMedia {
         match self {
             AnyMedia::Model(f) => AnyMedia::Model(f.power_cycled()),
@@ -634,6 +663,7 @@ impl Media for AnyMedia {
 /// * `lock().await` for anything that reaches the flash (and for mutations that must not interleave with it): the guard is held across the
 ///   awaits of the operation, other lockers wait (FIFO is not promised, wake-ups go to all waiters).
 /// * `try_get()` for synchronous readers (counters, the shell): `None` while an operation is in flight.  Nothing blocks.
+#[derive(Debug)]
 pub struct MediaCell {
     inner: RefCell<AnyMedia>,
     waiters: RefCell<Vec<Waker>>,
@@ -654,12 +684,14 @@ pub struct Summary {
     pub host_writes: u64,
 }
 
+#[derive(Debug)]
 pub struct MediaGuard<'a> {
     g: Option<RefMut<'a, AnyMedia>>,
     cell: &'a MediaCell,
 }
 
 impl MediaCell {
+    #[must_use]
     pub fn new(media: AnyMedia) -> Self {
         MediaCell { inner: RefCell::new(media), waiters: RefCell::new(Vec::new()), summary: Cell::new(Summary::default()), grants: Cell::new(0) }
     }
@@ -716,6 +748,7 @@ impl MediaCell {
     }
 }
 
+#[derive(Debug)]
 pub struct LockFuture<'a> {
     cell: &'a MediaCell,
 }
@@ -742,13 +775,13 @@ impl<'a> Future for LockFuture<'a> {
 impl Deref for MediaGuard<'_> {
     type Target = AnyMedia;
     fn deref(&self) -> &Self::Target {
-        self.g.as_ref().unwrap()
+        self.g.as_ref().expect("the guard holds the media until it is dropped")
     }
 }
 
 impl DerefMut for MediaGuard<'_> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        self.g.as_mut().unwrap()
+        self.g.as_mut().expect("the guard holds the media until it is dropped")
     }
 }
 
@@ -763,11 +796,13 @@ impl Drop for MediaGuard<'_> {
 }
 
 /// A small asynchronous mutual-exclusion gate (for a shared staging area that is used across media waits).
+#[derive(Debug)]
 pub struct Gate {
     busy: Cell<bool>,
     waiters: RefCell<Vec<Waker>>,
 }
 
+#[derive(Debug)]
 pub struct GateGuard<'a>(&'a Gate);
 
 impl Default for Gate {
@@ -777,6 +812,7 @@ impl Default for Gate {
 }
 
 impl Gate {
+    #[must_use]
     pub fn new() -> Self {
         Gate { busy: Cell::new(false), waiters: RefCell::new(Vec::new()) }
     }
@@ -785,6 +821,7 @@ impl Gate {
     }
 }
 
+#[derive(Debug)]
 pub struct GateFuture<'a>(&'a Gate);
 
 impl<'a> Future for GateFuture<'a> {

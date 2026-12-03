@@ -114,7 +114,14 @@ pub struct DirShared {
     on: Cell<u32>,
 }
 
+impl core::fmt::Debug for DirShared {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("DirShared").finish_non_exhaustive()
+    }
+}
+
 impl DirShared {
+    #[must_use]
     pub fn new() -> Self {
         DirShared { ns: RefCell::new(NsTable([None; NS_SLOTS])), writes: RefCell::new([[0; MSL as usize]; NS_SLOTS]), on: Cell::new(0) }
     }
@@ -127,6 +134,7 @@ impl Default for DirShared {
 }
 
 /// Per controller: whether the Streams directive is enabled on it.  The resources are the subsystem's ([`DirShared`]).
+#[derive(Debug)]
 pub struct DirState {
     streams_on: Cell<bool>,
     shared: alloc::rc::Rc<DirShared>,
@@ -184,7 +192,7 @@ impl Ssd {
         }
         let d = &self.nvme.dir;
         let sid = (sqe.cdw[13] >> 16) as u16;
-        if dtype != DT_STREAMS as u32 || !d.streams_on.get() {
+        if dtype != u32::from(DT_STREAMS) || !d.streams_on.get() {
             return Err(());
         }
         if sid == 0 {
@@ -197,7 +205,7 @@ impl Ssd {
         }
         s.open |= 1 << sid; // (sid <= alloc <= MSL, checked above)
         if let Some(w) = d.shared.writes.borrow_mut().get_mut(sqe.nsid as usize) {
-            w[sid as usize - 1] += sqe.nblocks as u64;
+            w[sid as usize - 1] += u64::from(sqe.nblocks);
         }
         Ok(())
     }
@@ -246,7 +254,7 @@ impl Ssd {
                 self.admin_page_with(&page, |w| {
                     w.skip(96);
                     w.raw()[0] = 0b11;
-                    w.raw()[32] = 1 | (en as u8) << 1;
+                    w.raw()[32] = 1 | u8::from(en) << 1;
                 });
                 (96, 0)
             }
@@ -299,7 +307,7 @@ impl Ssd {
                         let (used, _) = d.total();
                         let got = nsr.min(MSL - used);
                         d.shared.ns.borrow_mut().insert(cmd.nsid, NsStreams { alloc: got, open: 0 });
-                        return (NvmeStatus::SUCCESS, got as u32); // no data
+                        return (NvmeStatus::SUCCESS, u32::from(got)); // no data
                     }
                 }
             }
@@ -322,7 +330,7 @@ impl Ssd {
             nsid,
             prp1: buf,
             cdw10: (len as u32 / 4).saturating_sub(1),
-            cdw11: doper as u32 | (dtype as u32) << 8,
+            cdw11: u32::from(doper) | u32::from(dtype) << 8,
             cdw12,
             ..Default::default()
         };
@@ -334,19 +342,19 @@ impl Ssd {
     }
 
     async fn dir_send(&self, nsid: u32, dtype: u8, doper: u8, dspec: u16, cdw12: u32) -> NvmeStatus {
-        let cmd = AdminCmd { opcode: OP_DIRECTIVE_SEND, nsid, cdw11: doper as u32 | (dtype as u32) << 8 | (dspec as u32) << 16, cdw12, ..Default::default() };
+        let cmd = AdminCmd { opcode: OP_DIRECTIVE_SEND, nsid, cdw11: u32::from(doper) | u32::from(dtype) << 8 | u32::from(dspec) << 16, cdw12, ..Default::default() };
         self.admin(cmd).await.status
     }
 
     /// (directives supported, directives enabled) as bitmaps over directive types.
     pub async fn directives(&self) -> Result<(u32, u32), NvmeStatus> {
         let (d, _) = self.dir_recv(0, DT_IDENTIFY, 1, 0, 96).await?;
-        Ok((d[0] as u32, d[32] as u32))
+        Ok((u32::from(d[0]), u32::from(d[32])))
     }
 
     /// Enable or disable the Streams directive.
     pub async fn streams_enable(&self, on: bool) -> NvmeStatus {
-        self.dir_send(0, DT_IDENTIFY, 1, 0, on as u32 | (DT_STREAMS as u32) << 8).await
+        self.dir_send(0, DT_IDENTIFY, 1, 0, u32::from(on) | u32::from(DT_STREAMS) << 8).await
     }
 
     pub async fn streams_params(&self, nsid: u32) -> Result<StreamsParams, NvmeStatus> {
@@ -372,7 +380,7 @@ impl Ssd {
 
     /// Ask for `nsr` streams; returns how many were allocated.
     pub async fn streams_allocate(&self, nsid: u32, nsr: u16) -> Result<u16, NvmeStatus> {
-        self.dir_recv(nsid, DT_STREAMS, 3, nsr as u32, 4).await.map(|(_, dw0)| dw0 as u16)
+        self.dir_recv(nsid, DT_STREAMS, 3, u32::from(nsr), 4).await.map(|(_, dw0)| dw0 as u16)
     }
 
     pub async fn streams_release_id(&self, nsid: u32, sid: u16) -> NvmeStatus {
@@ -393,8 +401,8 @@ impl Ssd {
     /// Write carrying directive type `dtype` (CDW12 bits 23:20) and specific value `dspec` (CDW13 bits 31:16).
     pub async fn write_dtype(&self, nsid: u32, lba: u64, n: u32, addr: u64, dtype: u8, dspec: u16) -> Status {
         let mut cdw = [0u32; 16];
-        cdw[12] = (dtype as u32 & 0xF) << 20;
-        cdw[13] = (dspec as u32) << 16;
+        cdw[12] = (u32::from(dtype) & 0xF) << 20;
+        cdw[13] = u32::from(dspec) << 16;
         loop {
             match self.submit_raw(1, Op::Write, nsid, lba, n, addr, cdw) {
                 Ok(t) => return self.wait(t).await.status,

@@ -38,6 +38,7 @@ pub struct HostBehavior {
 }
 
 impl HostBehavior {
+    #[must_use]
     pub fn to_bytes(&self) -> [u8; HBS_LEN] {
         let mut b = [0u8; HBS_LEN];
         b[0] = self.acre;
@@ -46,19 +47,21 @@ impl HostBehavior {
         b[4..6].copy_from_slice(&self.hdisns.to_le_bytes());
         b
     }
+    #[must_use]
     pub fn parse(b: &[u8]) -> Option<HostBehavior> {
         let h = HostBehavior { acre: b[0], etdas: b[1], lbafee: b[2], hdisns: u16::from_le_bytes([b[4], b[5]]) };
         (h.acre <= 1 && h.etdas <= 1 && h.lbafee <= 1 && h.hdisns <= 1).then_some(h)
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct HbsState {
     cur: RefCell<HostBehavior>,
     sets: Cell<u32>,
 }
 
 impl HbsState {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }

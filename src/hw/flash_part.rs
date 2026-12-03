@@ -24,6 +24,7 @@ use crate::nor_nand::{BlockingNor, NorFail};
 
 /// Why a part could not be made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PartError {
     /// The base or the length is not a multiple of the erase sector, or the length is 0.
     Unaligned,
@@ -32,6 +33,19 @@ pub enum PartError {
     /// The region overlaps a part handed out before.
     Overlaps,
 }
+
+impl core::fmt::Display for PartError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            PartError::Unaligned => f.write_str("partition not aligned to the erase sector, or empty"),
+            PartError::OutOfBounds => f.write_str("partition runs past the end of the flash"),
+            PartError::Overlaps => f.write_str("partition overlaps one handed out before"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for PartError {}
 
 /// The flash chip, shared.
 #[derive(Debug)]
@@ -85,18 +99,21 @@ pub struct NorPart<F> {
 
 impl<F> NorPart<F> {
     /// Where the region starts on the chip.
+    #[must_use]
     pub fn base(&self) -> u32 {
         self.base
     }
+    #[must_use]
     pub fn len(&self) -> usize {
         self.len as usize
     }
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
     fn span(&self, off: u32, n: usize) -> Option<u32> {
-        let end = (off as u64).checked_add(n as u64)?;
-        (end <= self.len as u64).then_some(self.base + off)
+        let end = u64::from(off).checked_add(n as u64)?;
+        (end <= u64::from(self.len)).then_some(self.base + off)
     }
 }
 

@@ -50,6 +50,12 @@ pub struct TcpBridge<'a> {
     stats: core::cell::Cell<NetStats>,
 }
 
+impl<'a> core::fmt::Debug for TcpBridge<'a> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TcpBridge").finish_non_exhaustive()
+    }
+}
+
 impl<'a> TcpBridge<'a> {
     /// Listen on `addr` (for example `"0.0.0.0:4420"`, or `"127.0.0.1:0"` for any free port).
     pub fn bind(ssd: &'a Ssd, addr: impl ToSocketAddrs) -> io::Result<Self> {
@@ -95,7 +101,11 @@ impl<'a> TcpBridge<'a> {
                 Ok((sock, _)) => {
                     if sock.set_nonblocking(true).is_ok() {
                         let _ = sock.set_nodelay(true);
-                        let id = self.ssd.tcp_accept();
+                        let Some(id) = self.ssd.tcp_accept() else {
+                            // every connection slot is in use: refuse, as a listener with a full backlog would
+                            let _ = sock.shutdown(std::net::Shutdown::Both);
+                            continue;
+                        };
                         self.conns.borrow_mut().push(Conn { sock, id, out: Vec::new() });
                         self.bump(|s| s.accepted += 1);
                         moved = true;

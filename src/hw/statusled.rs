@@ -44,6 +44,7 @@ pub enum StatusKind {
 const MS: u64 = 1_000_000;
 
 /// The pattern of a state: `(lit, duration ns)` steps, repeated.
+#[must_use]
 pub fn pattern(k: StatusKind) -> &'static [(bool, u64)] {
     match k {
         StatusKind::Fault => &[(true, 100 * MS), (false, 100 * MS)],

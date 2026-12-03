@@ -26,7 +26,7 @@ pub struct ReadOutcome {
 }
 
 /// A NAND controller driver whose operations complete asynchronously.  Geometry is the compile-time constants of `config.rs`.
-#[allow(async_fn_in_trait)]
+#[allow(async_fn_in_trait)] // no Send bound wanted: the firmware runs on one single-threaded executor
 pub trait AsyncNandDriver {
     /// What this driver is (the shell's `nand`).
     fn kind(&self) -> &'static str {

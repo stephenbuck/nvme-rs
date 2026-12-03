@@ -12,7 +12,7 @@
 //! `info` = lifecycle (reset, power cycle, firmware activation, sanitize, shell); `debug` = per admin command;
 //! `trace` = unused, available for new code.
 
-#[allow(unused_macros)]
+#[allow(unused_macros)] // `trace!` is kept for new code; nothing uses it yet
 macro_rules! trace {
     ($($t:tt)*) => {{
         #[cfg(feature = "defmt")]

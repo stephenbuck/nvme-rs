@@ -654,12 +654,15 @@ fn program_faults_fail_the_command_and_leave_the_engine_usable() {
         assert_eq!(ssd.cp_program_list().await.unwrap()[6].peocc, PEOCC_EMPTY);
         // endless loop: stopped by the step limit
         install(&ssd, 7, &forever()).await;
-        let s0 = ssd.cs_stats().steps;
+        let before = ssd.cs_stats();
+        assert_eq!((before.faults, before.runaways), (2, 0), "the two bad accesses are faults, not runaways");
+        let s0 = before.steps;
         assert_eq!(
             ssd.cp_execute(7, RangeSel::Ranges(&[(0, 8)]), &[], 0, 0).await,
             Err(NvmeStatus::INTERNAL_ERROR)
         );
         assert!(ssd.cs_stats().steps - s0 >= CP_MAX_STEPS, "it ran up to the limit");
+        assert_eq!((ssd.cs_stats().faults, ssd.cs_stats().runaways), (3, 1), "the endless loop is counted as a runaway");
 
         // everything still works and the failures were counted
         assert_eq!(ssd.cp_execute(4, RangeSel::Ranges(&[(0, 8)]), &[], 0, 0).await, Err(NvmeStatus::INTERNAL_ERROR));
@@ -1249,7 +1252,7 @@ mod shared {
 /// registry.
 #[test]
 fn programs_run_through_the_runtime_trait() {
-    use nvme_rs::runtime::{self, Ebpf, ExecCtx, Loaded, ProgramRuntime, RUNTIMES};
+    use nvme_rs::runtime::{self, Ebpf, ExecCtx, Loaded, ProgramRuntime, RunFault, RUNTIMES};
     assert_eq!(RUNTIMES, &[(PTYPE_EBPF, 1)]);
     assert!(runtime::supported(PTYPE_EBPF) && !runtime::supported(0x7F));
     let img = encode(&sum_bytes());
@@ -1273,11 +1276,11 @@ fn programs_run_through_the_runtime_trait() {
     let ctx = ExecCtx { pdata: &[], p1: 0, p2: 0, time_ns: 0, max_steps: 10_000 };
     let mut mem = Bytes((1..=10).collect());
     let o = runtime::run(&prog, &mut mem, &ctx).expect("a loaded program runs");
-    assert_eq!(o.value, Some(55));
+    assert_eq!(o.value, Ok(55));
     assert_eq!(Ebpf::run(&Ebpf::load(&img).unwrap(), &mut mem, &ctx), o, "the dispatch is the runtime's own run");
     let short = ExecCtx { max_steps: 3, ..ctx };
     let f = runtime::run(&prog, &mut mem, &short).unwrap();
-    assert_eq!(f.value, None, "a runaway program faults");
+    assert_eq!(f.value, Err(RunFault::StepLimit), "a runaway program faults, and says why");
     assert!(runtime::run(&Loaded::None, &mut mem, &ctx).is_none());
 
     let ssd = Ssd::new();

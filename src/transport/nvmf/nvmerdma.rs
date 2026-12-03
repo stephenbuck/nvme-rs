@@ -54,6 +54,7 @@ pub const SGL_ID_KEYED: u8 = 0x40;
 pub const SGL_ID_KEYED_INVALIDATE: u8 = 0x4F;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RdmaError {
     NoSuchQp,
     /// The queue pair was disconnected.
@@ -65,6 +66,21 @@ pub enum RdmaError {
     /// `rdma_exec` got no response (the command is parked, e.g. an Async Event Request).
     NoResponse,
 }
+
+impl core::fmt::Display for RdmaError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            RdmaError::NoSuchQp => f.write_str("no such RDMA queue pair"),
+            RdmaError::Closed => f.write_str("RDMA queue pair disconnected"),
+            RdmaError::QpError => f.write_str("RDMA queue pair in the error state"),
+            RdmaError::Rejected(s) => write!(f, "RDMA connection rejected (status {s:#x})"),
+            RdmaError::NoResponse => f.write_str("no response capsule"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for RdmaError {}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RdmaStats {
@@ -112,12 +128,20 @@ struct Qp {
     hsqsize: u16,
     qid: Cell<Option<u16>>,
     closed: Cell<bool>,
+    /// The host has let go of the id (`rdma_disconnect`): once closed too, the slot can carry a new queue pair.
+    released: Cell<bool>,
     error: Cell<bool>,
     outstanding: Cell<u16>,
     rx: RefCell<Vec<RdmaResp>>,
     sqhd: Cell<u16>,
     bounce: Cell<u64>,
     aer: RefCell<Vec<(u16, AdminTicket)>>,
+}
+
+impl super::Released for Qp {
+    fn released(&self) -> bool {
+        self.released.get() // set together with `closed`, with no await between
+    }
 }
 
 struct Assoc {
@@ -135,7 +159,14 @@ pub struct RdmaState {
     stats: Cell<RdmaStats>,
 }
 
+impl core::fmt::Debug for RdmaState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RdmaState").finish_non_exhaustive()
+    }
+}
+
 impl RdmaState {
+    #[must_use]
     pub fn new() -> Self {
         RdmaState {
             qps: RefCell::new(Vec::new()),
@@ -170,7 +201,7 @@ impl Default for RdmaState {
 }
 
 fn le24(b: &[u8], o: usize) -> u32 {
-    b[o] as u32 | (b[o + 1] as u32) << 8 | (b[o + 2] as u32) << 16
+    u32::from(b[o]) | u32::from(b[o + 1]) << 8 | u32::from(b[o + 2]) << 16
 }
 
 impl Ssd {
@@ -240,6 +271,7 @@ impl Ssd {
             hsqsize: hsq,
             qid: Cell::new(None),
             closed: Cell::new(false),
+            released: Cell::new(false),
             error: Cell::new(false),
             outstanding: Cell::new(0),
             rx: RefCell::new(Vec::new()),
@@ -248,8 +280,8 @@ impl Ssd {
             aer: RefCell::new(Vec::new()),
         });
         let mut v = t.qps.borrow_mut();
-        v.push(q);
-        Ok(((v.len() - 1) as u16, RDMA_CRQSIZE))
+        let Some(id) = super::put_conn(&mut v, q) else { return rej(CM_REJ_NO_RESOURCES) };
+        Ok((id, RDMA_CRQSIZE))
     }
 
     /// SEND a command capsule (the 64 byte SQE followed by the in-capsule data) on the queue pair.  The command is
@@ -311,6 +343,7 @@ impl Ssd {
     /// CM disconnect by the host: an I/O queue pair deletes its queue, the admin one ends the association.
     pub async fn rdma_disconnect(&self, id: u16) -> Result<(), RdmaError> {
         let q = self.rdma_qp(id)?;
+        q.released.set(true); // the host will not use the id again
         if q.closed.get() {
             return Ok(());
         }
@@ -326,10 +359,10 @@ impl Ssd {
     }
 
     pub fn rdma_qp_closed(&self, id: u16) -> bool {
-        self.rdma_qp(id).map(|q| q.closed.get()).unwrap_or(true)
+        self.rdma_qp(id).map_or(true, |q| q.closed.get())
     }
     pub fn rdma_qp_error(&self, id: u16) -> bool {
-        self.rdma_qp(id).map(|q| q.error.get()).unwrap_or(false)
+        self.rdma_qp(id).is_ok_and(|q| q.error.get())
     }
     /// Queue id the queue pair was bound to by Connect.
     pub fn rdma_qp_qid(&self, id: u16) -> Option<u16> {
@@ -390,7 +423,7 @@ impl Ssd {
             m.rkey == key
                 && (if write { m.remote_write } else { m.remote_read })
                 && addr >= m.addr
-                && addr.checked_add(len as u64).is_some_and(|e| e <= m.addr + m.len as u64)
+                && addr.checked_add(u64::from(len)).is_some_and(|e| e <= m.addr + u64::from(m.len))
         });
         if ok {
             Ok(())
@@ -424,7 +457,8 @@ impl Ssd {
                 return fail(self, NvmeStatus::SGL_DATA_LENGTH_INVALID);
             }
             if sgl == SGL_ID_OFFSET {
-                let off = le64(&sqe, 24) as usize;
+                // an offset that does not fit a usize (a 32-bit board) is out of range, not cut down to one that fits
+                let off = usize::try_from(le64(&sqe, 24)).unwrap_or(usize::MAX);
                 if !host_to_ctrl || dlen > MAX_INCAPSULE || off.checked_add(dlen).map_or(true, |e| e > incap.len()) {
                     return fail(self, NvmeStatus::SGL_DATA_LENGTH_INVALID);
                 }
@@ -478,9 +512,10 @@ impl Ssd {
             }
             let cmd = AdminCmd { opcode, nsid, prp1: if dlen > 0 { bounce } else { 0 }, prp2: 0, cdw10: cdw(10), cdw11: cdw(11), cdw12: cdw(12), cdw13: cdw(13), cdw14: cdw(14), cdw15: cdw(15), ..Default::default() };
             let r = self.admin(cmd).await;
-            (r.status, r.dw0 as u64, if opcode & 2 != 0 { dlen } else { 0 })
+            (r.status, u64::from(r.dw0), if opcode & 2 != 0 { dlen } else { 0 })
         } else {
-            self.fabric_io(q.qid.get().unwrap(), &raw, bounce, dlen).await
+            let Some(qid) = q.qid.get() else { return fail(self, NvmeStatus::COMMAND_SEQUENCE_ERROR) }; // no Connect on this queue pair
+            self.fabric_io(qid, &raw, bounce, dlen).await
         };
         if st.is_success() && out_len > 0 && !host_to_ctrl && key_addr != 0 {
             // RDMA WRITE into the host's buffer
@@ -568,7 +603,7 @@ impl Ssd {
                     q.qid.set(Some(qid));
                 }
                 t.bump(|s| s.connects += 1);
-                reply(self, NvmeStatus::SUCCESS, self.cntlid() as u32, 0);
+                reply(self, NvmeStatus::SUCCESS, u32::from(self.cntlid()), 0);
             }
             FC_PROPERTY_GET | FC_PROPERTY_SET if q.qid.get() != Some(0) => reply(self, NvmeStatus::COMMAND_SEQUENCE_ERROR, 0, 0),
             FC_PROPERTY_GET => {
@@ -636,6 +671,7 @@ impl Ssd {
 
 #[cfg(feature = "host")]
 /// CM request private data.
+#[must_use]
 pub fn rdma_cm_request(recfmt: u16, qid: u16, hrqsize: u16, hsqsize: u16, cntlid: u16) -> Vec<u8> {
     let mut b = vec![0u8; CM_REQ_LEN];
     b[0..2].copy_from_slice(&recfmt.to_le_bytes());
@@ -648,6 +684,7 @@ pub fn rdma_cm_request(recfmt: u16, qid: u16, hrqsize: u16, hsqsize: u16, cntlid
 
 #[cfg(feature = "host")]
 /// A command capsule: the SQE followed by the in-capsule data.
+#[must_use]
 pub fn rdma_capsule(sqe: &[u8; 64], incap: &[u8]) -> Vec<u8> {
     let mut v = sqe.to_vec();
     v.extend_from_slice(incap);
@@ -658,7 +695,7 @@ pub fn rdma_capsule(sqe: &[u8; 64], incap: &[u8]) -> Vec<u8> {
 /// SGL1 = keyed data block over `len` bytes at offset `off` of `mr` (`invalidate`: subtype 0Fh).
 pub fn sqe_set_keyed(s: &mut [u8; 64], mr: &RdmaMr, off: u32, len: u32, invalidate: bool) {
     s[1] |= 0x40; // PSDT = SGL
-    s[24..32].copy_from_slice(&(mr.addr + off as u64).to_le_bytes());
+    s[24..32].copy_from_slice(&(mr.addr + u64::from(off)).to_le_bytes());
     s[32..35].copy_from_slice(&len.to_le_bytes()[..3]);
     s[35..39].copy_from_slice(&mr.rkey.to_le_bytes());
     s[39] = if invalidate { SGL_ID_KEYED_INVALIDATE } else { SGL_ID_KEYED };
@@ -667,6 +704,7 @@ pub fn sqe_set_keyed(s: &mut [u8; 64], mr: &RdmaMr, off: u32, len: u32, invalida
 #[cfg(feature = "host")]
 /// An admin command whose data is the keyed region `mr` (`len` bytes).
 #[allow(clippy::too_many_arguments)] // the arguments are the fields of the wire format / command
+#[must_use]
 pub fn sqe_admin_keyed(opcode: u8, cid: u16, nsid: u32, cdw10: u32, cdw11: u32, mr: &RdmaMr, len: u32, invalidate: bool) -> [u8; 64] {
     let mut s = sqe_admin(opcode, cid, nsid, cdw10, cdw11, 0, true);
     sqe_set_keyed(&mut s, mr, 0, len, invalidate);
@@ -676,6 +714,7 @@ pub fn sqe_admin_keyed(opcode: u8, cid: u16, nsid: u32, cdw10: u32, cdw11: u32, 
 #[cfg(feature = "host")]
 /// An NVM command whose data is the keyed region `mr` (`len` bytes).
 #[allow(clippy::too_many_arguments)] // the arguments are the fields of the wire format / command
+#[must_use]
 pub fn sqe_nvm_keyed(opcode: u8, cid: u16, nsid: u32, slba: u64, nlb0: u16, mr: &RdmaMr, len: u32, invalidate: bool) -> [u8; 64] {
     let mut s = sqe_nvm(opcode, cid, nsid, slba, nlb0, 0, true);
     sqe_set_keyed(&mut s, mr, 0, len, invalidate);

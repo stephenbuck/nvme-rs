@@ -156,12 +156,17 @@ fn spans(maps: &[Map], iova: u64, len: usize) -> impl Iterator<Item = Option<(&M
         if done >= len {
             return None;
         }
-        let a = iova + done as u64;
-        let Some(m) = maps.iter().find(|m| a >= m.iova && a < m.iova + m.len) else {
+        // guest addresses and lengths come from the guest and the client: an access that would wrap past u64::MAX is a gap, as is one
+        // that is not mapped
+        let Some(a) = iova.checked_add(done as u64) else {
+            done = len;
+            return Some(None);
+        };
+        let Some(m) = maps.iter().find(|m| a >= m.iova && a - m.iova < m.len) else {
             done = len; // stop after reporting the gap
             return Some(None);
         };
-        let n = ((m.iova + m.len - a) as usize).min(len - done);
+        let n = usize::try_from(m.len - (a - m.iova)).unwrap_or(usize::MAX).min(len - done);
         let at = done;
         done += n;
         Some(Some((m, a, at, n)))
@@ -251,8 +256,17 @@ impl ServerBackend for Backend {
         if flags.contains(DmaMapFlags::WRITE) {
             prot |= libc::PROT_WRITE;
         }
-        // SAFETY: a fresh shared mapping of the client's file; nothing else in this process refers to the range.
-        let p = unsafe { libc::mmap(core::ptr::null_mut(), size as usize, prot, libc::MAP_SHARED, fd.as_raw_fd(), offset as libc::off_t) };
+        // The mapping must lie inside the file: a page past its end raises SIGBUS on access, which would kill the server.  (A client that
+        // shrinks the file afterwards can still do that: the client is trusted that far, as it is by QEMU's own vfio-user servers.)
+        let (Ok(len), Ok(off)) = (usize::try_from(size), libc::off_t::try_from(offset)) else {
+            return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+        };
+        let in_file = || offset.checked_add(size).is_some_and(|end| fd.metadata().is_ok_and(|m| end <= m.len()));
+        if len == 0 || address.checked_add(size).is_none() || !in_file() {
+            return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+        }
+        // SAFETY: a fresh shared mapping of the client's file, inside the file; nothing else in this process refers to the range.
+        let p = unsafe { libc::mmap(core::ptr::null_mut(), len, prot, libc::MAP_SHARED, fd.as_raw_fd(), off) };
         if p == libc::MAP_FAILED {
             return Err(std::io::Error::last_os_error());
         }
@@ -263,7 +277,7 @@ impl ServerBackend for Backend {
     }
 
     fn dma_unmap(&mut self, _flags: DmaUnmapFlags, address: u64, size: u64) -> Result<(), std::io::Error> {
-        self.sh.maps.write().expect("lock poisoned").retain(|m| m.iova + m.len <= address || m.iova >= address + size);
+        self.sh.maps.write().expect("lock poisoned").retain(|m| m.iova.saturating_add(m.len) <= address || m.iova >= address.saturating_add(size));
         self.sh.bump(|s| s.dma_unmaps += 1);
         Ok(())
     }
@@ -297,6 +311,7 @@ impl ServerBackend for Backend {
 }
 
 /// The vfio-user server: a socket and the thread serving it.
+#[derive(Debug)]
 pub struct VfioUserServer {
     path: PathBuf,
 }
@@ -343,6 +358,12 @@ pub struct VfioUserDev {
     sh: Arc<Shared>,
 }
 
+impl core::fmt::Debug for VfioUserDev {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("VfioUserDev").finish_non_exhaustive() // the shared guest mappings and queues: not printable
+    }
+}
+
 impl VfioUserDev {
     pub fn stats(&self) -> VfioUserStats {
         self.sh.stats()
@@ -356,6 +377,12 @@ impl VfioUserDev {
 /// See [`VfioUserDev::stats_handle`].
 #[derive(Clone)]
 pub struct VfioUserStatsHandle(Arc<Shared>);
+
+impl core::fmt::Debug for VfioUserStatsHandle {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("VfioUserStatsHandle").finish_non_exhaustive() // the shared guest mappings and queues: not printable
+    }
+}
 
 impl VfioUserStatsHandle {
     pub fn get(&self) -> VfioUserStats {
@@ -383,7 +410,9 @@ impl PciemDevice for VfioUserDev {
     }
 
     fn dma_read(&mut self, iova: u64, buf: &mut [u8]) -> bool {
-        // SAFETY: `with_guest` hands out ranges inside live mappings (held by the read lock for the duration).
+        // SAFETY: `with_guest` hands out ranges inside live mappings (held by the read lock for the duration).  The guest may write the
+        // same memory meanwhile (it is shared with another process): the bytes read are then whatever it wrote, as with real DMA; the
+        // copy never goes through a Rust reference to the guest memory, only raw pointers.
         self.sh.with_guest(iova, buf.len(), Access::Read, |p, at, n| unsafe { core::ptr::copy_nonoverlapping(p, buf[at..at + n].as_mut_ptr(), n) })
     }
 
@@ -428,5 +457,20 @@ mod tests {
         assert_eq!(v, [(0x1001, 1), (0x1002, 2), (0x1004, 4), (0x1008, 4), (0x100C, 2)]);
         assert_eq!(pieces(0, 16, 4).collect::<Vec<_>>(), [(0, 4), (4, 4), (8, 4), (12, 4)]);
         assert_eq!(pieces(8, 8, 8).collect::<Vec<_>>(), [(8, 8)]);
+    }
+
+    /// Guest addresses come from the guest: one that runs past the end of a mapping, or wraps past `u64::MAX`, is a gap (the access is
+    /// refused), never a jump to some other mapping.
+    #[test]
+    fn spans_stop_at_a_gap_and_never_wrap() {
+        use super::{spans, Map};
+        // no real memory behind these: `spans` only does the arithmetic (`ptr` 0 is never unmapped: forget the maps, don't drop them)
+        let maps = std::mem::ManuallyDrop::new(std::vec![Map { iova: 0, len: 0x1000, ptr: 0, writable: true }, Map { iova: u64::MAX - 0xFFF, len: 0x1000, ptr: 0, writable: true }]);
+        let v: Vec<_> = spans(&maps, 0x800, 0x400).map(|s| s.map(|(m, a, at, n)| (m.iova, a, at, n))).collect();
+        assert_eq!(v, [Some((0, 0x800, 0, 0x400))]);
+        let v: Vec<_> = spans(&maps, 0xC00, 0x800).map(|s| s.map(|(_, a, at, n)| (a, at, n))).collect();
+        assert_eq!(v, [Some((0xC00, 0, 0x400)), None], "past the end of the mapping: a gap");
+        let v: Vec<_> = spans(&maps, u64::MAX - 0x7FF, 0x1000).map(|s| s.map(|(_, a, at, n)| (a, at, n))).collect();
+        assert_eq!(v, [Some((u64::MAX - 0x7FF, 0, 0x800)), None], "wrapping past u64::MAX is a gap, not address 0");
     }
 }

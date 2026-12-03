@@ -14,35 +14,43 @@ pub mod bytes {
     pub fn put_u64(b: &mut [u8], off: usize, v: u64) {
         b[off..off + 8].copy_from_slice(&v.to_le_bytes());
     }
+    #[must_use]
     pub fn get_u16(b: &[u8], off: usize) -> u16 {
         u16::from_le_bytes([b[off], b[off + 1]])
     }
+    #[must_use]
     pub fn get_u32(b: &[u8], off: usize) -> u32 {
         u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
     }
+    #[must_use]
     pub fn get_u64(b: &[u8], off: usize) -> u64 {
         let mut a = [0u8; 8];
         a.copy_from_slice(&b[off..off + 8]);
         u64::from_le_bytes(a)
     }
+    #[must_use]
     pub fn get_u128(b: &[u8], off: usize) -> u128 {
         u128::from_le_bytes(get_array(b, off))
     }
     /// Reads fields one after another out of a byte string; every read is bounds-checked (`None` past the end).
+    #[derive(Debug)]
     pub struct Reader<'a> {
         b: &'a [u8],
         at: usize,
     }
 
     impl<'a> Reader<'a> {
+        #[must_use]
         pub fn new(b: &'a [u8], at: usize) -> Self {
             Reader { b, at }
         }
         /// Where the next read starts.
+        #[must_use]
         pub fn pos(&self) -> usize {
             self.at
         }
         /// Everything has been read.
+        #[must_use]
         pub fn is_done(&self) -> bool {
             self.at == self.b.len()
         }
@@ -68,7 +76,7 @@ pub mod bytes {
             let mut x = 0u64;
             for sh in (0..64).step_by(7) {
                 let b = self.u8()?;
-                x |= ((b & 0x7F) as u64) << sh;
+                x |= u64::from(b & 0x7F) << sh;
                 if b & 0x80 == 0 {
                     return Some(x);
                 }
@@ -78,6 +86,7 @@ pub mod bytes {
     }
 
     /// `N` bytes at `off` as an array (slice bounds panic on a short buffer, like the other accessors).
+    #[must_use]
     pub fn get_array<const N: usize>(b: &[u8], off: usize) -> [u8; N] {
         let mut a = [0u8; N];
         a.copy_from_slice(&b[off..off + N]);
@@ -91,6 +100,7 @@ pub mod bytes {
     }
     /// ASCII field read back, trimmed.
     #[cfg(feature = "host")]
+    #[must_use]
     pub fn get_str(b: &[u8], off: usize, len: usize) -> alloc::string::String {
         alloc::string::String::from_utf8_lossy(&b[off..off + len]).trim().into()
     }
@@ -104,10 +114,12 @@ pub mod crc {
     const CASTAGNOLI: Crc<u32, NoTable> = Crc::<u32, NoTable>::new(&CRC_32_ISCSI);
 
     /// CRC-32 (IEEE 802.3, reflected, as zlib).
+    #[must_use]
     pub fn crc32(data: &[u8]) -> u32 {
         IEEE.checksum(data)
     }
     /// CRC-32 of the concatenation of `parts`.
+    #[must_use]
     pub fn crc32_parts(parts: &[&[u8]]) -> u32 {
         let mut d = IEEE.digest();
         for p in parts {
@@ -116,10 +128,12 @@ pub mod crc {
         d.finalize()
     }
     /// CRC-32C (Castagnoli), e.g. the NVMe-MI message integrity check.
+    #[must_use]
     pub fn crc32c(data: &[u8]) -> u32 {
         CASTAGNOLI.checksum(data)
     }
     /// Continue a CRC-32C: `crc32c_update(crc32c(a), b) == crc32c(a ++ b)`; seed 0 starts a new one.
+    #[must_use]
     pub fn crc32c_update(seed: u32, data: &[u8]) -> u32 {
         // the register is the un-xored result; `digest_with_initial` reflects its argument for this reflected algorithm
         let mut d = CASTAGNOLI.digest_with_initial((!seed).reverse_bits());
@@ -134,7 +148,7 @@ pub mod bits {
     use alloc::boxed::Box;
     use alloc::vec;
 
-    #[derive(Default)]
+    #[derive(Default, Debug)]
     pub struct BitSet {
         w: Box<[u64]>,
         len: usize,
@@ -142,9 +156,11 @@ pub mod bits {
     }
 
     impl BitSet {
+        #[must_use]
         pub fn new(len: usize) -> Self {
             BitSet { w: vec![0u64; len.div_ceil(64)].into_boxed_slice(), len, set: 0 }
         }
+        #[must_use]
         pub fn contains(&self, i: u32) -> bool {
             let i = i as usize;
             i < self.len && self.w[i / 64] >> (i % 64) & 1 != 0
@@ -167,9 +183,11 @@ pub mod bits {
             self.set -= 1;
             true
         }
+        #[must_use]
         pub fn is_empty(&self) -> bool {
             self.set == 0
         }
+        #[must_use]
         pub fn count(&self) -> usize {
             self.set
         }

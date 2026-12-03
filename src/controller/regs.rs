@@ -78,12 +78,25 @@ const AEI_INVALID_DB_REG: u8 = 0;
 const AEI_INVALID_DB_VALUE: u8 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RegError {
     /// CSTS.CFS was set (an unsupported CC / AQA / ASQ / ACQ value).
     Fatal,
     /// CSTS.RDY / SHST did not change within CAP.TO.
     Timeout,
 }
+
+impl core::fmt::Display for RegError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            RegError::Fatal => f.write_str("controller fatal status (CSTS.CFS) set"),
+            RegError::Timeout => f.write_str("controller did not change state within CAP.TO"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for RegError {}
 
 #[repr(C)]
 pub struct RegState {
@@ -109,8 +122,15 @@ pub struct RegState {
     bad_doorbells: Cell<u32>,
 }
 
+impl core::fmt::Debug for RegState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RegState").finish_non_exhaustive()
+    }
+}
+
 impl RegState {
     /// Power-on state of a controller whose boot firmware has already enabled it.
+    #[must_use]
     pub fn new(ver: NvmeVersion) -> Self {
         let n = (ADMIN_QUEUE_DEPTH - 1) as u32;
         let css: u32 = if ver >= NvmeVersion::V2_0 { 6 } else { 0 };
@@ -192,6 +212,7 @@ impl RegState {
     }
 }
 
+#[must_use]
 pub fn vs_value(v: NvmeVersion) -> u32 {
     match v {
         NvmeVersion::V1_4 => 0x0001_0400,
@@ -244,7 +265,7 @@ impl Ssd {
             }
             REG_ASQ => self.regs.asq.get(),
             REG_ACQ => self.regs.acq.get(),
-            _ => self.reg_read32(off) as u64 | (self.reg_read32(off + 4) as u64) << 32,
+            _ => u64::from(self.reg_read32(off)) | u64::from(self.reg_read32(off + 4)) << 32,
         }
     }
 
@@ -276,7 +297,7 @@ impl Ssd {
             REG_INTMS | REG_INTMC => r.intms.get(),
             REG_CC => r.cc.get(),
             REG_CSTS => {
-                (r.rdy_now() as u32) | ((r.cfs.get() as u32) << 1) | ((r.shst.get() as u32) << CSTS_SHST_SHIFT) | ((r.nssro.get() as u32) << 4)
+                u32::from(r.rdy_now()) | (u32::from(r.cfs.get()) << 1) | (u32::from(r.shst.get()) << CSTS_SHST_SHIFT) | (u32::from(r.nssro.get()) << 4)
             }
             REG_AQA => r.aqa.get(),
             REG_ASQ => r.asq.get() as u32,
@@ -285,15 +306,15 @@ impl Ssd {
             0x34 => (r.acq.get() >> 32) as u32,
             // optional register blocks in turn (CMB, boot partition, PMR); else reserved, or doorbells (write only)
             o => {
-                let _ = o;
-                let v: Option<u32> = None;
-                #[cfg(feature = "cmb")]
-                let v = v.or_else(|| self.cmb_reg_read(o));
-                #[cfg(feature = "bootpart")]
-                let v = v.or_else(|| self.bp_reg_read(o));
-                #[cfg(feature = "pmr")]
-                let v = v.or_else(|| self.pmr_reg_read(o));
-                v.unwrap_or(0)
+                let blocks: &[fn(&Ssd, u32) -> Option<u32>] = &[
+                    #[cfg(feature = "cmb")]
+                    Ssd::cmb_reg_read,
+                    #[cfg(feature = "bootpart")]
+                    Ssd::bp_reg_read,
+                    #[cfg(feature = "pmr")]
+                    Ssd::pmr_reg_read,
+                ];
+                blocks.iter().find_map(|f| f(self, o)).unwrap_or(0)
             }
         }
     }
@@ -339,10 +360,10 @@ impl Ssd {
             }
             // admin queue attributes and addresses can only change while disabled
             REG_AQA if !r.en() => r.aqa.set(v & 0x0FFF_0FFF),
-            REG_ASQ if !r.en() => r.asq.set(r.asq.get() & !0xFFFF_FFFF | v as u64),
-            0x2C if !r.en() => r.asq.set(r.asq.get() & 0xFFFF_FFFF | (v as u64) << 32),
-            REG_ACQ if !r.en() => r.acq.set(r.acq.get() & !0xFFFF_FFFF | v as u64),
-            0x34 if !r.en() => r.acq.set(r.acq.get() & 0xFFFF_FFFF | (v as u64) << 32),
+            REG_ASQ if !r.en() => r.asq.set(r.asq.get() & !0xFFFF_FFFF | u64::from(v)),
+            0x2C if !r.en() => r.asq.set(r.asq.get() & 0xFFFF_FFFF | u64::from(v) << 32),
+            REG_ACQ if !r.en() => r.acq.set(r.acq.get() & !0xFFFF_FFFF | u64::from(v)),
+            0x34 if !r.en() => r.acq.set(r.acq.get() & 0xFFFF_FFFF | u64::from(v) << 32),
             #[cfg(feature = "cmb")]
             0x38 | 0x3C | 0x50 | 0x54 | 0x58 => {
                 self.cmb_reg_write(off, v);
@@ -616,7 +637,7 @@ impl Ssd {
 
     /// `ctrl_enable` with CC.AMS = `ams` (0 round robin, 1 weighted round robin with urgent priority class).
     pub async fn ctrl_enable_ams(&self, ams: u32, entries: u16, asq: u64, acq: u64) -> Result<(), RegError> {
-        self.reg_write32(REG_AQA, (entries as u32 - 1) | ((entries as u32 - 1) << 16));
+        self.reg_write32(REG_AQA, (u32::from(entries) - 1) | ((u32::from(entries) - 1) << 16));
         self.reg_write64(REG_ASQ, asq);
         self.reg_write64(REG_ACQ, acq);
         let css = if self.nvme.version >= NvmeVersion::V2_0 { 6 } else { 0 };

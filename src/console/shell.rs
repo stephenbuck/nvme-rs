@@ -48,8 +48,17 @@ use crate::zns::ZoneState;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IoError;
 
+impl core::fmt::Display for IoError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("shell transport failed")
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for IoError {}
+
 /// Byte stream for the shell; same shape as `embedded_io_async::Read` / `Write`.
-#[allow(async_fn_in_trait)]
+#[allow(async_fn_in_trait)] // no Send bound wanted: the firmware runs on one single-threaded executor
 pub trait ShellIo {
     /// Read at least one byte; `Ok(0)` means the stream ended.
     async fn read(&mut self, buf: &mut [u8]) -> Result<usize, IoError>;
@@ -59,6 +68,7 @@ pub trait ShellIo {
 /// An `embedded_io_async::Read + Write` stream (a HAL's buffered UART, an embassy-net TCP socket) as the shell's [`ShellIo`]
 /// (feature `embedded-io`).
 #[cfg(feature = "embedded-io")]
+#[derive(Debug)]
 pub struct EmbeddedIo<T>(pub T);
 
 #[cfg(feature = "embedded-io")]
@@ -89,10 +99,12 @@ impl Default for ShellOut {
 }
 
 impl ShellOut {
+    #[must_use]
     pub const fn new() -> Self {
         ShellOut { buf: [0; SHELL_OUT_MAX], len: 0, cut: false }
     }
 
+    #[must_use]
     pub fn as_str(&self) -> &str {
         // only whole `&str`s are ever copied in
         core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
@@ -103,6 +115,7 @@ impl ShellOut {
         self.cut = false;
     }
 
+    #[must_use]
     pub fn is_truncated(&self) -> bool {
         self.cut
     }
@@ -211,13 +224,13 @@ const BUF_BLOCKS: u32 = (BUF_BYTES / PAGE_SIZE) as u32;
 
 // ---- command records -------------------------------------------------------------------------------------------------
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Io(Op),
     Admin(u8),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum Res {
     Io(Status),
     Admin(NvmeStatus),
@@ -235,7 +248,7 @@ impl Res {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct CmdRec {
     pub kind: Kind,
     pub nsid: u32,
@@ -411,6 +424,12 @@ pub struct ShellState {
     expect: Cell<(u32, u32)>,
 }
 
+impl core::fmt::Debug for ShellState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ShellState").finish_non_exhaustive()
+    }
+}
+
 impl Default for ShellState {
     fn default() -> Self {
         Self::new()
@@ -418,6 +437,7 @@ impl Default for ShellState {
 }
 
 impl ShellState {
+    #[must_use]
     pub fn new() -> Self {
         ShellState {
             cmds: RefCell::new([None; SHELL_CMDS_MAX]),
@@ -466,7 +486,7 @@ impl Ssd {
     }
 
     pub(crate) fn ext_admin_done(&self, cmd: &AdminCmd, status: NvmeStatus) {
-        self.ext_record(CmdRec { kind: Kind::Admin(cmd.opcode), nsid: cmd.nsid, qid: 0, cid: cmd.cid, lba: cmd.cdw10 as u64, n: cmd.cdw11, t_submit: cmd.submit_ns, t_done: now_ns(), res: Res::Admin(status) });
+        self.ext_record(CmdRec { kind: Kind::Admin(cmd.opcode), nsid: cmd.nsid, qid: 0, cid: cmd.cid, lba: u64::from(cmd.cdw10), n: cmd.cdw11, t_submit: cmd.submit_ns, t_done: now_ns(), res: Res::Admin(status) });
     }
 
     fn ext_record(&self, r: CmdRec) {
@@ -543,7 +563,7 @@ impl Ssd {
             list.push_str(n);
             list.push_str(" ");
         };
-        for (n, _) in COMMANDS.iter() {
+        for (n, _) in COMMANDS {
             see(n);
         }
         for e in self.shell.cmds.borrow().iter().flatten() {
@@ -628,7 +648,7 @@ fn fid_of(s: &str) -> Option<u8> {
 }
 
 fn fid_name(f: u8) -> &'static str {
-    FEATS.iter().find(|e| e.0 == f).map(|e| e.1).unwrap_or("?")
+    FEATS.iter().find(|e| e.0 == f).map_or("?", |e| e.1)
 }
 
 /// Cut `s` at the first `;` outside double quotes.
@@ -942,7 +962,7 @@ impl Ssd {
                     return w!(o, "identify: {}\n", c.status);
                 }
                 let b = self.host_copy_out(buf, 4096);
-                let (u16_, u32_) = (|i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as u32, |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]));
+                let (u16_, u32_) = (|i: usize| u32::from(u16::from_le_bytes([b[i], b[i + 1]])), |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]));
                 w!(o, "VID {:#06x}  SSVID {:#06x}  CNTLID {}  VER {}.{}.{}\n", u16_(0), u16_(2), u16_(78), b[82], b[81], b[80]);
                 w!(o, "SN {}\nMN {}\nFR {}\n", ascii(&b[4..24]), ascii(&b[24..64]), ascii(&b[64..72]));
                 w!(o, "RAB {}  IEEE {:02x}{:02x}{:02x}  CMIC {:#x}  MDTS {}  CTRATT {:#x}\n", b[72], b[75], b[74], b[73], b[76], b[77], u32_(96));
@@ -1012,7 +1032,7 @@ impl Ssd {
             let b = self.host_copy_out(buf, 4096);
             let u64_ = |i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap_or([0; 8]));
             w!(o, "NSZE {}  NCAP {}  NUSE {}\n", u64_(0), u64_(8), u64_(16));
-            w!(o, "NSFEAT {:#x}  NLBAF {}  FLBAS {:#x}  MC {:#x}  DPC {:#x}  DPS {:#x}  NMIC {:#x}  RESCAP {:#x}\n", b[24], b[25] as u32 + 1, b[26], b[27], b[28], b[29], b[30], b[31]);
+            w!(o, "NSFEAT {:#x}  NLBAF {}  FLBAS {:#x}  MC {:#x}  DPC {:#x}  DPS {:#x}  NMIC {:#x}  RESCAP {:#x}\n", b[24], u32::from(b[25]) + 1, b[26], b[27], b[28], b[29], b[30], b[31]);
             for i in 0..=(b[25] as usize).min(15) {
                 let o4 = 128 + 4 * i;
                 if b[o4 + 2] != 0 {
@@ -1035,7 +1055,7 @@ impl Ssd {
         w!(o, "{} namespace structure (CNS 05h):\n", csi_name(csi));
         match csi {
             CSI_KV => {
-                w!(o, "NSZE {} bytes  NUSE {} bytes  NKVF {}  NOVG {} bytes\n", u64_(0), u64_(16), b[25] as u32 + 1, u32_(32));
+                w!(o, "NSZE {} bytes  NUSE {} bytes  NKVF {}  NOVG {} bytes\n", u64_(0), u64_(16), u32::from(b[25]) + 1, u32_(32));
                 for i in 0..=(b[25] as usize).min(15) {
                     let f = 72 + 16 * i;
                     w!(o, "KVF{i}: max key {} bytes  max value {} bytes  max keys ", u16_(f), u32_(f + 4));
@@ -1051,16 +1071,16 @@ impl Ssd {
                 for (name, v) in [("MAR", u32_(4)), ("MOR", u32_(8))] {
                     match v {
                         u32::MAX => w!(o, "  {name} no limit"),
-                        v => w!(o, "  {name} {}", v as u64 + 1), // 0's based
+                        v => w!(o, "  {name} {}", u64::from(v) + 1), // 0's based
                     }
                 }
                 o.push_str("\n");
                 w!(o, "ZRWA: NUMZRWA {}  ZRWAS {} blocks  ZRWAFG {} blocks\n", u32_(28), u32_(32), u32_(36));
-                w!(o, "LBAFE0: ZSZE {} blocks  ZDES {} bytes\n", u64_(2816), b[2824] as u32 * 64);
+                w!(o, "LBAFE0: ZSZE {} blocks  ZDES {} bytes\n", u64_(2816), u32::from(b[2824]) * 64);
             }
             CSI_SLM => {
                 w!(o, "NSZE {} bytes  NF {}  NOWG {} dwords\n", u64_(0), b[8], 1u64 << (u32_(9) & 63));
-                w!(o, "memory copy: MCMCL {} bytes  MCMSSRL {} bytes  MCMSRC {} ranges  MCDFS {:#06x}\n", u64_(13), u32_(21), b[25] as u32 + 1, u16_(26));
+                w!(o, "memory copy: MCMCL {} bytes  MCMSSRL {} bytes  MCMSRC {} ranges  MCDFS {:#06x}\n", u64_(13), u32_(21), u32::from(b[25]) + 1, u16_(26));
                 w!(o, "copy format 0: {}  data size 2^{} bytes\n", if b[527] & 0x80 != 0 { "valid" } else { "not valid" }, b[512]);
             }
             _ => {
@@ -1221,7 +1241,7 @@ impl Ssd {
 
     async fn sh_read(&self, a: &[&str], o: &mut ShellOut) {
         let (Some((nsid, lba, n)), Some(buf)) = (Self::io_args(a, Some(1)), self.shell_buf()) else { return o.push_str("usage: read <nsid> <lba> [n]\n") };
-        if n == 0 || n > BUF_BLOCKS as u64 {
+        if n == 0 || n > u64::from(BUF_BLOCKS) {
             return w!(o, "n must be 1..{BUF_BLOCKS}\n");
         }
         self.host_fill(buf, n as usize * PAGE_SIZE, 0xEE);
@@ -1485,8 +1505,8 @@ impl Ssd {
             }
             ["discover"] => self.tcp_discover(o).await,
             ["selftest", "confirm", rest @ ..] => {
-                let (hd, dd) = (rest.contains(&"hdgst"), rest.contains(&"ddgst"));
-                self.tcp_selftest(hd, dd, o).await;
+                let dg = crate::nvmetcp::Digests { header: rest.contains(&"hdgst"), data: rest.contains(&"ddgst") };
+                self.tcp_selftest(dg, o).await;
             }
             ["selftest", ..] => o.push_str("usage: tcp selftest confirm [hdgst] [ddgst]   (brings up an admin and an I/O connection, deletes I/O queue pair 1, rewrites LBA 0 and restores it)\n"),
             _ => o.push_str("usage: tcp [conns|stats|discover|close <id|all>|selftest confirm [hdgst] [ddgst]]\n"),
@@ -1495,19 +1515,19 @@ impl Ssd {
 
     /// Connect to the discovery controller over a loopback connection and read its log: `(entries as text)` or the step that failed.
     #[cfg(all(feature = "tcp", feature = "host"))]
-    async fn tcp_discover_log(&self, hd: bool, dd: bool) -> Result<Vec<(String, String, String)>, &'static str> {
+    async fn tcp_discover_log(&self, dg: crate::nvmetcp::Digests) -> Result<Vec<(String, String, String)>, &'static str> {
         use crate::discovery::{DISCOVERY_NQN, DISC_ENTRY, LID_DISCOVERY};
         use crate::fabrics::{connect_data, sqe_admin, sqe_connect};
-        let c = self.tcp_accept();
+        let c = self.tcp_accept().ok_or("open a connection (every slot is in use)")?;
         let r = async {
-            self.tcp_init(c, hd, dd, 3).await.map_err(|_| "initialize connection")?;
+            self.tcp_init(c, dg, 3).await.map_err(|_| "initialize connection")?;
             let d = connect_data([0x5E; 16], 0xFFFF, DISCOVERY_NQN, "nqn.2024-01.org.example:shell-discover");
-            match self.tcp_exec(c, &sqe_connect(0, 0, 7, 0), &d, hd, dd).await {
+            match self.tcp_exec(c, &sqe_connect(0, 0, 7, 0), &d, dg).await {
                 Ok(r) if r.status == 0 => {}
                 _ => return Err("connect to the discovery controller"),
             }
-            let cdw10 = LID_DISCOVERY as u32 | (((2 * DISC_ENTRY / 4 - 1) as u32) << 16);
-            let r = self.tcp_exec(c, &sqe_admin(OP_GET_LOG_PAGE, 1, 0, cdw10, 0, (2 * DISC_ENTRY) as u32, false), &[], hd, dd).await.map_err(|_| "get log page")?;
+            let cdw10 = u32::from(LID_DISCOVERY) | (((2 * DISC_ENTRY / 4 - 1) as u32) << 16);
+            let r = self.tcp_exec(c, &sqe_admin(OP_GET_LOG_PAGE, 1, 0, cdw10, 0, (2 * DISC_ENTRY) as u32, false), &[], dg).await.map_err(|_| "get log page")?;
             if r.status != 0 || r.data.len() < 2 * DISC_ENTRY {
                 return Err("get log page");
             }
@@ -1524,7 +1544,7 @@ impl Ssd {
     /// `tcp discover`: what `nvme discover` would list.
     #[cfg(all(feature = "tcp", feature = "host"))]
     async fn tcp_discover(&self, o: &mut ShellOut) {
-        match self.tcp_discover_log(false, false).await {
+        match self.tcp_discover_log(crate::nvmetcp::Digests::NONE).await {
             Ok(v) if v.is_empty() => o.push_str("discovery log: no entries\n"),
             Ok(v) => {
                 w!(o, "discovery log: {} entry(ies)\n", v.len());
@@ -1538,15 +1558,15 @@ impl Ssd {
 
     /// The discovery part of `tcp selftest`.
     #[cfg(all(feature = "tcp", feature = "host"))]
-    async fn tcp_discover_step(&self, hd: bool, dd: bool, o: &mut ShellOut) -> bool {
-        let good = matches!(self.tcp_discover_log(hd, dd).await, Ok(v) if v.iter().any(|e| e.2 == crate::fabrics::SUBNQN));
+    async fn tcp_discover_step(&self, dg: crate::nvmetcp::Digests, o: &mut ShellOut) -> bool {
+        let good = matches!(self.tcp_discover_log(dg).await, Ok(v) if v.iter().any(|e| e.2 == crate::fabrics::SUBNQN));
         w!(o, "  discovery log lists the subsystem: {}\n", if good { "ok" } else { "FAIL" });
         good
     }
 
     /// A loopback NVMe/TCP session against this controller: handshake, admin Connect, Identify, I/O Connect, write / read back / restore LBA 0, close.
     #[cfg(all(feature = "tcp", feature = "host"))]
-    async fn tcp_selftest(&self, hd: bool, dd: bool, o: &mut ShellOut) {
+    async fn tcp_selftest(&self, dg: crate::nvmetcp::Digests, o: &mut ShellOut) {
         use crate::fabrics::{sqe_admin, sqe_nvm, SUBNQN};
         const HOST: &str = "nqn.2024-01.org.example:shell-selftest";
         fn step(o: &mut ShellOut, name: &str, good: bool) -> bool {
@@ -1556,32 +1576,37 @@ impl Ssd {
         if self.tcp_host().is_some() {
             return o.push_str("a fabrics association is already open; `tcp close all` first\n");
         }
-        w!(o, "tcp selftest (header digest {}, data digest {}):\n", if hd { "on" } else { "off" }, if dd { "on" } else { "off" });
-        let adm = self.tcp_accept();
+        w!(o, "tcp selftest (header digest {}, data digest {}):\n", if dg.header { "on" } else { "off" }, if dg.data { "on" } else { "off" });
+        let Some(adm) = self.tcp_accept() else {
+            return o.push_str("  FAIL open a connection: every slot is in use\n");
+        };
         let mut io = None;
         let ok = 'run: {
-            if !step(o, "initialize connection (admin)", self.tcp_init(adm, hd, dd, 3).await.is_ok()) {
+            if !step(o, "initialize connection (admin)", self.tcp_init(adm, dg, 3).await.is_ok()) {
                 break 'run false;
             }
-            if !step(o, "connect admin queue", matches!(self.tcp_connect(adm, 0, 7, 0, HOST, hd, dd).await, Ok(r) if r.status == 0)) {
+            if !step(o, "connect admin queue", matches!(self.tcp_connect(adm, 0, 7, 0, HOST, dg).await, Ok(r) if r.status == 0)) {
                 break 'run false;
             }
             // a fabrics host wants queue 1 for itself
             let _ = self.delete_io_queue_pair(1).await;
-            let id = self.tcp_exec(adm, &sqe_admin(OP_IDENTIFY, 1, 0, 1, 0, 4096, false), &[], hd, dd).await;
+            let id = self.tcp_exec(adm, &sqe_admin(OP_IDENTIFY, 1, 0, 1, 0, 4096, false), &[], dg).await;
             if !step(o, "identify controller reports the subsystem NQN", matches!(&id, Ok(r) if r.status == 0 && r.data.get(768..768 + SUBNQN.len()) == Some(SUBNQN.as_bytes()))) {
                 break 'run false;
             }
-            let c = self.tcp_accept();
+            let Some(c) = self.tcp_accept() else {
+                step(o, "open the I/O connection", false);
+                break 'run false;
+            };
             io = Some(c);
-            if !step(o, "initialize connection (I/O)", self.tcp_init(c, hd, dd, 3).await.is_ok()) {
+            if !step(o, "initialize connection (I/O)", self.tcp_init(c, dg, 3).await.is_ok()) {
                 break 'run false;
             }
-            if !step(o, "connect I/O queue 1", matches!(self.tcp_connect(c, 1, 15, 0, HOST, hd, dd).await, Ok(r) if r.status == 0)) {
+            if !step(o, "connect I/O queue 1", matches!(self.tcp_connect(c, 1, 15, 0, HOST, dg).await, Ok(r) if r.status == 0)) {
                 break 'run false;
             }
             let rd = |cid: u16| sqe_nvm(0x02, cid, NSID, 0, 0, PAGE_SIZE as u32, false);
-            let orig = match self.tcp_exec(c, &rd(10), &[], hd, dd).await {
+            let orig = match self.tcp_exec(c, &rd(10), &[], dg).await {
                 Ok(r) if r.status == 0 && r.data.len() == PAGE_SIZE => r.data,
                 _ => {
                     step(o, "read LBA 0", false);
@@ -1590,16 +1615,16 @@ impl Ssd {
             };
             let pat: Vec<u8> = (0..PAGE_SIZE).map(|i| (i as u8).wrapping_mul(7).wrapping_add(0x5A)).collect();
             let wr = |cid: u16| sqe_nvm(0x01, cid, NSID, 0, 0, PAGE_SIZE as u32, false);
-            let wrote = matches!(self.tcp_exec(c, &wr(11), &pat, hd, dd).await, Ok(r) if r.status == 0);
-            let back = matches!(self.tcp_exec(c, &rd(12), &[], hd, dd).await, Ok(r) if r.status == 0 && r.data == pat);
-            let restored = matches!(self.tcp_exec(c, &wr(13), &orig, hd, dd).await, Ok(r) if r.status == 0);
+            let wrote = matches!(self.tcp_exec(c, &wr(11), &pat, dg).await, Ok(r) if r.status == 0);
+            let back = matches!(self.tcp_exec(c, &rd(12), &[], dg).await, Ok(r) if r.status == 0 && r.data == pat);
+            let restored = matches!(self.tcp_exec(c, &wr(13), &orig, dg).await, Ok(r) if r.status == 0);
             step(o, "write LBA 0 and read it back (R2T path)", wrote && back) & step(o, "restore LBA 0", restored)
         };
         if let Some(c) = io {
             let _ = self.tcp_close(c).await;
         }
         let _ = self.tcp_close(adm).await;
-        let ok = ok & self.tcp_discover_step(hd, dd, o).await;
+        let ok = ok & self.tcp_discover_step(dg, o).await;
         o.push_str(if ok { "tcp selftest passed (I/O queue pair 1 was deleted; the connections are closed)\n" } else { "tcp selftest FAILED\n" });
     }
 
@@ -1638,7 +1663,7 @@ impl Ssd {
             },
             ["slm", "copy", dst, src] => match (num(dst), Self::cs_ranges(src)) {
                 (Some(dst), Some(r)) => match self.slm_copy(dst, &r).await {
-                    Ok(()) => w!(o, "copied {} B to {dst:#x}\n", r.iter().map(|x| x.1 as u64).sum::<u64>()),
+                    Ok(()) => w!(o, "copied {} B to {dst:#x}\n", r.iter().map(|x| u64::from(x.1)).sum::<u64>()),
                     Err(e) => fail(o, e),
                 },
                 _ => o.push_str(USAGE),
@@ -1764,15 +1789,15 @@ impl Ssd {
         }
         let mut crc = !0u32;
         for &b in &data {
-            crc ^= b as u32;
+            crc ^= u32::from(b);
             for _ in 0..8 {
                 crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
             }
         }
-        let sum32: u64 = data.chunks_exact(4).fold(0u64, |s, w| s.wrapping_add(u32::from_le_bytes([w[0], w[1], w[2], w[3]]) as u64));
+        let sum32: u64 = data.chunks_exact(4).fold(0u64, |s, w| s.wrapping_add(u64::from(u32::from_le_bytes([w[0], w[1], w[2], w[3]]))));
         let mut ok = true;
         o.push_str("selftest (256 B incrementing pattern in local memory):\n");
-        ok &= Self::cs_check(o, "crc32", self.cp_execute(DP_CRC32 as u16, RangeSel::Ranges(&sel), &[], 0, 0).await, (!crc) as u64);
+        ok &= Self::cs_check(o, "crc32", self.cp_execute(DP_CRC32 as u16, RangeSel::Ranges(&sel), &[], 0, 0).await, u64::from(!crc));
         ok &= Self::cs_check(o, "count 7", self.cp_execute(DP_COUNT_BYTE as u16, RangeSel::Ranges(&sel), &[], 7, 0).await, 1);
         ok &= Self::cs_check(o, "sum32", self.cp_execute(DP_SUM32 as u16, RangeSel::Ranges(&sel), &[], 0, 0).await, sum32);
         let fsel = [(LEN as u64, 64u32)];
@@ -1801,7 +1826,7 @@ impl Ssd {
                         },
                         Err(e) => Err(e),
                     };
-                    ok &= Self::cs_check(o, "ebpf sumbytes", r, data.iter().map(|&b| b as u64).sum());
+                    ok &= Self::cs_check(o, "ebpf sumbytes", r, data.iter().map(|&b| u64::from(b)).sum());
                     let _ = self.cp_deactivate(pind).await;
                     let _ = self.cp_unload_program(pind).await;
                 }
@@ -1956,7 +1981,7 @@ impl Ssd {
                     w!(o, "{total} key(s)\n");
                 }
             }
-            ("fill", [n]) | ("fill", [n, _]) => {
+            ("fill", [n] | [n, _]) => {
                 let (Some(n), len) = (num(n), rest.get(1).and_then(|s| num(s)).unwrap_or(64)) else { return o.push_str(USAGE) };
                 let lim = crate::kv::KV_LIMITS;
                 let max_n = lim.max_keys.map_or(10_000, |m| m.get() as u64);
@@ -2006,7 +2031,7 @@ impl Ssd {
         let (Some(buf), true) = (self.shell_buf(), a.last() == Some(&"confirm")) else { return o.push_str(usage) };
         let (Some(nsid), Some(lba), Some(p)) = (a.first().and_then(|s| num(s)), a.get(1).and_then(|s| num(s)), a.get(2).and_then(|s| pattern(s))) else { return o.push_str(usage) };
         let n = a.get(3).and_then(|s| num(s)).filter(|_| a.len() == 5).unwrap_or(1);
-        if n == 0 || n > BUF_BLOCKS as u64 {
+        if n == 0 || n > u64::from(BUF_BLOCKS) {
             return w!(o, "n must be 1..{BUF_BLOCKS}\n");
         }
         let mut seed = now_ns() | 1;
@@ -2050,7 +2075,7 @@ impl Ssd {
         let mut seed = now_ns() | 1;
         let (mut done, mut st) = (0u64, Status::Success);
         while done < n && st == Status::Success {
-            let k = (n - done).min(BUF_BLOCKS as u64);
+            let k = (n - done).min(u64::from(BUF_BLOCKS));
             self.host_with(buf, k as usize * PAGE_SIZE, |s| fill_pat(s, p, &mut seed));
             st = self.execute_ns(Op::Write, nsid, lba + done, k as u32, buf).await;
             if st == Status::Success {
@@ -2107,7 +2132,7 @@ impl Ssd {
         let pct = |p: u64| {
             let (mut acc, target) = (0u64, (ops * p).div_ceil(100));
             for (i, &c) in hist.iter().enumerate() {
-                acc += c as u64;
+                acc += u64::from(c);
                 if acc >= target {
                     return 1u64 << i;
                 }
@@ -2128,7 +2153,7 @@ impl Ssd {
         let st = self.fw.stats.borrow();
         let us = |ns: u64| (ns / 1000, ns % 1000 / 100);
         for (w_, name) in [(false, "read "), (true, "write")] {
-            let i = w_ as usize;
+            let i = usize::from(w_);
             let n = st.lat_cnt[i];
             if n == 0 {
                 w!(o, "{name}  no samples\n");
@@ -2154,7 +2179,7 @@ impl Ssd {
             }
             lo = lo.min(pe);
             hi = hi.max(pe);
-            sum += pe as u64;
+            sum += u64::from(pe);
             cnt += 1;
             if pe > top[4].0 {
                 top[4] = (pe, gb);
@@ -2176,7 +2201,7 @@ impl Ssd {
         for (i, c) in h.iter().enumerate() {
             let b = lo + i as u32 * width;
             w!(o, "{b:>7}-{:<7} {c:>6} ", b + width - 1);
-            for _ in 0..(*c as u64 * 30 / peak as u64) {
+            for _ in 0..(u64::from(*c) * 30 / u64::from(peak)) {
                 o.push_str("#");
             }
             o.push_str("\n");
@@ -2481,7 +2506,7 @@ impl Ssd {
         let s = self.fw.stats.borrow();
         let ftl = self.ftl.try_get()?;
         let f = ftl.stats();
-        Some([s.reads, s.writes, s.flushes, s.trims, s.errors, s.bytes_read, s.bytes_written, f.host_writes, f.host_reads, f.gc_runs, f.gc_pages_moved, f.wl_runs, f.program_failures, ftl.free_blocks() as u64, ftl.valid_pages() as u64])
+        Some([s.reads, s.writes, s.flushes, s.trims, s.errors, s.bytes_read, s.bytes_written, f.host_writes, f.host_reads, f.gc_runs, f.gc_pages_moved, f.wl_runs, f.program_failures, ftl.free_blocks() as u64, u64::from(ftl.valid_pages())])
     }
 
     fn sh_snap(&self, a: &[&str], o: &mut ShellOut) {
@@ -2540,7 +2565,7 @@ impl Ssd {
         };
         let mut any = false;
         for i in 0..SNAP_N {
-            let d = now[i] as i128 - then[i] as i128;
+            let d = i128::from(now[i]) - i128::from(then[i]);
             if d != 0 {
                 any = true;
                 w!(o, "  {:<18} {:+}\n", SNAP_NAMES[i], d);
@@ -2656,7 +2681,7 @@ impl Ssd {
         }
         w!(o, "{} of {} windows in use (size {} blocks: {} window + {} implicit flush region)\n", v.len(), ZNS_MAX_ZRWA, ZNS_ZRWAS + ZNS_ZRWAFG, ZNS_ZRWAS, ZNS_ZRWAFG);
         for (z, wp, filled, size) in v {
-            w!(o, "  zone {z:<3} write pointer {wp:>3}  window covers {wp}..{}  {filled} of {size} blocks written\n", wp + size as u64);
+            w!(o, "  zone {z:<3} write pointer {wp:>3}  window covers {wp}..{}  {filled} of {size} blocks written\n", wp + u64::from(size));
         }
     }
 
@@ -2779,7 +2804,7 @@ impl Ssd {
             let buf = self.admin_buf();
             self.host_copy_in(buf, &d);
             let mut cmd = AdminCmd::ns_create(buf);
-            cmd.cdw11 = (CSI_KV as u32) << 24;
+            cmd.cdw11 = u32::from(CSI_KV) << 24;
             let c = self.admin(cmd).await;
             if c.status.is_success() {
                 w!(o, "created key-value namespace {} ({blocks} bytes of keys + values, {})\n", c.dw0, crate::kv::KV_BACKEND);
@@ -2904,7 +2929,7 @@ impl Ssd {
             },
         };
         let Some(buf) = self.shell_buf() else { return o.push_str("no host memory left for the shell buffer\n") };
-        if n == 0 || n > BUF_BLOCKS as u64 {
+        if n == 0 || n > u64::from(BUF_BLOCKS) {
             return w!(o, "n must be 1..{BUF_BLOCKS}\n");
         }
         let len = n as usize * PAGE_SIZE;
@@ -3192,7 +3217,7 @@ impl Ssd {
         if let Some(then) = self.shell.snap.get() {
             j.push_str(",\"since_snapshot\":{");
             for (i, (n, t)) in now.iter().zip(then.iter()).enumerate() {
-                w!(&mut j, "{}\"{}\":{}", if i > 0 { "," } else { "" }, snap_name(i), *n as i128 - *t as i128);
+                w!(&mut j, "{}\"{}\":{}", if i > 0 { "," } else { "" }, snap_name(i), i128::from(*n) - i128::from(*t));
             }
             j.push_str("}");
         }
@@ -3466,7 +3491,7 @@ struct Kc(u16);
 
 impl Display for Kc {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} K ({} C)", self.0, self.0 as i32 - 273)
+        write!(f, "{} K ({} C)", self.0, i32::from(self.0) - 273)
     }
 }
 
@@ -3880,7 +3905,7 @@ impl Ssd {
     /// (active slot, its revision)
     fn active_fw(&self) -> (u8, [u8; 8]) {
         let (slots, active, _) = self.nvme.fwu.snapshot();
-        (active, slots[active as usize - 1].map(|s| s.rev).unwrap_or([0; 8]))
+        (active, slots[active as usize - 1].map_or([0; 8], |s| s.rev))
     }
 
     fn sh_board(&self, o: &mut ShellOut) {
@@ -4526,8 +4551,8 @@ impl Ssd {
             Some("subsystem") => w!(o, "NVM subsystem reset: {:?}\n", self.ctrl_subsystem_reset().await),
             Some("stats") => {
                 self.ftl.lock().await.stats_reset();
-                *self.fw.stats.borrow_mut() = Default::default();
-                *self.dma.stats.borrow_mut() = Default::default();
+                *self.fw.stats.borrow_mut() = crate::fw::FwStats::default();
+                *self.dma.stats.borrow_mut() = crate::dma_drv::DmaStats::default();
                 o.push_str("FTL, host I/O and DMA counters cleared\n");
             }
             _ => o.push_str("usage: reset ctrl | subsystem | stats\n"),
@@ -4549,7 +4574,7 @@ impl Ssd {
                 w!(o, "block {b}: next program fails\n");
             }
             #[cfg(feature = "zns")]
-            (Some("zone"), Some(z), _) if (z as usize) < ZNS_ZONES && matches!(a.get(2), Some(&"ro") | Some(&"offline")) => {
+            (Some("zone"), Some(z), _) if (z as usize) < ZNS_ZONES && matches!(a.get(2), Some(&"ro" | &"offline")) => {
                 self.zns_inject_deferred(z as usize, a[2] == "ro");
                 w!(o, "zone {z}: {}\n", if a[2] == "ro" { "read only" } else { "offline" });
             }
@@ -4594,7 +4619,7 @@ impl Ssd {
         let sets = cs.sets.borrow();
         w!(o, "range sets: {}\n", sets.len());
         for s in sets.iter() {
-            let bytes: u64 = s.ranges.iter().map(|r| r.len as u64).sum();
+            let bytes: u64 = s.ranges.iter().map(|r| u64::from(r.len)).sum();
             w!(o, "  {}: {} ranges, {} B\n", s.rsid, s.ranges.len(), bytes);
         }
         let t = cs.stats.get();
@@ -4999,11 +5024,25 @@ struct TermInner {
 }
 
 #[cfg(feature = "host")]
+impl core::fmt::Debug for TermInner {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TermInner").finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "host")]
 /// A terminal for tests: `type_str` feeds input, `output` collects what the shell wrote.  Clones share state.
 #[derive(Clone)]
 pub struct SimTerminal {
     inner: Rc<RefCell<TermInner>>,
     wake: Rc<Signal<crate::fw::Rm, ()>>,
+}
+
+#[cfg(feature = "host")]
+impl core::fmt::Debug for SimTerminal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SimTerminal").finish_non_exhaustive()
+    }
 }
 
 #[cfg(feature = "host")]
@@ -5015,6 +5054,7 @@ impl Default for SimTerminal {
 
 #[cfg(feature = "host")]
 impl SimTerminal {
+    #[must_use]
     pub fn new() -> Self {
         SimTerminal { inner: Rc::new(RefCell::new(TermInner { input: VecDeque::new(), output: Vec::new(), closed: false })), wake: Rc::new(Signal::new()) }
     }
@@ -5034,6 +5074,7 @@ impl SimTerminal {
         self.wake.signal(());
     }
 
+    #[must_use]
     pub fn output(&self) -> String {
         String::from_utf8_lossy(&self.inner.borrow().output).into_owned()
     }

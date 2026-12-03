@@ -63,6 +63,7 @@ pub enum SyncPolicy {
 }
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum FileNandError {
     Io(String),
     /// The file is not a drive image of this firmware, or was made for another geometry (`config.rs`): what it says is in the message.
@@ -70,6 +71,19 @@ pub enum FileNandError {
     /// `open` of a file that does not exist.
     Missing,
 }
+
+impl core::fmt::Display for FileNandError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            FileNandError::Io(m) => write!(f, "drive image I/O failed: {m}"),
+            FileNandError::Format(m) => write!(f, "not a drive image of this firmware: {m}"),
+            FileNandError::Missing => f.write_str("drive image does not exist"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for FileNandError {}
 
 impl From<std::io::Error> for FileNandError {
     fn from(e: std::io::Error) -> Self {
@@ -253,7 +267,7 @@ impl FileNand {
     }
 }
 
-#[allow(async_fn_in_trait)]
+#[allow(async_fn_in_trait)] // no Send bound wanted: the firmware runs on one single-threaded executor
 impl AsyncNandDriver for FileNand {
     fn kind(&self) -> &'static str {
         "NAND image in a host file"

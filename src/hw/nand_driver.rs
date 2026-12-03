@@ -10,7 +10,7 @@
 
 use crate::nand::{NandStats, NandStatus, Oob, PowerCutReport, ReadResult};
 
-#[allow(async_fn_in_trait)]
+#[allow(async_fn_in_trait)] // no Send bound wanted: the firmware runs on one single-threaded executor
 pub trait NandDriver {
     /// What this driver is (the shell's `nand`).
     fn kind(&self) -> &'static str {

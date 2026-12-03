@@ -53,21 +53,27 @@ pub struct SglDesc {
 }
 
 impl SglDesc {
+    #[must_use]
     pub fn data_block(addr: u64, len: u32) -> Self {
         SglDesc { addr, len, id: SGL_DATA_BLOCK << 4 }
     }
+    #[must_use]
     pub fn segment(addr: u64, ndesc: u32) -> Self {
         SglDesc { addr, len: ndesc * SGL_DESC_SIZE as u32, id: SGL_SEGMENT << 4 }
     }
+    #[must_use]
     pub fn last_segment(addr: u64, ndesc: u32) -> Self {
         SglDesc { addr, len: ndesc * SGL_DESC_SIZE as u32, id: SGL_LAST_SEGMENT << 4 }
     }
+    #[must_use]
     pub fn bit_bucket(len: u32) -> Self {
         SglDesc { addr: 0, len, id: SGL_BIT_BUCKET << 4 }
     }
+    #[must_use]
     pub fn kind(&self) -> u8 {
         self.id >> 4
     }
+    #[must_use]
     pub fn to_bytes(&self) -> [u8; SGL_DESC_SIZE] {
         let mut b = [0u8; SGL_DESC_SIZE];
         b[0..8].copy_from_slice(&self.addr.to_le_bytes());
@@ -75,13 +81,14 @@ impl SglDesc {
         b[15] = self.id;
         b
     }
+    #[must_use]
     pub fn from_bytes(b: &[u8]) -> Self {
         SglDesc { addr: get_u64(b, 0), len: get_u32(b, 8), id: b[15] }
     }
     #[cfg_attr(not(feature = "host"), allow(dead_code))]
     /// The (host_addr, prp2) pair that carries this descriptor in an `Sqe`.
     pub(crate) fn pack(&self) -> (u64, u64) {
-        (self.addr, self.len as u64 | (self.id as u64) << 56)
+        (self.addr, u64::from(self.len) | u64::from(self.id) << 56)
     }
     pub(crate) fn unpack(host_addr: u64, word: u64) -> Self {
         SglDesc { addr: host_addr, len: word as u32, id: (word >> 56) as u8 }
@@ -99,12 +106,13 @@ pub struct SglStats {
     pub descriptors: u64,
 }
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct SglState {
     stats: Cell<SglStats>,
 }
 
 impl SglState {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -252,7 +260,7 @@ impl Ssd {
 
     #[cfg(feature = "host")]
     /// Non-blocking submit of an I/O command whose data buffer is described by SGL1.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // one argument per field of the NVMe command it builds
     pub fn submit_sgl(&self, qid: u16, op: Op, nsid: u32, lba: u64, nblocks: u32, cdw: [u32; 16], d: SglDesc) -> Result<Ticket, HostError> {
         let (a, w) = d.pack();
         self.submit_sqe_x(qid, op, nsid, lba, nblocks, a, Some(w), cdw, true)
@@ -260,7 +268,7 @@ impl Ssd {
 
     #[cfg(feature = "host")]
     /// Submit with an SGL (retrying while the queue is full) and wait.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // one argument per field of the NVMe command it builds
     pub async fn execute_sgl(&self, qid: u16, op: Op, nsid: u32, lba: u64, nblocks: u32, cdw: [u32; 16], d: SglDesc) -> Result<Cqe, HostError> {
         loop {
             match self.submit_sgl(qid, op, nsid, lba, nblocks, cdw, d) {

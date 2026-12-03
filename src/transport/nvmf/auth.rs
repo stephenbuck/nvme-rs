@@ -45,6 +45,7 @@ const REASON_HASH: u8 = 4;
 const REASON_DH: u8 = 5;
 
 /// The response of the host (`host`) or of the controller.
+#[must_use]
 pub fn response(host: bool, key: &[u8], challenge: &[u8], seq: u32, tid: u16, hostnqn: &str, subnqn: &str) -> [u8; 32] {
     let mut m: Vec<u8> = Vec::with_capacity(challenge.len() + 16 + hostnqn.len() + subnqn.len());
     m.extend_from_slice(challenge);
@@ -68,7 +69,7 @@ pub fn response(host: bool, key: &[u8], challenge: &[u8], seq: u32, tid: u16, ho
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     let mut d = (a.len() ^ b.len()) as u32;
     for i in 0..a.len().max(b.len()) {
-        d |= (a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0)) as u32;
+        d |= u32::from(a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0));
     }
     d == 0
 }
@@ -258,6 +259,7 @@ impl AuthSt {
 // ---- initiator side: builders and parsers used by hosts built on the crate and by the tests --------------------------------
 
 /// Authentication Negotiate offering SHA-256 and the NULL DH group.
+#[must_use]
 pub fn negotiate(tid: u16) -> Vec<u8> {
     let mut m = alloc::vec![0u8; 8 + 64];
     m[4..6].copy_from_slice(&tid.to_le_bytes());
@@ -271,6 +273,7 @@ pub fn negotiate(tid: u16) -> Vec<u8> {
 }
 
 /// Parse the controller's challenge: `(tid, seqnum, C1)`.
+#[must_use]
 pub fn parse_challenge(d: &[u8]) -> Option<(u16, u32, [u8; 32])> {
     if d.len() < HDR + HL || d[0] != T_DHCHAP || d[1] != ID_CHALLENGE || d[6] as usize != HL || d[8] != HASH_SHA256 || d[9] != DH_NULL {
         return None;
@@ -281,6 +284,7 @@ pub fn parse_challenge(d: &[u8]) -> Option<(u16, u32, [u8; 32])> {
 }
 
 /// The host's Reply; `ctrl_challenge` (C2) with its sequence number asks the controller to authenticate too.
+#[must_use]
 pub fn reply(tid: u16, rval: &[u8; 32], ctrl_challenge: Option<([u8; 32], u32)>) -> Vec<u8> {
     let mut m = alloc::vec![0u8; HDR + HL + if ctrl_challenge.is_some() { HL } else { 0 }];
     m[0] = T_DHCHAP;
@@ -297,6 +301,7 @@ pub fn reply(tid: u16, rval: &[u8; 32], ctrl_challenge: Option<([u8; 32], u32)>)
 }
 
 /// Parse Success1: the controller's response when it was asked to authenticate (`rvalid`).
+#[must_use]
 pub fn parse_success1(d: &[u8]) -> Option<Option<[u8; 32]>> {
     if d.len() < HDR || d[0] != T_DHCHAP || d[1] != ID_SUCCESS1 {
         return None;
@@ -310,6 +315,7 @@ pub fn parse_success1(d: &[u8]) -> Option<Option<[u8; 32]>> {
     Some(Some(o))
 }
 
+#[must_use]
 pub fn success2(tid: u16) -> Vec<u8> {
     let mut m = alloc::vec![0u8; 16];
     m[0] = T_DHCHAP;
@@ -319,6 +325,7 @@ pub fn success2(tid: u16) -> Vec<u8> {
 }
 
 /// Is `d` a Failure1 message?
+#[must_use]
 pub fn is_failure1(d: &[u8]) -> bool {
     d.len() >= 8 && d[0] == T_DHCHAP && d[1] == ID_FAILURE1
 }

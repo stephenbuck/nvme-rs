@@ -53,6 +53,12 @@ pub struct LedState {
     pulses: Cell<u64>,
 }
 
+impl core::fmt::Debug for LedState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("LedState").finish_non_exhaustive()
+    }
+}
+
 impl Default for LedState {
     fn default() -> Self {
         Self::new()
@@ -60,6 +66,7 @@ impl Default for LedState {
 }
 
 impl LedState {
+    #[must_use]
     pub fn new() -> Self {
         Self { kick: Signal::new(), pulses: Cell::new(0) }
     }
@@ -110,29 +117,32 @@ impl Ssd {
 }
 
 /// An `OutputPin` that records its edges, for tests and simulation: `(time ns, level high)`.  Clones share the record.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Debug)]
 pub struct RecordingPin {
     log: Rc<RefCell<Vec<(u64, bool)>>>,
 }
 
 impl RecordingPin {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Every level change so far, oldest first (a `set` to the current level is not an edge).
+    #[must_use]
     pub fn edges(&self) -> Vec<(u64, bool)> {
         self.log.borrow().clone()
     }
 
     /// Current level (low before the first `set`).
+    #[must_use]
     pub fn level(&self) -> bool {
-        self.log.borrow().last().map(|e| e.1).unwrap_or(false)
+        self.log.borrow().last().is_some_and(|e| e.1)
     }
 
     fn put(&mut self, high: bool) {
         let mut l = self.log.borrow_mut();
-        let cur = l.last().map(|e| e.1).unwrap_or(false);
+        let cur = l.last().is_some_and(|e| e.1);
         if cur != high || l.is_empty() {
             l.push((now_ns(), high));
         }

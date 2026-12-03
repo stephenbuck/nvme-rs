@@ -109,14 +109,12 @@ enum End {
     Quit,
     /// `cut`: the power went; nothing more was written.
     Cut,
-    /// The supervisor could not start (or stop) the services.
-    Failed,
 }
 
 /// One power-on of the drive: start the services, wait for the shell to end, stop the services.  The NOR flash is put back in its slot
-/// by the NOR worker's stop, for the next session.  Every session runs on the same executor: a stopped node's task stays parked in it
+/// by the NOR worker's stop, for the next session.  `None`: the supervisor could not start (or stop) the services.  Every session runs on the same executor: a stopped node's task stays parked in it
 /// (resident), and the next `start` resumes it there.
-async fn session(ssd: &'static Ssd) -> End {
+async fn session(ssd: &'static Ssd) -> Option<End> {
     ssd.drive(async {
         // SAFETY: filled on this thread, which runs the one executor every node runs on (`sim::run`).
         unsafe {
@@ -127,7 +125,7 @@ async fn session(ssd: &'static Ssd) -> End {
         let sup = Supervisor::new(&GRAPH);
         if let Err(f) = sup.start(&sim::spawner()).await {
             eprintln!("supervisor: {f:?}");
-            return End::Failed;
+            return None;
         }
         while !SHELL.has_exited() {
             embassy_time::Timer::after_millis(20).await;
@@ -142,10 +140,10 @@ async fn session(ssd: &'static Ssd) -> End {
         match r {
             Err(f) => {
                 eprintln!("supervisor teardown: {f:?}");
-                End::Failed
+                None
             }
-            Ok(()) if cut => End::Cut,
-            Ok(()) => End::Quit,
+            Ok(()) if cut => Some(End::Cut),
+            Ok(()) => Some(End::Quit),
         }
     })
     .await
@@ -215,12 +213,15 @@ fn main() {
     let mut ssd = Box::into_raw(Box::new(ssd));
     sim::run(async move {
         loop {
-            // SAFETY: `ssd` stays allocated until the `Box::from_raw` below, after the session: its services are stopped (parked, holding
-            // no reference: the SSD slot is cleared next) and the supervisor's node list no longer holds it.
-            let end = session(unsafe { &*ssd }).await;
-            // SAFETY: as above, this thread.
+            // SAFETY: `ssd` stays allocated until the `Box::from_raw` below, which runs only after a clean teardown: the services are
+            // then stopped (parked, holding no reference: the SSD slot is cleared next) and the supervisor's node list no longer holds it.
+            // After a failed start or teardown some service may still hold the reference, so the drive is never freed then.
+            let Some(end) = session(unsafe { &*ssd }).await else {
+                break; // `ssd` is leaked on purpose: see above
+            };
+            // SAFETY: this thread runs the one executor every node runs on.
             unsafe { SSD.clear() };
-            // SAFETY: see above; nothing refers to the drive any more.
+            // SAFETY: the session ended with a clean teardown (see above); nothing refers to the drive any more.
             let owned = unsafe { Box::from_raw(ssd) };
             match end {
                 End::Cut if in_files => {
@@ -232,7 +233,7 @@ fn main() {
                     println!("power cut; power cycling the drive");
                     ssd = Box::into_raw(Box::new(owned.power_cycle()));
                 }
-                End::Quit | End::Failed => break,
+                End::Quit => break,
             }
         }
     });

@@ -94,6 +94,7 @@ impl BootInfo {
     }
 }
 
+#[derive(Debug)]
 pub struct BootCtl {
     info: Cell<BootInfo>,
 }
@@ -105,6 +106,7 @@ impl Default for BootCtl {
 }
 
 impl BootCtl {
+    #[must_use]
     pub fn new() -> Self {
         BootCtl { info: Cell::new(BootInfo::new()) }
     }
@@ -188,6 +190,7 @@ impl Ssd {
 
 /// `write_firmware` / `mark_updated` / `mark_booted` / `get_state`, as in `embassy_boot::FirmwareUpdater`,
 /// implemented with Firmware Image Download / Commit.  Offsets of `write_firmware` must be multiples of 4096.
+#[derive(Debug)]
 pub struct BootUpdater<'a> {
     ssd: &'a Ssd,
 }
@@ -215,9 +218,10 @@ impl BootUpdater<'_> {
     }
 
     pub async fn mark_booted(&mut self) -> Result<(), NvmeStatus> {
-        self.ssd.boot_mark_booted().await.map_err(|_| NvmeStatus::INTERNAL_ERROR)
+        self.ssd.boot_mark_booted().await.map_err(|()| NvmeStatus::INTERNAL_ERROR)
     }
 
+    #[must_use]
     pub fn get_state(&self) -> BootState {
         self.ssd.boot_state()
     }

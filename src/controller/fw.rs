@@ -94,6 +94,7 @@ pub struct FwStats {
 }
 
 impl FwStats {
+    #[must_use]
     pub fn new() -> Self {
         FwStats {
             reads: 0,
@@ -125,13 +126,15 @@ impl FwStats {
     }
 
     /// Latency percentile (e.g. 50, 99) in ns for reads or writes.
+    #[must_use]
     pub fn latency_pct_ns(&self, write: bool, pct: u64) -> u64 {
         self.latency_permille_ns(write, pct * 10)
     }
 
     /// Latency at `permille` / 1000 (999 = 99.9th percentile) in ns.
+    #[must_use]
     pub fn latency_permille_ns(&self, write: bool, permille: u64) -> u64 {
-        let w = write as usize;
+        let w = usize::from(write);
         let n = self.lat_cnt[w];
         if n == 0 {
             return 0;
@@ -197,6 +200,12 @@ pub struct FwState {
     /// Power-fail protection (`plp.rs`).
     pub(crate) plp: crate::plp::PlpState,
     pub stats: RefCell<FwStats>,
+}
+
+impl core::fmt::Debug for FwState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("FwState").finish_non_exhaustive()
+    }
 }
 
 impl FwState {
@@ -598,7 +607,7 @@ impl Ssd {
             self.complete(&sqe, Status::Other(NvmeStatus::ABORTED_PREEMPT), now_ns()).await;
             return;
         }
-        let nb = sqe.nblocks as u64;
+        let nb = u64::from(sqe.nblocks);
         let (status, t_complete) = match sqe.op {
             Op::Read | Op::Write => {
                 if sqe.nblocks == 0
@@ -680,7 +689,7 @@ impl Ssd {
         if self.nvme.mig.tracking() && matches!(status, Status::Success) {
             match sqe.op {
                 Op::Write | Op::WriteZeroes | Op::WriteUncorrectable | Op::Trim => self.nvme.mig.log(sqe.nsid, sqe.lba - ns_base, nb),
-                Op::Copy => self.nvme.mig.log(sqe.nsid, sqe.lba, sqe.nblocks as u64),
+                Op::Copy => self.nvme.mig.log(sqe.nsid, sqe.lba, u64::from(sqe.nblocks)),
                 // Dataset Management logs each deallocated range itself (`do_dsm`)
                 _ => {}
             }
@@ -908,7 +917,7 @@ impl Ssd {
 
         {
             let mut st = self.fw.stats.borrow_mut();
-            let bytes = sqe.nblocks as u64 * PAGE_SIZE as u64;
+            let bytes = u64::from(sqe.nblocks) * PAGE_SIZE as u64;
             let kind = match sqe.op {
                 Op::Read => {
                     st.reads += 1;

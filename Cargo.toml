@@ -198,7 +198,7 @@ std = ["redb?/std"]
 # simulated PCIem device and the Linux backend (src/transport/pciem.rs, docs/PCIEM.md).  Reuses the fabrics command path, so it needs `tcp`.
 pciem = ["tcp", "host", "pcie"]
 # The Linux `/dev/pciem` backend (`LinuxPciem`, the only part of the PCIem transport that needs `std`): what `pciem-host` builds.
-pciem-linux = ["pciem", "std"]
+pciem-linux = ["pciem", "std", "dep:libc"]
 # The drive as a PCI NVMe device of a QEMU guest over vfio-user (QEMU 10.1+ `-device vfio-user-pci`): the PCIem bridge's queue engine
 # behind a vfio-user server (src/transport/vfio_user.rs, docs/VFIO_USER.md, `src/bin/vfio_user_nvme.rs`).  Linux only.
 vfio-user = ["pciem", "std", "dep:vfio_user", "dep:vfio-bindings", "dep:libc"]
@@ -289,6 +289,8 @@ lms-signature = "=0.1.0-rc.2"
 signature = "3.0.0-rc.10"
 getrandom = { version = "0.4", features = ["sys_rng"] }
 hybrid-array = "0.4"
+# Test-only: a seeded RustCrypto ChaCha20 generator for the random-input tests (tests/wire_fuzz_tests.rs); needs Rust 1.85.
+chacha20 = { version = "0.10.2", default-features = false, features = ["rng"] }
 
 [[test]]
 name = "gc_policy_tests"
@@ -484,6 +486,8 @@ required-features = ["sim", "format"]
 # keep it that way.  `#[allow(lint)] // reason` on the narrowest item where one is wrong (`#[expect]` needs 1.81).
 [lints.rust]
 unsafe_op_in_unsafe_fn = "warn"
+# every public type can be printed with {:?}; types holding key material, or fields that cannot be printed, show only their name
+missing_debug_implementations = "warn"
 
 [lints.clippy]
 dbg_macro = "warn"
@@ -840,3 +844,8 @@ required-features = ["sim"]
 name = "featmisc_tests"
 path = "tests/featmisc_tests.rs"
 required-features = ["sim"]
+
+[[test]]
+name = "wire_fuzz_tests"
+path = "tests/wire_fuzz_tests.rs"
+required-features = ["sim", "tcp", "rdma", "mctp", "smbus", "tcg"]

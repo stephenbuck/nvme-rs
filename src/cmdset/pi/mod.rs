@@ -61,9 +61,11 @@ pub struct NsFmt {
 }
 
 impl NsFmt {
+    #[must_use]
     pub fn ms(&self) -> usize {
         LBAF_MS[self.lbaf as usize % LBAF_COUNT]
     }
+    #[must_use]
     pub fn pi_on(&self) -> bool {
         self.pit != 0 && self.ms() >= PI_SIZE
     }
@@ -78,7 +80,7 @@ impl NsFmt {
 
 /// Metadata of every block that has any: one `MD_MAX`-byte slot per LBA in a single boxed array (allocated once, at construction)
 /// plus a bit per LBA saying whether the slot holds anything (blocks without a mark read as the blank pattern).
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct MdStore {
     data: Box<[u8]>,
     present: crate::util::bits::BitSet,
@@ -114,6 +116,7 @@ impl MdStore {
 }
 
 /// Per-controller metadata state (RAM, carried over power cycles).
+#[derive(Debug)]
 pub struct MdState {
     /// Format per namespace slot (NSID 1, then the dynamic ones).
     pub(crate) fmt: core::cell::RefCell<[NsFmt; crate::ns::NS_SLOTS]>,
@@ -131,6 +134,7 @@ fn ns_slot(nsid: u32) -> Option<usize> {
 }
 
 impl MdState {
+    #[must_use]
     pub fn new() -> Self {
         MdState { fmt: core::cell::RefCell::new([NsFmt::default(); crate::ns::NS_SLOTS]), md: core::cell::RefCell::new(MdStore::new()) }
     }
@@ -147,6 +151,7 @@ impl Default for MdState {
 const T10_DIF: ::crc::Crc<u16> = ::crc::Crc::<u16>::new(&::crc::CRC_16_T10_DIF);
 
 /// Continue a CRC-16 (polynomial 8BB7h, initial value 0, no reflection, no final xor).
+#[must_use]
 pub fn crc16_update(crc: u16, data: &[u8]) -> u16 {
     let mut d = T10_DIF.digest_with_initial(crc);
     d.update(data);
@@ -154,6 +159,7 @@ pub fn crc16_update(crc: u16, data: &[u8]) -> u16 {
 }
 
 /// The guard of a block: CRC-16 of the data (and, with the PI last, of the metadata before it).
+#[must_use]
 pub fn guard_of(data: &[u8], md: &[u8], fmt: NsFmt) -> u16 {
     let c = crc16_update(0, data);
     if fmt.pil_last {
@@ -172,6 +178,7 @@ pub fn set_pi(md: &mut [u8], fmt: NsFmt, guard: u16, app: u16, rf: u32) {
 }
 
 /// (guard, application tag, reference tag) of a block's metadata.
+#[must_use]
 pub fn get_pi(md: &[u8], fmt: NsFmt) -> (u16, u16, u32) {
     let o = fmt.pi_off();
     (u16::from_be_bytes([md[o], md[o + 1]]), u16::from_be_bytes([md[o + 2], md[o + 3]]), u32::from_be_bytes([md[o + 4], md[o + 5], md[o + 6], md[o + 7]]))
@@ -206,7 +213,7 @@ impl crate::fw::FwState {
 }
 
 fn mptr_of(sqe: &Sqe) -> u64 {
-    sqe.cdw[4] as u64 | (sqe.cdw[5] as u64) << 32
+    u64::from(sqe.cdw[4]) | u64::from(sqe.cdw[5]) << 32
 }
 
 impl Ssd {
@@ -356,7 +363,7 @@ impl Ssd {
         b[26] = f.lbaf & 0xF; // FLBAS: format, metadata in a separate buffer (bit 4 = 0)
         b[27] = 0x02; // MC: separate metadata buffer (MPTR)
         b[28] = 0x07 | 0x08 | 0x10; // DPC: types 1, 2, 3, PI first or last
-        b[29] = if f.pi_on() { f.pit | ((f.pil_last as u8) << 3) } else { 0 }; // DPS
+        b[29] = if f.pi_on() { f.pit | (u8::from(f.pil_last) << 3) } else { 0 }; // DPS
         for (i, ms) in LBAF_MS.iter().enumerate() {
             put_u32(b, 128 + 4 * i, (*ms as u32) | (12 << 16)); // MS, LBADS = 2^12, RP best
         }
@@ -398,7 +405,7 @@ impl Ssd {
     /// Format NVM with an LBA format (0..=2), PI type (0..=3) and PI location; `ses` as for `format_nvm`.
     pub async fn format_nvm_pi(&self, nsid: u32, lbaf: u8, pit: u8, pil_last: bool, ses: u8) -> NvmeStatus {
         let mut c = AdminCmd::format_nvm(nsid, lbaf, ses);
-        c.cdw10 |= ((pit & 7) as u32) << 5 | (pil_last as u32) << 8;
+        c.cdw10 |= u32::from(pit & 7) << 5 | u32::from(pil_last) << 8;
         self.admin(c).await.status
     }
 
@@ -424,7 +431,7 @@ impl Ssd {
         c[5] = (md >> 32) as u32;
         c[12] = p.prinfo();
         c[14] = p.reftag;
-        c[15] = p.apptag as u32 | (p.appmask as u32) << 16;
+        c[15] = u32::from(p.apptag) | u32::from(p.appmask) << 16;
         self.execute_nvm(op, nsid, lba, n, data, c).await
     }
 
@@ -451,20 +458,23 @@ pub struct PiParams {
 
 impl PiParams {
     /// Check everything, no generation.
+    #[must_use]
     pub fn check_all(reftag: u32, apptag: u16) -> Self {
         PiParams { chk_guard: true, chk_app: true, chk_ref: true, reftag, apptag, appmask: 0xFFFF, ..Default::default() }
     }
     /// The controller generates (Write) or checks and strips (Read) the PI.
+    #[must_use]
     pub fn act(reftag: u32, apptag: u16) -> Self {
         PiParams { pract: true, ..Self::check_all(reftag, apptag) }
     }
     fn prinfo(&self) -> u32 {
-        ((self.pract as u32) * PRACT) | ((self.chk_guard as u32) * PRCHK_GUARD) | ((self.chk_app as u32) * PRCHK_APP) | ((self.chk_ref as u32) * PRCHK_REF)
+        (u32::from(self.pract) * PRACT) | (u32::from(self.chk_guard) * PRCHK_GUARD) | (u32::from(self.chk_app) * PRCHK_APP) | (u32::from(self.chk_ref) * PRCHK_REF)
     }
 }
 
 /// Build the 8 byte PI of one block as a host would (for tests and host software).
 #[cfg(feature = "host")]
+#[must_use]
 pub fn host_pi(data: &[u8], app: u16, rf: u32) -> [u8; 8] {
     let mut o = [0u8; 8];
     o[..2].copy_from_slice(&crc16_update(0, data).to_be_bytes());

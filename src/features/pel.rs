@@ -91,6 +91,13 @@ pub struct PelState {
     old_fw: Cell<[u8; 8]>,
 }
 
+impl core::fmt::Debug for PelState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PelState").finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug)]
 pub struct PelPersist {
     ev: Vec<u8>,
     count: u32,
@@ -112,6 +119,7 @@ impl Default for PelState {
 }
 
 impl PelState {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -151,6 +159,7 @@ pub struct PelLog {
 }
 
 /// Parse a complete Persistent Event Log (header and events); `None` if it is malformed.
+#[must_use]
 pub fn parse_pel(b: &[u8]) -> Option<PelLog> {
     if b.len() < PEL_HEADER_LEN || b[0] != LID_PEL {
         return None;
@@ -235,7 +244,7 @@ impl Ssd {
         let mut d = [0u8; 16];
         let fw = self.nvme.fwu.active_rev();
         d[..fw.len().min(8)].copy_from_slice(&fw[..fw.len().min(8)]);
-        d[8] = reset as u8;
+        d[8] = u8::from(reset);
         self.pel_event(ET_POWER_ON, &d);
         if !reset {
             let info = self.smart_info();
@@ -248,7 +257,7 @@ impl Ssd {
     /// Temperature warning came or went.
     pub(crate) fn pel_thermal(&self, over: bool, kelvin: u16) {
         let mut d = [0u8; 4];
-        d[0] = over as u8;
+        d[0] = u8::from(over);
         d[2..4].copy_from_slice(&kelvin.to_le_bytes());
         self.pel_event(ET_THERMAL, &d);
     }
@@ -350,7 +359,7 @@ impl Ssd {
         let nqn = PEL_SUBNQN.as_bytes();
         h[116..116 + nqn.len()].copy_from_slice(nqn);
         h[372..374].copy_from_slice(&gen.to_le_bytes());
-        h[374..378].copy_from_slice(&(ctx as u32).to_le_bytes());
+        h[374..378].copy_from_slice(&u32::from(ctx).to_le_bytes());
         for t in SUPPORTED_TYPES {
             h[480 + t as usize / 8] |= 1 << (t % 8);
         }
@@ -422,7 +431,7 @@ impl Ssd {
         let buf = self.admin_buf();
         self.host_fill(buf, len, 0);
         let mut c = AdminCmd::get_log_page(LID_PEL, NSID_ALL, buf, len as u32, false, offset);
-        c.cdw10 |= (lsp as u32) << 8;
+        c.cdw10 |= u32::from(lsp) << 8;
         let r = self.admin(c).await;
         if !r.status.is_success() {
             return Err(r.status);
@@ -454,7 +463,7 @@ impl Ssd {
     /// Release Context (Get Log Page 0Dh, LSP 2).
     pub async fn pel_release(&self) -> Result<(), NvmeStatus> {
         let mut c = AdminCmd::get_log_page(LID_PEL, NSID_ALL, self.admin_buf(), 4, false, 0);
-        c.cdw10 |= (LSP_RELEASE as u32) << 8;
+        c.cdw10 |= u32::from(LSP_RELEASE) << 8;
         let r = self.admin(c).await;
         if r.status.is_success() {
             Ok(())

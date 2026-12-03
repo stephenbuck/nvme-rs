@@ -45,6 +45,7 @@ pub const SFLGS_DF: u8 = 1 << 6; // drive functional
 // SMART warnings (SWARN): a bit is **clear** when the condition exists.  Bit n = critical warning bit n.
 
 /// CRC-8, polynomial x^8 + x^2 + x + 1, initial 0 (the SMBus PEC).
+#[must_use]
 pub fn pec(mut crc: u8, data: &[u8]) -> u8 {
     for &b in data {
         crc ^= b;
@@ -56,6 +57,7 @@ pub fn pec(mut crc: u8, data: &[u8]) -> u8 {
 }
 
 /// The bytes a bus master writes after the address byte to send `pkt` (an MCTP packet) to `dest7`, from slave address `src7`.
+#[must_use]
 pub fn mctp_frame(dest7: u8, src7: u8, pkt: &[u8]) -> Vec<u8> {
     let mut f = Vec::with_capacity(pkt.len() + 4);
     f.push(MCTP_SMBUS_CMD);
@@ -77,6 +79,7 @@ pub enum TargetEvent {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SmbusError {
     /// The addressed device did not acknowledge.
     Nak,
@@ -86,8 +89,21 @@ pub enum SmbusError {
     Closed,
 }
 
+impl core::fmt::Display for SmbusError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            SmbusError::Nak => f.write_str("SMBus target did not acknowledge"),
+            SmbusError::Bus => f.write_str("SMBus arbitration lost, bus error or timeout"),
+            SmbusError::Closed => f.write_str("SMBus closed"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for SmbusError {}
+
 /// I²C target role.  Shaped like `embassy_rp::i2c_slave::I2cSlave` (`listen` / `respond_to_read`).
-#[allow(async_fn_in_trait)]
+#[allow(async_fn_in_trait)] // no Send bound wanted: the firmware runs on one single-threaded executor
 pub trait SmbusTarget {
     /// Wait for the next transaction addressed to one of the drive's addresses.  Written bytes go into `buf` (longer writes are truncated).
     async fn listen(&mut self, buf: &mut [u8]) -> Result<TargetEvent, SmbusError>;
@@ -96,7 +112,7 @@ pub trait SmbusTarget {
 }
 
 /// I²C controller role (the drive sending an MCTP packet).  `embedded_hal_async::i2c::I2c::write` has this shape.
-#[allow(async_fn_in_trait)]
+#[allow(async_fn_in_trait)] // no Send bound wanted: the firmware runs on one single-threaded executor
 pub trait SmbusController {
     async fn write(&mut self, addr7: u8, data: &[u8]) -> Result<(), SmbusError>;
 }
@@ -104,6 +120,7 @@ pub trait SmbusController {
 /// An `embedded_hal_async::i2c::I2c` bus as the [`SmbusController`] (feature `embedded-hal-async`).  A NAK of the address or data is
 /// [`SmbusError::Nak`], everything else [`SmbusError::Bus`].
 #[cfg(feature = "embedded-hal-async")]
+#[derive(Debug)]
 pub struct HalI2c<T>(pub T);
 
 #[cfg(feature = "embedded-hal-async")]
@@ -130,6 +147,7 @@ pub struct SmbusStats {
     pub tx_failed: u32,
 }
 
+#[derive(Debug)]
 pub struct SmbusState {
     mctp_addr: Cell<u8>,
     mi_addr: Cell<u8>,
@@ -139,6 +157,7 @@ pub struct SmbusState {
 }
 
 impl SmbusState {
+    #[must_use]
     pub fn new() -> Self {
         SmbusState { mctp_addr: Cell::new(MCTP_ADDR_DEFAULT), mi_addr: Cell::new(MI_BASIC_ADDR_DEFAULT), peer: Cell::new(None), stats: Cell::new(SmbusStats::default()) }
     }
@@ -157,8 +176,9 @@ impl Default for SmbusState {
 }
 
 /// Composite temperature as the basic management command reports it: 0..=7Eh = 0..126 C, 7Fh = 127 C or more, C4h..=FFh = -60..-1 C.
+#[must_use]
 pub fn ctemp(kelvin: u16) -> u8 {
-    let c = kelvin as i32 - 273;
+    let c = i32::from(kelvin) - 273;
     match c {
         i32::MIN..=-60 => 0xC4,
         -59..=-1 => c as i8 as u8,

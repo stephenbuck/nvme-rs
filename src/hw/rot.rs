@@ -72,7 +72,7 @@ fn hash_parts(parts: &[&[u8]]) -> [u8; 32] {
 fn coefs(q: &[u8; 32]) -> [u8; P] {
     let mut c = [0u8; P];
     c[..32].copy_from_slice(q);
-    let ck: u32 = q.iter().map(|&b| 255 - b as u32).sum();
+    let ck: u32 = q.iter().map(|&b| 255 - u32::from(b)).sum();
     c[32] = (ck >> 8) as u8;
     c[33] = ck as u8;
     c
@@ -88,6 +88,7 @@ fn chain(id: &[u8; 16], q: u32, i: usize, from: usize, to: usize, start: [u8; 32
 
 
 /// Verify an LMS signature over `msg` with the 56 byte public key.
+#[must_use]
 pub fn lms_verify(pubkey: &[u8], msg: &[u8], sig: &[u8]) -> bool {
     lms_verify_parts(pubkey, &[msg], sig)
 }
@@ -157,6 +158,12 @@ pub mod lms {
         next: u32,
     }
 
+impl core::fmt::Debug for LmsKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("LmsKey").finish_non_exhaustive()
+    }
+}
+
     fn x(seed: &[u8; 32], id: &[u8; 16], q: u32, i: usize) -> [u8; 32] {
         hash_parts(&[id, &q.to_be_bytes(), &(i as u16).to_be_bytes(), &[0xFF], seed])
     }
@@ -174,6 +181,7 @@ pub mod lms {
 
     impl LmsKey {
         /// Derive a key (and its whole tree) from a seed and key identifier.
+        #[must_use]
         pub fn new(seed: [u8; 32], id: [u8; 16]) -> Self {
             let n = 1usize << LMS_H;
             let mut tree = vec![[0u8; 32]; 2 * n];
@@ -188,6 +196,7 @@ pub mod lms {
             LmsKey { seed, id, tree, next: 0 }
         }
 
+        #[must_use]
         pub fn public_key(&self) -> [u8; LMS_PUBKEY_LEN] {
             let mut p = [0u8; LMS_PUBKEY_LEN];
             p[0..4].copy_from_slice(&LMS_TYPE.to_be_bytes());
@@ -198,17 +207,20 @@ pub mod lms {
         }
 
         /// Resume a key whose first `used` one-time keys have been spent (the signing tool keeps this count in its key file).
+        #[must_use]
         pub fn with_used(mut self, used: u32) -> Self {
             self.next = used.min(1 << LMS_H);
             self
         }
 
         /// One-time keys spent so far.
+        #[must_use]
         pub fn used(&self) -> u32 {
             self.next
         }
 
         /// Signatures left.
+        #[must_use]
         pub fn remaining(&self) -> u32 {
             (1 << LMS_H) - self.next
         }
@@ -264,6 +276,7 @@ pub const SIG_MAGIC: &[u8; 8] = b"SSDSIG01";
 pub const TRAILER_LEN: usize = 8 + 4 + LMS_PUBKEY_LEN + LMS_SIG_LEN;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RotError {
     /// Not a firmware image.
     BadImage,
@@ -279,6 +292,23 @@ pub enum RotError {
     /// No image could be verified at boot.
     BootFailed,
 }
+
+impl core::fmt::Display for RotError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            RotError::BadImage => f.write_str("not a firmware image"),
+            RotError::Unsigned => f.write_str("firmware image has no signature"),
+            RotError::UntrustedKey => f.write_str("signing key matches no unrevoked fused key"),
+            RotError::BadSignature => f.write_str("firmware signature does not verify"),
+            RotError::Rollback { svn, min } => write!(f, "firmware security version {svn} below the fused minimum {min}"),
+            RotError::NotProvisioned => f.write_str("device secret not provisioned"),
+            RotError::BootFailed => f.write_str("no firmware image could be verified"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for RotError {}
 
 /// What a verified image is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -341,12 +371,25 @@ pub struct RotState {
     stats: Cell<RotStats>,
 }
 
+impl core::fmt::Debug for RotState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RotState").finish_non_exhaustive()
+    }
+}
+
 pub struct RotPersist {
     images: [Option<Vec<u8>>; FW_SLOTS],
     stats: RotStats,
 }
 
+impl core::fmt::Debug for RotPersist {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RotPersist").finish_non_exhaustive()
+    }
+}
+
 impl RotState {
+    #[must_use]
     pub fn new() -> Self {
         RotState { images: RefCell::new(core::array::from_fn(|_| None)), boot: Cell::new(BootRecord::none()), stats: Cell::new(RotStats::default()) }
     }
@@ -587,11 +630,11 @@ impl Ssd {
         r[0..4].copy_from_slice(b"RTAT");
         r[4..6].copy_from_slice(&1u16.to_le_bytes());
         r[6] = lc.to_u8();
-        r[7] = (cfg & CFG_SECURE_BOOT != 0) as u8
-            | ((cfg & CFG_DEBUG_LOCK != 0) as u8) << 1
-            | ((cfg & CFG_ROLLBACK != 0) as u8) << 2
-            | ((b.status == BootStatus::FellBack) as u8) << 3
-            | (b.golden as u8) << 4;
+        r[7] = u8::from(cfg & CFG_SECURE_BOOT != 0)
+            | u8::from(cfg & CFG_DEBUG_LOCK != 0) << 1
+            | u8::from(cfg & CFG_ROLLBACK != 0) << 2
+            | u8::from(b.status == BootStatus::FellBack) << 3
+            | u8::from(b.golden) << 4;
         r[8..12].copy_from_slice(&b.svn.to_le_bytes());
         r[12..16].copy_from_slice(&o.min_svn().to_le_bytes());
         r[16..32].copy_from_slice(&o.uid());
@@ -629,7 +672,7 @@ impl Ssd {
             BootStatus::Failed => 4,
         };
         p[2] = b.slot;
-        p[3] = b.golden as u8;
+        p[3] = u8::from(b.golden);
         p[4..8].copy_from_slice(&self.nvme.otp.min_svn().to_le_bytes());
         p[8..12].copy_from_slice(&b.svn.to_le_bytes());
         p[12..16].copy_from_slice(&self.nvme.otp.config().to_le_bytes());
@@ -665,6 +708,7 @@ pub struct Attestation {
 }
 
 /// The verifier (who knows the device's UDS): check the MAC of `report` and decode it.  `None` if it does not verify.
+#[must_use]
 pub fn verify_attestation(uds: &[u8; 32], report: &[u8]) -> Option<Attestation> {
     if report.len() != ATTEST_LEN || &report[0..4] != b"RTAT" || report[4..6] != 1u16.to_le_bytes() {
         return None;

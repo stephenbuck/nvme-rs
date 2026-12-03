@@ -82,9 +82,11 @@ pub struct MemRange {
 }
 
 impl MemRange {
+    #[must_use]
     pub fn slm(sb: u64, len: u32) -> Self {
         MemRange { mnsid: NSID_SLM, len, sb }
     }
+    #[must_use]
     pub fn to_bytes(&self) -> [u8; MRD_LEN] {
         let mut b = [0u8; MRD_LEN];
         b[0..4].copy_from_slice(&self.mnsid.to_le_bytes());
@@ -92,12 +94,13 @@ impl MemRange {
         b[8..16].copy_from_slice(&self.sb.to_le_bytes());
         b
     }
+    #[must_use]
     pub fn from_bytes(b: &[u8]) -> Self {
         MemRange { mnsid: get_u32(b, 0), len: get_u32(b, 4), sb: get_u64(b, 8) }
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Debug)]
 pub struct ProgramSlot {
     pub peocc: u8,
     pub ptype: u8,
@@ -117,7 +120,7 @@ pub struct ProgramSlot {
 }
 
 /// At most `CP_MAX_RANGES` ranges, inline: a set takes no heap.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, Debug)]
 pub struct RangeSet {
     pub rsid: u16,
     pub ranges: SmallVec<MemRange, CP_MAX_RANGES>,
@@ -130,6 +133,8 @@ pub struct CsStats {
     /// Execute Program commands that ran a program, and how many of them faulted (bad access, endless loop).
     pub executes: u64,
     pub faults: u64,
+    /// Of the faults, the runaway programs (stopped at the step limit); the rest were bad accesses or helper arguments.
+    pub runaways: u64,
     /// Steps run.
     pub steps: u64,
     /// Subsystem Local Memory commands and the bytes they moved (a Copy counts its bytes once).
@@ -144,6 +149,7 @@ pub struct CsStats {
 /// programs, range sets, activation and SLM contents are lost at power-on reset.
 /// An Execute whose program has run (its effects are on the memory) and whose completion waits in the engine's queue.  The worker
 /// that took the command is already free; `cs_task` posts the completion, and Abort can cancel it before then.
+#[derive(Debug)]
 pub struct Parked {
     pub sqe: Sqe,
     /// Aborted: posted next (with Command Abort Requested), even while the engine is held.
@@ -192,6 +198,12 @@ pub struct CsState {
     pub trace: RefCell<Vec<u64>>,
 }
 
+impl core::fmt::Debug for CsState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("CsState").finish_non_exhaustive()
+    }
+}
+
 impl Default for CsState {
     fn default() -> Self {
         Self::new()
@@ -199,6 +211,7 @@ impl Default for CsState {
 }
 
 impl CsState {
+    #[must_use]
     pub fn new() -> Self {
         let mut programs = vec![ProgramSlot::default(); CP_MAX_PROGRAMS];
         for p in programs.iter_mut().take(CP_DEVICE_PROGRAMS) {
@@ -266,13 +279,13 @@ fn check_ranges(rs: &[MemRange]) -> Result<(), NvmeStatus> {
         if r.mnsid != NSID_SLM {
             return Err(NvmeStatus::INVALID_MEMORY_NAMESPACE);
         }
-        if r.len == 0 || r.len % 4 != 0 || r.sb % 4 != 0 || r.sb + r.len as u64 > SLM_SIZE as u64 {
+        if r.len == 0 || r.len % 4 != 0 || r.sb % 4 != 0 || r.sb + u64::from(r.len) > SLM_SIZE as u64 {
             return Err(NvmeStatus::INVALID_FIELD);
         }
     }
     for (i, a) in rs.iter().enumerate() {
         for b in &rs[i + 1..] {
-            if a.sb < b.sb + b.len as u64 && b.sb < a.sb + a.len as u64 {
+            if a.sb < b.sb + u64::from(b.len) && b.sb < a.sb + u64::from(a.len) {
                 return Err(NvmeStatus::OVERLAPPING_MEMORY_RANGES);
             }
         }
@@ -289,16 +302,16 @@ struct RangeMem<'a> {
 
 impl<'a> RangeMem<'a> {
     fn new(slm: &'a mut [u8], ranges: &'a [MemRange]) -> Self {
-        let total = ranges.iter().map(|r| r.len as u64).sum();
+        let total = ranges.iter().map(|r| u64::from(r.len)).sum();
         RangeMem { slm, ranges, total }
     }
     fn locate(&self, off: u64) -> Option<usize> {
         let mut base = 0u64;
         for r in self.ranges {
-            if off < base + r.len as u64 {
+            if off < base + u64::from(r.len) {
                 return Some((r.sb + (off - base)) as usize);
             }
-            base += r.len as u64;
+            base += u64::from(r.len);
         }
         None
     }
@@ -335,12 +348,12 @@ fn run_builtin(pind: usize, mem: &mut RangeMem, p1: u64) -> (u64, u64) {
             // CRC-32 (IEEE 802.3, reflected, init FFFFFFFFh, final xor FFFFFFFFh)
             let mut crc = !0u32;
             for b in mem.bytes() {
-                crc ^= b as u32;
+                crc ^= u32::from(b);
                 for _ in 0..8 {
                     crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
                 }
             }
-            (!crc) as u64
+            u64::from(!crc)
         }
         DP_COUNT_BYTE => mem.bytes().filter(|&b| b == p1 as u8).count() as u64,
         DP_FILL => {
@@ -353,7 +366,7 @@ fn run_builtin(pind: usize, mem: &mut RangeMem, p1: u64) -> (u64, u64) {
             let mut sum = 0u64;
             for r in mem.ranges {
                 for w in mem.slm[r.sb as usize..r.sb as usize + r.len as usize].chunks_exact(4) {
-                    sum = sum.wrapping_add(u32::from_le_bytes([w[0], w[1], w[2], w[3]]) as u64);
+                    sum = sum.wrapping_add(u64::from(u32::from_le_bytes([w[0], w[1], w[2], w[3]])));
                 }
             }
             sum
@@ -381,6 +394,7 @@ pub struct CpIdNs {
 }
 
 #[cfg(feature = "host")]
+#[must_use]
 pub fn build_cp_identify_namespace() -> Vec<u8> {
     let mut v = alloc::vec![0u8; 4096];
     write_cp_identify_namespace(&mut v);
@@ -399,6 +413,7 @@ pub fn write_cp_identify_namespace(out: &mut [u8]) {
 }
 
 
+#[must_use]
 pub fn parse_cp_identify_namespace(b: &[u8]) -> CpIdNs {
     CpIdNs {
         maxact: get_u16(b, 0),
@@ -433,6 +448,7 @@ pub struct SlmIdNs {
 pub const SLM_COPY_FORMATS: u16 = 1 << 4;
 
 #[cfg(feature = "host")]
+#[must_use]
 pub fn build_slm_identify_namespace() -> Vec<u8> {
     let mut v = alloc::vec![0u8; 4096];
     write_slm_identify_namespace(&mut v);
@@ -454,6 +470,7 @@ pub fn write_slm_identify_namespace(out: &mut [u8]) {
 }
 
 
+#[must_use]
 pub fn parse_slm_identify_namespace(b: &[u8]) -> SlmIdNs {
     SlmIdNs {
         nsze: get_u64(b, 0),
@@ -471,6 +488,7 @@ pub fn parse_slm_identify_namespace(b: &[u8]) -> SlmIdNs {
 /// I/O command set specific Identify Controller (CNS 06h) of CSI 03h / 04h:
 /// only the specification version.
 #[cfg(feature = "host")]
+#[must_use]
 pub fn build_cs_identify_controller() -> Vec<u8> {
     let mut v = alloc::vec![0u8; 4096];
     write_cs_identify_controller(&mut v);
@@ -484,6 +502,7 @@ pub fn write_cs_identify_controller(out: &mut [u8]) {
 }
 
 
+#[must_use]
 pub fn parse_cs_identify_controller(b: &[u8]) -> u32 {
     get_u32(b, 0)
 }
@@ -503,19 +522,21 @@ pub struct ProgramInfo {
 /// Program List (LID 82h): 64-byte header (NUMD = valid dwords), then one
 /// 64-byte descriptor per program index, ascending.
 #[cfg(feature = "host")]
+#[must_use]
 pub fn build_program_list(v: &[ProgramInfo]) -> Vec<u8> {
     let mut b = vec![0u8; 64 + 64 * v.len()];
     let dw = (b.len() / 4) as u32;
     put_u32(&mut b, 0, dw);
     for (i, p) in v.iter().enumerate() {
         let o = 64 + 64 * i;
-        b[o] = ((p.pit & 7) << 3) | ((p.act as u8) << 2) | (p.peocc & 3);
+        b[o] = ((p.pit & 7) << 3) | (u8::from(p.act) << 2) | (p.peocc & 3);
         b[o + 1] = p.ptype_index & 3;
         put_u64(&mut b, o + 8, p.pid);
     }
     b
 }
 
+#[must_use]
 pub fn parse_program_list(b: &[u8]) -> Vec<ProgramInfo> {
     let total = (get_u32(b, 0) as usize * 4).min(b.len());
     let n = total.saturating_sub(64) / 64;
@@ -537,6 +558,7 @@ pub fn parse_program_list(b: &[u8]) -> Vec<ProgramInfo> {
 /// Downloadable Program Types (LID 83h): 32-byte header, 32-byte descriptors
 /// `(PTYPE, VER, type specific)`.  The type-specific dword carries the eBPF instruction set revision.
 #[cfg(feature = "host")]
+#[must_use]
 pub fn build_program_types() -> Vec<u8> {
     let mut b = vec![0u8; 32 + 32 * N_PROGRAM_TYPES];
     write_program_types(&mut b);
@@ -584,6 +606,7 @@ pub struct HostAddressableNs {
     pub copy_formats: u16,
 }
 
+#[must_use]
 pub fn parse_host_addressable(b: &[u8]) -> Vec<HostAddressableNs> {
     let total = (get_u32(b, 0) as usize * 4).min(b.len());
     (0..total.saturating_sub(32) / 32)
@@ -594,6 +617,7 @@ pub fn parse_host_addressable(b: &[u8]) -> Vec<HostAddressableNs> {
         .collect()
 }
 
+#[must_use]
 pub fn parse_program_types(b: &[u8]) -> Vec<(u8, u8, u32)> {
     let total = (get_u32(b, 0) as usize * 4).min(b.len());
     (0..total.saturating_sub(32) / 32)
@@ -609,6 +633,7 @@ pub fn parse_program_types(b: &[u8]) -> Vec<(u8, u8, u32)> {
 /// descriptors.  Set 0 (the Execute Program data buffer set) is always first;
 /// `rio` = Return Identifiers Only (NMR = 0, no range descriptors).
 #[cfg(feature = "host")]
+#[must_use]
 pub fn build_mrs_list(sets: &[(u16, Vec<MemRange>)], rio: bool) -> Vec<u8> {
     let mut b = vec![0u8; 4];
     let put_set = |b: &mut Vec<u8>, rsid: u16, ranges: &[MemRange]| {
@@ -631,6 +656,7 @@ pub fn build_mrs_list(sets: &[(u16, Vec<MemRange>)], rio: bool) -> Vec<u8> {
     b
 }
 
+#[must_use]
 pub fn parse_mrs_list(b: &[u8]) -> Vec<(u16, Vec<MemRange>)> {
     let total = (get_u32(b, 0) as usize * 4).min(b.len());
     let mut out = Vec::new();
@@ -653,9 +679,10 @@ pub fn parse_mrs_list(b: &[u8]) -> Vec<(u16, Vec<MemRange>)> {
 }
 
 /// CDW2-CDW13 of an Execute Program command.
+#[must_use]
 pub fn exec_cdw(pind: u16, rsid: u16, numr: u32, dlen: u32, cparam1: u64, cparam2: u64) -> [u32; 16] {
     let mut c = [0u32; 16];
-    c[2] = pind as u32 | ((rsid as u32) << 16);
+    c[2] = u32::from(pind) | (u32::from(rsid) << 16);
     c[3] = numr;
     c[4] = dlen;
     c[10] = cparam1 as u32;
@@ -688,7 +715,7 @@ impl Ssd {
             return self.cp_unload(pind);
         }
         let psize = cmd.cdw11;
-        let pid = (cmd.cdw12 as u64) | ((cmd.cdw13 as u64) << 32);
+        let pid = u64::from(cmd.cdw12) | (u64::from(cmd.cdw13) << 32);
         let (numb, loff) = (cmd.cdw14, cmd.cdw15);
         let gran = 1u32 << CP_LOAD_GRANULARITY_LOG2;
 
@@ -713,7 +740,7 @@ impl Ssd {
         if numb == 0 || numb % gran != 0 || loff % gran != 0 || numb as usize > ADMIN_BUF_SIZE {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
-        if loff as u64 + numb as u64 > psize as u64 {
+        if u64::from(loff) + u64::from(numb) > u64::from(psize) {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
         {
@@ -897,9 +924,9 @@ impl Ssd {
                 if sets.len() >= CP_MAX_RANGE_SETS {
                     return (NvmeStatus::MAX_MEMORY_RANGE_SETS_EXCEEDED, 0);
                 }
-                let id = (1..=0xFFFEu16).find(|i| !sets.iter().any(|s| s.rsid == *i)).unwrap();
+                let id = (1..=0xFFFEu16).find(|i| !sets.iter().any(|s| s.rsid == *i)).expect("fewer range sets than identifiers");
                 sets.push(RangeSet { rsid: id, ranges, running: 0 });
-                (NvmeStatus::SUCCESS, id as u32)
+                (NvmeStatus::SUCCESS, u32::from(id))
             }
             1 => {
                 let mut sets = self.nvme.cs.sets.borrow_mut();
@@ -936,7 +963,7 @@ impl Ssd {
                 let n = progs.len().min((cap - 64) / 64);
                 for (i, p) in progs.iter().take(n).enumerate() {
                     let o = 64 + 64 * i;
-                    b[o] = ((p.pit & 7) << 3) | ((p.active as u8) << 2) | (p.peocc & 3);
+                    b[o] = ((p.pit & 7) << 3) | (u8::from(p.active) << 2) | (p.peocc & 3);
                     b[o + 1] = 0; // program type index
                     put_u64(b, o + 8, p.pid);
                 }
@@ -993,8 +1020,8 @@ impl Ssd {
         let rsid = (c[2] >> 16) as u16;
         let numr = c[3] as usize;
         let dlen = c[4] as usize;
-        let p1 = c[10] as u64 | ((c[11] as u64) << 32);
-        let p2 = c[12] as u64 | ((c[13] as u64) << 32);
+        let p1 = u64::from(c[10]) | (u64::from(c[11]) << 32);
+        let p2 = u64::from(c[12]) | (u64::from(c[13]) << 32);
 
         if (rsid != 0 && numr != 0) || dlen > SLM_MAX_XFER || (dlen as u64) < (MRD_LEN * numr) as u64 {
             return fail(NvmeStatus::INVALID_FIELD);
@@ -1045,36 +1072,38 @@ impl Ssd {
             }
         }
 
-        let outcome: Result<(u64, u64), u64> = {
+        // the value, or the fault (`None`: no program loaded); and the steps run
+        let (outcome, steps): (Result<u64, Option<super::runtime::RunFault>>, u64) = {
             let progs = self.nvme.cs.programs.borrow();
             let mut slm = self.nvme.cs.slm.borrow_mut();
             let mut mem = RangeMem::new(slm.as_mut_slice(), &ranges);
             if pind < CP_DEVICE_PROGRAMS {
-                Ok(run_builtin(pind, &mut mem, p1))
+                let (v, steps) = run_builtin(pind, &mut mem, p1);
+                (Ok(v), steps)
             } else {
                 let ctx = super::runtime::ExecCtx { pdata, p1, p2, time_ns: now_ns(), max_steps: CP_MAX_STEPS };
                 match super::runtime::run(&progs[pind].prog, &mut mem, &ctx) {
                     Some(o) => {
                         *self.nvme.cs.trace.borrow_mut() = o.trace;
-                        o.value.map(|v| (v, o.steps)).ok_or(o.steps)
+                        (o.value.map_err(Some), o.steps)
                     }
-                    None => Err(0), // (an active downloadable program is always loaded)
+                    None => (Err(None), 0), // (an active downloadable program is always loaded)
                 }
             }
         };
         drop(dram); // the program data is no longer needed
-        let steps = match outcome {
-            Ok((_, s)) | Err(s) => s,
-        };
-
+        if let Err(fault) = outcome {
+            debug!("Execute Program {}: {}", pind, fault.map_or("no program loaded", super::runtime::RunFault::as_str));
+        }
         self.nvme.cs.count(|s| {
             s.executes += 1;
-            s.faults += outcome.is_err() as u64;
+            s.faults += u64::from(outcome.is_err());
+            s.runaways += u64::from(outcome == Err(Some(super::runtime::RunFault::StepLimit)));
             s.steps += steps;
         });
         // The program has run; the worker is not held: the completion joins the engine's queue (`cs_task`).
         let (status, value) = match outcome {
-            Ok((v, _)) => (Status::Success, v),
+            Ok(v) => (Status::Success, v),
             // a faulting program (bad access, endless loop) fails the command
             Err(_) => (Status::Other(NvmeStatus::INTERNAL_ERROR), 0),
         };
@@ -1110,7 +1139,7 @@ impl Ssd {
                     s.running = s.running.saturating_sub(1);
                 }
             }
-            for s in self.nvme.cs.park_sig.iter() {
+            for s in &self.nvme.cs.park_sig {
                 s.signal(()); // the head moved: it may be another controller's
             }
             self.complete_r(&e.sqe, e.status, now_ns(), e.value).await;
@@ -1134,7 +1163,7 @@ impl Ssd {
     /// For tests and the shell: stack commands, look at the order ([`Ssd::cs_queue`]), abort one.
     pub fn cs_hold_engine(&self, hold: bool) {
         self.nvme.cs.hold.set(hold);
-        for s in self.nvme.cs.park_sig.iter() {
+        for s in &self.nvme.cs.park_sig {
             s.signal(());
         }
     }
@@ -1209,7 +1238,7 @@ impl Ssd {
                     // queues after `last` come first, then the ones up to and including it; ties (the same queue) keep arrival order
                     (k <= last, k, i)
                 })
-                .unwrap();
+                .expect("the class was chosen because one of its programs is waiting");
             left.retain(|&i| i != pick);
             last = key(pick);
             order.push(pick);
@@ -1230,7 +1259,7 @@ impl Ssd {
         }
         drop(p);
         *cs.scratch.borrow_mut() = [left, order];
-        for s in cs.park_sig.iter() {
+        for s in &cs.park_sig {
             s.signal(()); // the order changed: every controller's cs_task looks again
         }
     }
@@ -1238,7 +1267,7 @@ impl Ssd {
     /// Subsystem Local Memory commands (CSI 03h).
     pub(crate) async fn do_slm(&self, id: usize, sqe: &Sqe) -> IoRes {
         let c = &sqe.cdw;
-        let sb = c[10] as u64 | ((c[11] as u64) << 32);
+        let sb = u64::from(c[10]) | (u64::from(c[11]) << 32);
         let len = c[12] as usize;
         let in_range = |sb: u64, len: usize| len != 0 && len % 4 == 0 && sb % 4 == 0 && sb + len as u64 <= SLM_SIZE as u64;
         if matches!(sqe.op, Op::MemRead | Op::MemWrite | Op::MemFill) && len > SLM_MAX_XFER {
@@ -1304,8 +1333,8 @@ impl Ssd {
     /// to consecutive destination bytes.
     async fn do_slm_copy(&self, id: usize, sqe: &Sqe) -> IoRes {
         let c = &sqe.cdw;
-        let total = c[2] as u64 | ((c[3] as u64) << 32);
-        let dst = c[10] as u64 | ((c[11] as u64) << 32);
+        let total = u64::from(c[2]) | (u64::from(c[3]) << 32);
+        let dst = u64::from(c[10]) | (u64::from(c[11]) << 32);
         let nr = (c[12] & 0xFF) as usize + 1;
         let desfmt = (c[12] >> 8) & 0xF;
         if SLM_COPY_FORMATS & (1 << desfmt) == 0 || desfmt != 4 || total == 0 || total % 4 != 0 || dst % 4 != 0 {
@@ -1327,10 +1356,10 @@ impl Ssd {
             if snsid != NSID_SLM {
                 return fail(NvmeStatus::INCOMPATIBLE_NS_OR_FORMAT);
             }
-            if nbyte == 0 || nbyte % 4 != 0 || saddr % 4 != 0 || saddr + nbyte as u64 > SLM_SIZE as u64 {
+            if nbyte == 0 || nbyte % 4 != 0 || saddr % 4 != 0 || saddr + u64::from(nbyte) > SLM_SIZE as u64 {
                 return fail(NvmeStatus::INVALID_FIELD);
             }
-            sum += nbyte as u64;
+            sum += u64::from(nbyte);
             src.push((saddr, nbyte as usize));
         }
         drop(m);
@@ -1346,7 +1375,7 @@ impl Ssd {
             let mut slm = self.nvme.cs.slm.borrow_mut();
             // the destination overlaps no source (checked above), so the ranges can be copied one after the other
             let mut at = dst as usize;
-            for &(s, n) in src.iter() {
+            for &(s, n) in &src {
                 slm.copy_within(s as usize..s as usize + n, at);
                 at += n;
             }
@@ -1364,7 +1393,7 @@ impl Ssd {
 // ---------------------------------------------------------------------------
 
 /// Memory ranges for Execute Program.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum RangeSel<'a> {
     /// A Memory Range Set created earlier (RSID).
     Set(u16),
@@ -1388,6 +1417,7 @@ impl Ssd {
 
     /// Build the Execute Program data buffer: range list followed by program data.
     /// Returns `(rsid, numr, buffer)`.
+    #[must_use]
     pub fn build_exec_buffer(sel: RangeSel<'_>, data: &[u8]) -> (u16, u32, Vec<u8>) {
         let (rsid, descs): (u16, Vec<MemRange>) = match sel {
             RangeSel::Set(id) => (id, Vec::new()),
@@ -1499,7 +1529,7 @@ impl Ssd {
             e[8..16].copy_from_slice(&s.to_le_bytes());
             e[16..20].copy_from_slice(&n.to_le_bytes());
             buf.extend_from_slice(&e);
-            total += n as u64;
+            total += u64::from(n);
         }
         self.host_copy_in(host, &buf);
         let total = total_override.unwrap_or(total);
@@ -1534,7 +1564,7 @@ impl Ssd {
                 opcode: OP_LOAD_PROGRAM,
                 nsid: NSID_COMPUTE,
                 prp1: buf,
-                cdw10: pind as u32 | ((ptype as u32) << 16) | ((puid.is_some() as u32) << 25),
+                cdw10: u32::from(pind) | (u32::from(ptype) << 16) | (u32::from(puid.is_some()) << 25),
                 cdw11: image.len() as u32,
                 cdw12: pid as u32,
                 cdw13: (pid >> 32) as u32,
@@ -1574,7 +1604,7 @@ impl Ssd {
         let cmd = AdminCmd {
             opcode: OP_LOAD_PROGRAM,
             nsid: NSID_COMPUTE,
-            cdw10: pind as u32 | (1 << 24),
+            cdw10: u32::from(pind) | (1 << 24),
             ..Default::default()
         };
         let c = self.admin(cmd).await;
@@ -1585,7 +1615,7 @@ impl Ssd {
         let cmd = AdminCmd {
             opcode: OP_PROGRAM_ACTIVATION,
             nsid: NSID_COMPUTE,
-            cdw10: pind as u32 | (sel << 16),
+            cdw10: u32::from(pind) | (sel << 16),
             ..Default::default()
         };
         let c = self.admin(cmd).await;
@@ -1634,7 +1664,7 @@ impl Ssd {
         let cmd = AdminCmd {
             opcode: OP_MEMORY_RANGE_SET_MGMT,
             nsid: NSID_COMPUTE,
-            cdw10: 1 | ((rsid as u32) << 16),
+            cdw10: 1 | (u32::from(rsid) << 16),
             ..Default::default()
         };
         let c = self.admin(cmd).await;
@@ -1668,7 +1698,7 @@ impl Ssd {
         let buf = self.admin_buf();
         self.host_fill(buf, 4096, 0);
         let mut cmd = AdminCmd::get_log_page(LID_MEMORY_RANGE_SETS, NSID_COMPUTE, buf, 4096, true, 0);
-        cmd.cdw10 |= (rio as u32) << 8; // LSP bit 0 = RIO
+        cmd.cdw10 |= u32::from(rio) << 8; // LSP bit 0 = RIO
         let c = self.admin(cmd).await;
         if !c.status.is_success() {
             return Err(c.status);
@@ -1684,7 +1714,7 @@ impl Ssd {
     ) -> Result<(Vec<(u8, u32)>, Vec<(u8, u32)>), NvmeStatus> {
         let buf = self.admin_buf();
         let mut cmd = AdminCmd::get_log_page(LID_CMD_EFFECTS, NSID_ALL, buf, 4096, true, 0);
-        cmd.cdw14 = (csi as u32) << 24;
+        cmd.cdw14 = u32::from(csi) << 24;
         let c = self.admin(cmd).await;
         if !c.status.is_success() {
             return Err(c.status);

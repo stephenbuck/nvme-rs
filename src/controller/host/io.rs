@@ -62,7 +62,7 @@ impl Ssd {
     /// Write Zeroes (08h); `deallocate` sets DEAC.
     pub async fn write_zeroes(&self, lba: u64, n: u32, deallocate: bool) -> Status {
         let mut c = [0u32; 16];
-        c[12] = (deallocate as u32) << 25;
+        c[12] = u32::from(deallocate) << 25;
         self.execute_cdw(Op::WriteZeroes, lba, n, 0, c).await
     }
     #[cfg(feature = "host")]

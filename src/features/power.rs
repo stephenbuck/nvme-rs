@@ -76,6 +76,7 @@ pub const POWER_STATES: [PowerStateDesc; PS_COUNT] = [
 
 /// The 32 byte descriptors for Identify Controller bytes 2048.. (`PS_COUNT` of them).
 #[cfg(feature = "host")]
+#[must_use]
 pub fn build_power_state_descriptors() -> Vec<u8> {
     let mut b = vec![0u8; 32 * PS_COUNT];
     write_power_state_descriptors(&mut b);
@@ -87,7 +88,7 @@ pub fn write_power_state_descriptors(b: &mut [u8]) {
     for (i, p) in POWER_STATES.iter().enumerate() {
         let d = &mut b[i * 32..(i + 1) * 32];
         d[0..2].copy_from_slice(&p.mp_cw.to_le_bytes());
-        d[3] = (p.nops as u8) << 1; // MXPS = 0 (centiwatts), NOPS
+        d[3] = u8::from(p.nops) << 1; // MXPS = 0 (centiwatts), NOPS
         d[4..8].copy_from_slice(&p.enlat_us.to_le_bytes());
         d[8..12].copy_from_slice(&p.exlat_us.to_le_bytes());
         d[12] = p.rrt;
@@ -97,6 +98,7 @@ pub fn write_power_state_descriptors(b: &mut [u8]) {
     }
 }
 
+#[must_use]
 pub fn parse_power_state_descriptor(d: &[u8]) -> PowerStateDesc {
     PowerStateDesc {
         mp_cw: u16::from_le_bytes([d[0], d[1]]),
@@ -120,6 +122,7 @@ pub struct ApstEntry {
 }
 
 #[cfg(feature = "host")]
+#[must_use]
 pub fn build_apst_table(entries: &[ApstEntry]) -> Vec<u8> {
     let mut b = vec![0u8; APST_BYTES];
     write_apst_table(entries, &mut b);
@@ -129,12 +132,13 @@ pub fn build_apst_table(entries: &[ApstEntry]) -> Vec<u8> {
 /// The APST data structure into the zeroed buffer `b` (at least `APST_BYTES`): no heap.
 pub fn write_apst_table(entries: &[ApstEntry], b: &mut [u8]) {
     for (i, e) in entries.iter().take(APST_ENTRIES).enumerate() {
-        let v = ((e.itps as u32 & 0x1F) << 3) | ((e.itpt_ms & 0xFF_FFFF) << 8);
+        let v = ((u32::from(e.itps) & 0x1F) << 3) | ((e.itpt_ms & 0xFF_FFFF) << 8);
         b[i * 8..i * 8 + 4].copy_from_slice(&v.to_le_bytes());
     }
 }
 
 /// The APST table out of `b` as an array (no heap).
+#[must_use]
 pub fn parse_apst_array(b: &[u8]) -> [ApstEntry; APST_ENTRIES] {
     let mut t = [ApstEntry::default(); APST_ENTRIES];
     for (i, e) in t.iter_mut().enumerate() {
@@ -145,6 +149,7 @@ pub fn parse_apst_array(b: &[u8]) -> [ApstEntry; APST_ENTRIES] {
 }
 
 #[cfg(feature = "host")]
+#[must_use]
 pub fn parse_apst_table(b: &[u8]) -> Vec<ApstEntry> {
     (0..APST_ENTRIES)
         .map(|i| {
@@ -168,6 +173,7 @@ pub struct PowerStats {
     pub residency_ns: [u64; PS_COUNT],
 }
 
+#[derive(Debug)]
 pub struct PowerState {
     apste: Cell<bool>,
     table: RefCell<[ApstEntry; APST_ENTRIES]>,
@@ -187,6 +193,7 @@ pub struct PowerState {
 }
 
 impl PowerState {
+    #[must_use]
     pub fn new() -> Self {
         PowerState {
             apste: Cell::new(false),
@@ -234,7 +241,7 @@ impl PowerState {
                 if e.itps == 0 || e.itpt_ms == 0 {
                     break;
                 }
-                let at = self.since.get() + e.itpt_ms as u64 * 1_000_000;
+                let at = self.since.get() + u64::from(e.itpt_ms) * 1_000_000;
                 if at > now {
                     break;
                 }
@@ -285,7 +292,7 @@ impl Ssd {
         let d = POWER_STATES[cur as usize];
         if d.nops {
             p.wakeups.set(p.wakeups.get() + 1);
-            p.wake_us.set(p.wake_us.get() + d.exlat_us as u64);
+            p.wake_us.set(p.wake_us.get() + u64::from(d.exlat_us));
         }
         if cur != p.op_ps.get() {
             p.enter(now, p.op_ps.get());
@@ -339,7 +346,7 @@ impl Ssd {
     #[cfg(feature = "host")]
     /// Set the Power Management feature.
     pub async fn set_power_state(&self, ps: u8) -> NvmeStatus {
-        self.set_feature(FID_POWER_MGMT, ps as u32).await.status
+        self.set_feature(FID_POWER_MGMT, u32::from(ps)).await.status
     }
 
     /// The state the controller is in right now.
@@ -366,7 +373,7 @@ impl Ssd {
     pub async fn set_apst(&self, enable: bool, entries: &[ApstEntry]) -> NvmeStatus {
         let buf = self.admin_buf();
         self.host_copy_in(buf, &build_apst_table(entries));
-        let cmd = AdminCmd { prp1: buf, cdw11: enable as u32, ..AdminCmd::set_features(FID_APST, 0, false) };
+        let cmd = AdminCmd { prp1: buf, cdw11: u32::from(enable), ..AdminCmd::set_features(FID_APST, 0, false) };
         self.admin(cmd).await.status
     }
 
@@ -444,7 +451,7 @@ impl Ssd {
             })
             .await;
         match r {
-            Ok(()) => (NvmeStatus::SUCCESS, en as u32),
+            Ok(()) => (NvmeStatus::SUCCESS, u32::from(en)),
             Err(s) => (s, 0),
         }
     }

@@ -14,6 +14,7 @@ use core::task::Poll;
 
 use embassy_sync::waitqueue::MultiWakerRegistration;
 
+#[derive(Debug)]
 pub struct FifoLock {
     next: Cell<u32>,
     serving: Cell<u32>,
@@ -27,6 +28,7 @@ impl Default for FifoLock {
 }
 
 impl FifoLock {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             next: Cell::new(0),
@@ -52,6 +54,7 @@ impl FifoLock {
     }
 }
 
+#[derive(Debug)]
 pub struct FifoGuard<'a> {
     lock: &'a FifoLock,
 }

@@ -143,28 +143,34 @@ const _: () = {
 
 impl SqeWire {
     /// A command with its opcode, command identifier and namespace; everything else zero.
+    #[must_use]
     pub fn new(opc: u8, cid: u16, nsid: u32) -> Self {
         Self { opc, cid: cid.into(), nsid: nsid.into(), ..Default::default() }
     }
     /// An entry from its 64 bytes (as a Fabrics capsule carries it).
+    #[must_use]
     pub fn from_array(b: &[u8; 64]) -> Self {
         zerocopy::transmute!(*b)
     }
     /// The 64 bytes.
+    #[must_use]
     pub fn to_array(self) -> [u8; 64] {
         zerocopy::transmute!(self)
     }
     /// A view of an entry in place.
+    #[must_use]
     pub fn view(b: &[u8; 64]) -> &Self {
         // a [u8; 64] always is one (size and alignment 1 are asserted above)
         Self::ref_from_bytes(b).unwrap_or_else(|_| unreachable!())
     }
     /// Command dword `i` (0-15) in the numbering of the specification.
+    #[must_use]
     pub fn cdw(&self, i: usize) -> u32 {
         let b = self.as_bytes();
         u32::from_le_bytes([b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]])
     }
     /// Fabrics command type (byte 4).
+    #[must_use]
     pub fn fctype(&self) -> u8 {
         self.nsid.get() as u8
     }
@@ -179,6 +185,7 @@ impl SqeWire {
 
 impl CqeWire {
     /// A completion: result dwords, SQ head and id, command id and the status field (DNR | SCT | SC; phase 0).
+    #[must_use]
     pub fn new(dw0: u32, dw1: u32, sqhd: u16, sqid: u16, cid: u16, status_field: u16) -> Self {
         Self { dw0: dw0.into(), dw1: dw1.into(), sqhd: sqhd.into(), sqid: sqid.into(), cid: cid.into(), status: status_field.into() }
     }

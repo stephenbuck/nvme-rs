@@ -79,17 +79,20 @@ fn sqe_auth(fctype: u8, cid: u16, len: u32, in_capsule: bool) -> [u8; 64] {
 
 /// Authentication Send of `len` bytes.
 #[cfg(feature = "host")]
+#[must_use]
 pub fn sqe_auth_send(cid: u16, len: u32, in_capsule: bool) -> [u8; 64] {
     sqe_auth(super::auth::FC_AUTH_SEND, cid, len, in_capsule)
 }
 
 /// Authentication Receive with room for `len` bytes.
 #[cfg(feature = "host")]
+#[must_use]
 pub fn sqe_auth_recv(cid: u16, len: u32) -> [u8; 64] {
     sqe_auth(super::auth::FC_AUTH_RECEIVE, cid, len, false)
 }
 
 #[cfg(feature = "host")]
+#[must_use]
 pub fn sqe_connect(cid: u16, qid: u16, sqsize: u16, kato: u32) -> [u8; 64] {
     let mut s = fabrics(FC_CONNECT, cid);
     set_sgl(&mut s, 1024, true);
@@ -100,6 +103,7 @@ pub fn sqe_connect(cid: u16, qid: u16, sqsize: u16, kato: u32) -> [u8; 64] {
 }
 
 #[cfg(feature = "host")]
+#[must_use]
 pub fn connect_data(hostid: [u8; 16], cntlid: u16, subnqn: &str, hostnqn: &str) -> Vec<u8> {
     let mut d = vec![0u8; 1024];
     d[0..16].copy_from_slice(&hostid);
@@ -110,6 +114,7 @@ pub fn connect_data(hostid: [u8; 16], cntlid: u16, subnqn: &str, hostnqn: &str) 
 }
 
 #[cfg(feature = "host")]
+#[must_use]
 pub fn sqe_prop_get(cid: u16, ofst: u32, eight: bool) -> [u8; 64] {
     let mut s = fabrics(FC_PROPERTY_GET, cid);
     s.cdw10[0] = u32::from(eight).into(); // ATTRIB: size
@@ -118,6 +123,7 @@ pub fn sqe_prop_get(cid: u16, ofst: u32, eight: bool) -> [u8; 64] {
 }
 
 #[cfg(feature = "host")]
+#[must_use]
 pub fn sqe_prop_set(cid: u16, ofst: u32, value: u32) -> [u8; 64] {
     let mut s = fabrics(FC_PROPERTY_SET, cid);
     s.cdw10[2] = ofst.into();
@@ -126,12 +132,14 @@ pub fn sqe_prop_set(cid: u16, ofst: u32, value: u32) -> [u8; 64] {
 }
 
 #[cfg(feature = "host")]
+#[must_use]
 pub fn sqe_disconnect(cid: u16) -> [u8; 64] {
     fabrics(FC_DISCONNECT, cid).to_array()
 }
 
 #[cfg(feature = "host")]
 /// An admin command with `len` bytes of data (0 = none), data in or out by the opcode's direction bits.
+#[must_use]
 pub fn sqe_admin(opcode: u8, cid: u16, nsid: u32, cdw10: u32, cdw11: u32, len: u32, in_capsule: bool) -> [u8; 64] {
     let mut s = SqeWire::new(opcode, cid, nsid);
     if len > 0 {
@@ -144,6 +152,7 @@ pub fn sqe_admin(opcode: u8, cid: u16, nsid: u32, cdw10: u32, cdw11: u32, len: u
 
 #[cfg(feature = "host")]
 /// An NVM command: SLBA, NLB (0's based) and `len` data bytes.
+#[must_use]
 pub fn sqe_nvm(opcode: u8, cid: u16, nsid: u32, slba: u64, nlb0: u16, len: u32, in_capsule: bool) -> [u8; 64] {
     let mut s = SqeWire::new(opcode, cid, nsid);
     if len > 0 {
@@ -162,8 +171,8 @@ impl Ssd {
         let (size8, ofst) = (w.cdw10[0].get() & 7 == 1, w.cdw10[2].get());
         match (ofst, size8) {
             (REG_CAP, true) => (NvmeStatus::SUCCESS, self.reg_read64(REG_CAP)),
-            (REG_CAP, false) => (NvmeStatus::SUCCESS, self.reg_read32(REG_CAP) as u64),
-            (REG_VS, false) | (REG_CC, false) | (REG_CSTS, false) | (REG_NSSR, false) => (NvmeStatus::SUCCESS, self.reg_read32(ofst) as u64),
+            (REG_CAP, false) => (NvmeStatus::SUCCESS, u64::from(self.reg_read32(REG_CAP))),
+            (REG_VS | REG_CC | REG_CSTS | REG_NSSR, false) => (NvmeStatus::SUCCESS, u64::from(self.reg_read32(ofst))),
             _ => (NvmeStatus::INVALID_FIELD, 0),
         }
     }
@@ -176,7 +185,7 @@ impl Ssd {
         for (i, w) in cdw.iter_mut().enumerate() {
             *w = le32(sqe, i * 4);
         }
-        let slba = cdw[10] as u64 | (cdw[11] as u64) << 32;
+        let slba = u64::from(cdw[10]) | u64::from(cdw[11]) << 32;
         let nlb = (cdw[12] & 0xFFFF) + 1;
         let want_len = nlb as usize * PAGE_SIZE;
         let run = |op: Op, lba: u64, n: u32, addr: u64| {

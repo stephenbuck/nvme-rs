@@ -45,6 +45,7 @@ const _: () = {
 };
 
 impl DsmRange {
+    #[must_use]
     pub fn to_le_bytes(&self) -> [u8; 16] {
         let mut b = [0u8; 16];
         b[0..4].copy_from_slice(&self.attrs.to_le_bytes());
@@ -52,6 +53,7 @@ impl DsmRange {
         b[8..16].copy_from_slice(&self.slba.to_le_bytes());
         b
     }
+    #[must_use]
     pub fn from_le_bytes(b: &[u8]) -> Self {
         Self { attrs: get_u32(b, 0), nlb: get_u32(b, 4), slba: get_u64(b, 8) }
     }
@@ -64,12 +66,12 @@ impl Ssd {
     pub(crate) async fn do_write_unc(&self, sqe: &Sqe) -> (Status, u64) {
         let mut ftl = self.ftl.lock().await;
         let mut p = self.fw.poison.borrow_mut();
-        for i in 0..sqe.nblocks as u64 {
+        for i in 0..u64::from(sqe.nblocks) {
             let lba = (sqe.lba + i) as u32;
             ftl.trim(lba); // the old data is gone
             p.insert(lba);
         }
-        self.fw.md_drop(sqe.lba, sqe.nblocks as u64);
+        self.fw.md_drop(sqe.lba, u64::from(sqe.nblocks));
         drop(p);
         drop(ftl);
         self.lba_status_changed();
@@ -78,7 +80,7 @@ impl Ssd {
 
     /// Write Zeroes.  CDW12 bit 25 (DEAC): deallocate instead of programming zeros (they read as zeros).
     pub(crate) async fn do_write_zeroes(&self, sqe: &Sqe) -> (Status, u64) {
-        let n = sqe.nblocks as u64;
+        let n = u64::from(sqe.nblocks);
         let now = now_ns();
         if sqe.cdw[12] & (1 << 25) != 0 {
             let mut ftl = self.ftl.lock().await;
@@ -133,7 +135,7 @@ impl Ssd {
         let (mut ready, mut status) = (now, Status::Success);
         let fmt = self.ns_fmt(sqe.nsid);
         let so = scratch_off(id);
-        for i in 0..sqe.nblocks as u64 {
+        for i in 0..u64::from(sqe.nblocks) {
             // the block is read into this worker's scratch page in controller DRAM (no heap buffer)
             let r = self.media_block_dev((sqe.lba + i) as u32, now, so).await;
             match r {
@@ -248,14 +250,14 @@ impl Ssd {
             let mem = self.mem.borrow();
             for r in 0..nr {
                 let DsmRange { nlb, slba, .. } = DsmRange::from_le_bytes(&mem.dev[self.buf_off(id) + r * 16..self.buf_off(id) + r * 16 + 16]);
-                let n = nlb as u64;
+                let n = u64::from(nlb);
                 if slba > size || n > size - slba {
                     return (Status::InvalidField, 0);
                 }
                 total += n;
             }
         }
-        sqe.nblocks = total.min(u32::MAX as u64) as u32; // for the statistics
+        sqe.nblocks = total.min(u64::from(u32::MAX)) as u32; // for the statistics
         if sqe.cdw[11] & 4 == 0 || total == 0 {
             return (Status::Success, now_ns());
         }
@@ -263,7 +265,7 @@ impl Ssd {
             let (n, slba) = {
                 let mem = self.mem.borrow();
                 let d = DsmRange::from_le_bytes(&mem.dev[self.buf_off(id) + r * 16..self.buf_off(id) + r * 16 + 16]);
-                (d.nlb as u64, base + d.slba)
+                (u64::from(d.nlb), base + d.slba)
             };
             if n == 0 {
                 continue;

@@ -70,7 +70,7 @@ impl Scope {
         self.lim.iops != 0 || self.lim.kib_s != 0
     }
     fn tau(&self) -> u64 {
-        self.lim.burst_us as u64 * 1000
+        u64::from(self.lim.burst_us) * 1000
     }
     /// Earliest time a command of `bytes` bytes may go (not changing anything).
     fn release(&self, now: u64, bytes: u64) -> u64 {
@@ -85,11 +85,11 @@ impl Scope {
     }
     fn pay(&mut self, at: u64, bytes: u64) {
         if self.lim.iops != 0 {
-            self.ops.tat = self.ops.tat.max(at) + 1_000_000_000 / self.lim.iops as u64;
+            self.ops.tat = self.ops.tat.max(at) + 1_000_000_000 / u64::from(self.lim.iops);
         }
         if self.lim.kib_s != 0 && bytes != 0 {
             // bytes / (KiB/s * 1024) seconds
-            self.bytes.tat = self.bytes.tat.max(at) + bytes * 1_000_000_000 / (self.lim.kib_s as u64 * 1024);
+            self.bytes.tat = self.bytes.tat.max(at) + bytes * 1_000_000_000 / (u64::from(self.lim.kib_s) * 1024);
         }
     }
 }
@@ -99,7 +99,14 @@ pub struct RateState {
     ns: RefCell<BTreeMap<u32, Scope>>,
 }
 
+impl core::fmt::Debug for RateState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RateState").finish_non_exhaustive()
+    }
+}
+
 impl RateState {
+    #[must_use]
     pub fn new() -> Self {
         RateState { global: Cell::new(Scope::default()), ns: RefCell::new(BTreeMap::new()) }
     }
@@ -169,7 +176,7 @@ impl Default for RateState {
 /// (counts as a command, bytes of data) for an I/O command.
 fn cost(sqe: &Sqe) -> Option<u64> {
     match sqe.op {
-        Op::Read | Op::Write | Op::Compare | Op::Verify => Some(sqe.nblocks as u64 * crate::config::PAGE_SIZE as u64),
+        Op::Read | Op::Write | Op::Compare | Op::Verify => Some(u64::from(sqe.nblocks) * crate::config::PAGE_SIZE as u64),
         Op::WriteZeroes | Op::WriteUncorrectable | Op::Trim | Op::Dsm | Op::Copy => Some(0),
         _ => None,
     }

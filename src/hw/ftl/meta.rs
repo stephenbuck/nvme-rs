@@ -230,7 +230,7 @@ impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
             let ppn = (gb * PAGES_PER_BLOCK + next) as u32;
             let seq = self.seq_counter;
             self.seq_counter += 1;
-            let st = self.nand.program(ppn, page, META_LBA + kind as u32, seq).await;
+            let st = self.nand.program(ppn, page, META_LBA + u32::from(kind), seq).await;
             self.meta.wp = if next + 1 >= PAGES_PER_BLOCK { None } else { Some((gb, next + 1)) };
             if st == NandStatus::Ok {
                 return Ok(());

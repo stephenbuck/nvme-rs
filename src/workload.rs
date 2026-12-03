@@ -68,7 +68,7 @@ async fn slot_loop(ssd: &Ssd, cfg: &WlCfg, bufs: &[u64], sh: &Shared, slot: usiz
     if slot >= cfg.qd as usize {
         return; // unused slot
     }
-    let nb = cfg.nblocks as u64;
+    let nb = u64::from(cfg.nblocks);
     while sh.issued.get() < cfg.total {
         sh.issued.set(sh.issued.get() + 1);
         let lba = if cfg.random {
@@ -113,7 +113,7 @@ pub async fn run(ssd: &Ssd, cfg: &WlCfg) -> WlResult {
     let mut r = WlResult {
         cmds: completed,
         errors: sh.errors.get(),
-        bytes: completed * cfg.nblocks as u64 * PAGE_SIZE as u64,
+        bytes: completed * u64::from(cfg.nblocks) * PAGE_SIZE as u64,
         elapsed_ns: now_ns() - t0,
         mbps: 0.0,
         iops: 0.0,

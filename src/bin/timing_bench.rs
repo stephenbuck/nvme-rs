@@ -81,9 +81,9 @@ fn read_pdu(s: &mut TcpStream) -> Vec<u8> {
 }
 
 fn exec(s: &mut TcpStream, sqe: &[u8; 64], data: &[u8]) -> u16 {
-    s.write_all(&capsule(sqe, data, false, false)).unwrap();
+    s.write_all(&capsule(sqe, data, Digests::NONE)).unwrap();
     loop {
-        for p in parse_pdus(&read_pdu(s), false, false).unwrap() {
+        for p in parse_pdus(&read_pdu(s), Digests::NONE).unwrap() {
             if let Pdu::Resp { status, .. } = p {
                 return status;
             }
@@ -95,7 +95,7 @@ fn connect_queue(addr: std::net::SocketAddr, qid: u16) -> TcpStream {
     let mut s = TcpStream::connect(addr).unwrap();
     s.set_nodelay(true).unwrap();
     s.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
-    s.write_all(&ic_req(false, false, 3)).unwrap();
+    s.write_all(&ic_req(Digests::NONE, 3)).unwrap();
     let _ = read_pdu(&mut s);
     let d = connect_data([9; 16], if qid == 0 { 0xFFFF } else { 0 }, SUBNQN, HOST);
     assert_eq!(exec(&mut s, &sqe_connect(0, qid, if qid == 0 { 7 } else { 15 }, 0), &d), 0, "connect qid {qid}");

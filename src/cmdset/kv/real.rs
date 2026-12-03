@@ -57,8 +57,10 @@ const _: () = assert!(KV_LIMITS.max_key_len >= 1, "a KV backend must take keys o
 pub type Key = Vec<u8>;
 
 /// What the controller hands to the next power cycle: whatever the backend keeps outside the flash.
+#[derive(Debug)]
 pub struct KvPersist(<Backend as KvBackend>::Persist);
 
+#[derive(Debug)]
 pub struct KvState {
     /// The store.
     be: Backend,
@@ -75,15 +77,16 @@ impl Default for KvState {
 }
 
 impl KvState {
+    #[must_use]
     pub fn new() -> Self {
         KvState { be: Backend::new(), ednek: Cell::new(false), host_buf: Cell::new(None) }
     }
     // `Persist` is `()` for the backends that keep nothing outside the flash (nand, the stub): clippy's unit_arg then fires on generic code.
-    #[allow(clippy::unit_arg)]
+    #[allow(clippy::unit_arg)] // `Persist` is `()` for some backends: the call is the same for all
     pub fn into_persist(self) -> KvPersist {
         KvPersist(self.be.into_persist())
     }
-    #[allow(clippy::unit_arg)]
+    #[allow(clippy::unit_arg)] // `Persist` is `()` for some backends: the call is the same for all
     pub fn restore(&self, p: KvPersist) {
         self.be.restore(p.0);
     }
@@ -144,6 +147,7 @@ pub struct KvIdNs {
     pub formats: Vec<KvFormat>,
 }
 
+#[must_use]
 pub fn kv_format0() -> KvFormat {
     KvFormat {
         max_key_len: KV_LIMITS.max_key_len as u16,
@@ -158,6 +162,7 @@ pub fn kv_format0() -> KvFormat {
 
 #[cfg(feature = "host")]
 /// Identify Namespace data structure of the KV command set (CNS 05h, CSI 01h).
+#[must_use]
 pub fn build_kv_identify_namespace(nuse: u64) -> Vec<u8> {
     let mut v = alloc::vec![0u8; 4096];
     write_kv_identify_namespace(nuse, &mut v);
@@ -186,6 +191,7 @@ pub fn write_kv_identify_namespace_of(cap: u64, gen: u32, nuse: u64, out: &mut [
 
 
 #[cfg(feature = "host")]
+#[must_use]
 pub fn parse_kv_identify_namespace(b: &[u8]) -> KvIdNs {
     let n = b[25] as usize + 1;
     let formats = (0..n.min(16))
@@ -205,6 +211,7 @@ pub fn parse_kv_identify_namespace(b: &[u8]) -> KvIdNs {
 #[cfg(feature = "host")]
 /// List data: number of returned keys (u32), then per key its length (u16), the
 /// key, and padding to a 4-byte boundary.
+#[must_use]
 pub fn build_kv_list(keys: &[&[u8]]) -> Vec<u8> {
     let mut b = alloc::vec![0u8; 4];
     put_u32(&mut b, 0, keys.len() as u32);
@@ -219,6 +226,7 @@ pub fn build_kv_list(keys: &[&[u8]]) -> Vec<u8> {
 }
 
 #[cfg(feature = "host")]
+#[must_use]
 pub fn parse_kv_list(b: &[u8]) -> Vec<Key> {
     let n = get_u32(b, 0) as usize;
     let mut o = 4;
@@ -233,6 +241,7 @@ pub fn parse_kv_list(b: &[u8]) -> Vec<Key> {
 
 /// Command dwords of a KV command: key in CDW2-3 / CDW14-15 (little endian,
 /// byte 0 first), key length in CDW11 bits 7:0.
+#[must_use]
 pub fn kv_cdw(key: &[u8], cdw10: u32, cdw11_hi: u32) -> [u32; 16] {
     let mut k = [0u8; 16];
     let n = key.len().min(16);
@@ -472,7 +481,7 @@ impl Ssd {
             return (NvmeStatus::INVALID_NAMESPACE, 0);
         }
         match (cmd.cdw10 >> 8) & 7 {
-            0 => (NvmeStatus::SUCCESS, self.nvme.kv.ednek() as u32),
+            0 => (NvmeStatus::SUCCESS, u32::from(self.nvme.kv.ednek())),
             1 => (NvmeStatus::SUCCESS, 0),
             _ => (NvmeStatus::INVALID_FIELD, 0),
         }
@@ -592,7 +601,7 @@ impl Ssd {
     #[cfg(feature = "host")]
     /// Set the Key Value Configuration feature (EDNEK).
     pub async fn kv_set_ednek(&self, on: bool) -> Result<(), NvmeStatus> {
-        let mut cmd = AdminCmd::set_features(FID_KV_CONFIG, on as u32, false);
+        let mut cmd = AdminCmd::set_features(FID_KV_CONFIG, u32::from(on), false);
         cmd.nsid = NSID_KV;
         let c = self.admin(cmd).await;
         if c.status.is_success() { Ok(()) } else { Err(c.status) }

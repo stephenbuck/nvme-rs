@@ -10,7 +10,7 @@ pub mod virt {
     use crate::system::Ssd;
     use core::convert::Infallible;
 
-    #[derive(Default)]
+    #[derive(Default, Debug)]
     pub struct VirtState;
     impl VirtState {
         pub fn new() -> Self {
@@ -39,7 +39,7 @@ pub mod sriov {
     //! Stand-in for the compiled-out `virt` feature: the SR-IOV capability does not exist.
     use crate::system::Ssd;
 
-    #[derive(Default)]
+    #[derive(Default, Debug)]
     pub struct SrIovState;
     impl SrIovState {
         pub fn new() -> Self {
@@ -64,7 +64,7 @@ pub mod migrate {
     use crate::nvme::*;
     use crate::system::Ssd;
 
-    #[derive(Default)]
+    #[derive(Default, Debug)]
     pub struct MigState;
     impl MigState {
         pub fn new() -> Self {

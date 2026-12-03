@@ -147,6 +147,7 @@ pub struct RsvNotification {
 const RSV_NS_SLOTS: usize = 9;
 
 /// Reservation state per namespace, in a fixed table indexed by NSID (no heap).
+#[derive(Debug)]
 pub struct RsvTable(Box<[Option<NsRsv>; RSV_NS_SLOTS]>);
 
 impl RsvTable {
@@ -218,7 +219,14 @@ pub struct RsvState {
     aborted: RefCell<[(u64, u32, u128); ABORT_RING]>,
 }
 
+impl core::fmt::Debug for RsvState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RsvState").finish_non_exhaustive()
+    }
+}
+
 impl RsvState {
+    #[must_use]
     pub fn new() -> Self {
         RsvState {
             ns: RefCell::new(RsvTable::new()),
@@ -597,7 +605,7 @@ impl Ssd {
                 if cmd.nsid == 0 || cmd.nsid == NSID_ALL || self.ns_io(cmd.nsid).is_none() {
                     return (NvmeStatus::INVALID_NAMESPACE, 0);
                 }
-                (NvmeStatus::SUCCESS, r.ns.borrow().get(&cmd.nsid).map_or(0, |n| n.ptpl as u32))
+                (NvmeStatus::SUCCESS, r.ns.borrow().get(&cmd.nsid).map_or(0, |n| u32::from(n.ptpl)))
             }
         }
     }
@@ -784,7 +792,7 @@ impl Ssd {
                 n.holder = if is_ar(rtype) { None } else { Some(host) };
                 r.bump(|s| {
                     s.preempts += 1;
-                    s.aborts += (act == 2) as u64;
+                    s.aborts += u64::from(act == 2);
                 });
             }
             n.gen = n.gen.wrapping_add(1);
@@ -848,7 +856,7 @@ impl Ssd {
     async fn rsv_do_report(&self, id: usize, sqe: &Sqe, _host: u128) -> (Status, u64) {
         let now = crate::time::now_ns();
         let ext = sqe.cdw[11] & 1 != 0;
-        let want = (sqe.cdw[10] as u64 + 1) * 4;
+        let want = (u64::from(sqe.cdw[10]) + 1) * 4;
         if want > PAGE_SIZE as u64 {
             return (Status::Other(NvmeStatus::INVALID_FIELD), now);
         }
@@ -872,12 +880,12 @@ impl Ssd {
             b[0..4].copy_from_slice(&n.gen.to_le_bytes());
             b[4] = n.rtype;
             b[5..7].copy_from_slice(&(n.regs.len() as u16).to_le_bytes());
-            b[9] = n.ptpl as u8;
+            b[9] = u8::from(n.ptpl);
             for (i, g) in n.regs.iter().enumerate() {
                 let o = hdr + i * esz;
                 // CNTLID (bytes o..o+2), RCSTS bit 0, then the key and the host id
                 b[o..o + 2].copy_from_slice(&g.cntlid.to_le_bytes());
-                b[o + 2] = n.holds(g.hostid) as u8;
+                b[o + 2] = u8::from(n.holds(g.hostid));
                 if ext {
                     b[o + 8..o + 16].copy_from_slice(&g.key.to_le_bytes());
                     b[o + 16..o + 32].copy_from_slice(&g.hostid.to_le_bytes());
@@ -949,7 +957,7 @@ impl Ssd {
         let mut d = [0u8; 16];
         d[0..8].copy_from_slice(&crkey.to_le_bytes());
         d[8..16].copy_from_slice(&nrkey.to_le_bytes());
-        self.rsv_cmd(qid, Op::RsvRegister, nsid, action as u32 | (iekey as u32) << 3 | (cptpl as u32) << 30, 0, &d).await
+        self.rsv_cmd(qid, Op::RsvRegister, nsid, u32::from(action) | u32::from(iekey) << 3 | u32::from(cptpl) << 30, 0, &d).await
     }
 
     /// Reservation Acquire.  `action`: 0 acquire, 1 preempt, 2 preempt and abort.
@@ -958,12 +966,12 @@ impl Ssd {
         let mut d = [0u8; 16];
         d[0..8].copy_from_slice(&crkey.to_le_bytes());
         d[8..16].copy_from_slice(&prkey.to_le_bytes());
-        self.rsv_cmd(qid, Op::RsvAcquire, nsid, action as u32 | (iekey as u32) << 3 | (rtype as u32) << 8, 0, &d).await
+        self.rsv_cmd(qid, Op::RsvAcquire, nsid, u32::from(action) | u32::from(iekey) << 3 | u32::from(rtype) << 8, 0, &d).await
     }
 
     /// Reservation Release.  `action`: 0 release, 1 clear.
     pub async fn rsv_release(&self, qid: u16, nsid: u32, action: u8, rtype: u8, iekey: bool, crkey: u64) -> Status {
-        self.rsv_cmd(qid, Op::RsvRelease, nsid, action as u32 | (iekey as u32) << 3 | (rtype as u32) << 8, 0, &crkey.to_le_bytes()).await
+        self.rsv_cmd(qid, Op::RsvRelease, nsid, u32::from(action) | u32::from(iekey) << 3 | u32::from(rtype) << 8, 0, &crkey.to_le_bytes()).await
     }
 
     #[cfg(feature = "host")]
@@ -973,7 +981,7 @@ impl Ssd {
         self.host_fill(buf, PAGE_SIZE, 0);
         let mut c = [0u32; 16];
         c[10] = (PAGE_SIZE / 4 - 1) as u32;
-        c[11] = extended as u32;
+        c[11] = u32::from(extended);
         let st = loop {
             match self.submit_raw(qid, Op::RsvReport, nsid, 0, 0, buf, c) {
                 Ok(t) => break self.wait(t).await.status,
@@ -996,7 +1004,7 @@ impl Ssd {
             let (hostid, rkey) = if extended {
                 (crate::util::bytes::get_u128(&b, o + 16), le64(&b, o + 8))
             } else {
-                (le64(&b, o + 8) as u128, le64(&b, o + 16))
+                (u128::from(le64(&b, o + 8)), le64(&b, o + 16))
             };
             entries.push(RsvReportEntry { cntlid: u16::from_le_bytes([b[o], b[o + 1]]), holds: b[o + 2] & 1 != 0, hostid, rkey });
         }
@@ -1009,7 +1017,7 @@ impl Ssd {
     pub async fn set_host_id(&self, id: u128, wide: bool) -> NvmeStatus {
         let buf = self.admin_buf();
         self.host_copy_in(buf, &id.to_le_bytes());
-        let cmd = AdminCmd { prp1: buf, ..AdminCmd::set_features(FID_HOST_ID, wide as u32, false) };
+        let cmd = AdminCmd { prp1: buf, ..AdminCmd::set_features(FID_HOST_ID, u32::from(wide), false) };
         self.admin(cmd).await.status
     }
 
@@ -1022,7 +1030,7 @@ impl Ssd {
     #[cfg(feature = "host")]
     /// Set Features 83h for namespace `nsid`.
     pub async fn set_rsv_persistence(&self, nsid: u32, ptpl: bool) -> NvmeStatus {
-        let cmd = AdminCmd { nsid, ..AdminCmd::set_features(FID_RSV_PERSIST, ptpl as u32, false) };
+        let cmd = AdminCmd { nsid, ..AdminCmd::set_features(FID_RSV_PERSIST, u32::from(ptpl), false) };
         self.admin(cmd).await.status
     }
 

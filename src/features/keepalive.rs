@@ -28,6 +28,7 @@ pub const FID_KATO: u8 = 0x0F;
 /// Granularity of KATO in milliseconds (Identify Controller `KAS` = 1: units of 100 ms).
 pub const KATO_GRANULARITY_MS: u32 = 100;
 
+#[derive(Debug)]
 pub struct KaState {
     kato_ms: Cell<u32>,
     /// 0 = timer stopped.
@@ -37,6 +38,7 @@ pub struct KaState {
 }
 
 impl KaState {
+    #[must_use]
     pub fn new() -> Self {
         KaState { kato_ms: Cell::new(0), deadline: Cell::new(0), expirations: Cell::new(0), received: Cell::new(0) }
     }
@@ -64,7 +66,7 @@ impl KaState {
 
     fn restart(&self) {
         let k = self.kato_ms.get();
-        self.deadline.set(if k == 0 { 0 } else { now_ns() + k as u64 * 1_000_000 });
+        self.deadline.set(if k == 0 { 0 } else { now_ns() + u64::from(k) * 1_000_000 });
     }
 }
 

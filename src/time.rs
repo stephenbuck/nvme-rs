@@ -10,6 +10,7 @@
 use embassy_time::{Instant, Timer};
 
 /// Current time in nanoseconds (always a multiple of 1000).
+#[must_use]
 pub fn now_ns() -> u64 {
     Instant::now().as_micros() * 1000
 }

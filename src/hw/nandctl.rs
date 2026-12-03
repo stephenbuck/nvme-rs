@@ -36,6 +36,7 @@ const MAGIC_REC: u32 = 0x4F4F_4231; // "OOB1"
 const SPARE_USED_MAX: usize = REC + CW * 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CtlError {
     /// The read ID is not a part this firmware has a profile for, or the dies disagree.
     UnknownPart,
@@ -44,6 +45,19 @@ pub enum CtlError {
     /// The chip cannot show its stored pages, so the controller cannot rebuild its map of the spare areas.
     NoMirror,
 }
+
+impl core::fmt::Display for CtlError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            CtlError::UnknownPart => f.write_str("unknown NAND part, or the dies disagree"),
+            CtlError::ParameterPage => f.write_str("NAND parameter page missing, corrupt or unusable"),
+            CtlError::NoMirror => f.write_str("the chip cannot show its stored pages"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for CtlError {}
 
 /// Counters of the controller's own work.
 #[derive(Clone, Copy, Default, Debug)]
@@ -58,6 +72,7 @@ pub struct CtlStats {
 }
 
 /// One page of a cache-program or multi-plane request.
+#[derive(Debug)]
 pub struct PageOp<'a> {
     pub ppn: u32,
     pub data: &'a [u8],
@@ -65,6 +80,7 @@ pub struct PageOp<'a> {
     pub seq: u64,
 }
 
+#[derive(Debug)]
 pub struct NandCtl<C: NandChip> {
     chips: Vec<C>,
     prof: Profile,
@@ -145,7 +161,7 @@ impl<C: NandChip> NandCtl<C> {
     pub fn attach(mut chips: Vec<C>) -> Result<Self, CtlError> {
         assert_eq!(chips.len(), NUM_DIES);
         let mut prof: Option<Profile> = None;
-        for chip in chips.iter_mut() {
+        for chip in &mut chips {
             chip.cmd(C_RESET);
             chip.cmd(C_READ_ID);
             chip.addr(&[0x00]);
@@ -225,6 +241,7 @@ impl<C: NandChip> NandCtl<C> {
         Ok(s)
     }
 
+    #[must_use]
     pub fn profile(&self) -> &Profile {
         &self.prof
     }
@@ -233,11 +250,13 @@ impl<C: NandChip> NandCtl<C> {
         &mut self.chips[die]
     }
 
+    #[must_use]
     pub fn into_chips(self) -> Vec<C> {
         self.chips
     }
 
     /// The controller's own counters.
+    #[must_use]
     pub fn ctl_stats(&self) -> CtlStats {
         self.c
     }
@@ -412,13 +431,13 @@ impl<C: NandChip> NandCtl<C> {
             match self.decode(&mut rb) {
                 Some((bits, total, erased)) => {
                     if attempt > 0 {
-                        self.stats.read_retries += attempt as u64;
+                        self.stats.read_retries += u64::from(attempt);
                         self.c.retry_success += 1;
                         self.learned[gb] = level;
                     }
                     if bits > 0 && !erased {
                         self.stats.ecc_corrected_pages += 1;
-                        self.stats.ecc_corrected_bits += total as u64;
+                        self.stats.ecc_corrected_bits += u64::from(total);
                     }
                     result = Some(bits);
                     break;
@@ -432,7 +451,7 @@ impl<C: NandChip> NandCtl<C> {
                 ReadResult { status: NandStatus::Ok, corrected_bits: bits }
             }
             None => {
-                self.stats.read_retries += levels as u64 - 1;
+                self.stats.read_retries += u64::from(levels) - 1;
                 self.stats.uncorrectable += 1;
                 buf[..PAGE_SIZE].fill(0);
                 ReadResult { status: NandStatus::Uncorrectable, corrected_bits: 0 }
@@ -684,7 +703,7 @@ impl<C: NandChip> NandCtl<C> {
     }
 }
 
-#[allow(async_fn_in_trait)]
+#[allow(async_fn_in_trait)] // no Send bound wanted: the firmware runs on one single-threaded executor
 impl<C: NandChip> NandDriver for NandCtl<C> {
     fn kind(&self) -> &'static str {
         "flash controller over raw NAND chips (BCH ECC, read retry)"
@@ -735,7 +754,7 @@ impl<C: NandChip> NandDriver for NandCtl<C> {
 
     fn power_cut(&mut self) -> PowerCutReport {
         let mut r = PowerCutReport::default();
-        for c in self.chips.iter_mut() {
+        for c in &mut self.chips {
             let (tp, rp, te) = c.power_cut();
             r.torn_programs += tp;
             r.reverted_programs += rp;
@@ -783,7 +802,7 @@ impl<C: NandChip> NandDriver for NandCtl<C> {
     }
 
     fn set_endurance(&mut self, pe_cycles: u32) {
-        for c in self.chips.iter_mut() {
+        for c in &mut self.chips {
             c.set_endurance(pe_cycles);
         }
     }

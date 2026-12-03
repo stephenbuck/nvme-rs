@@ -2,6 +2,7 @@
 //!
 //! Run:  cargo test --release --features sim,shell,tcp --test nvmf_auth_tests
 
+use nvme_rs::nvmetcp::Digests;
 use nvme_rs::auth::{self, response};
 use nvme_rs::fabrics::*;
 use nvme_rs::regs::*;
@@ -16,9 +17,9 @@ const CSECRET: &str = "controller-side-secret";
 
 /// Connect the admin queue and report whether the controller asked for authentication.
 async fn connect(ssd: &Ssd) -> (u16, bool, u16) {
-    let c = ssd.tcp_accept();
-    ssd.tcp_init(c, false, false, 3).await.unwrap();
-    let r = ssd.tcp_connect(c, 0, 7, 0, HOST, false, false).await.unwrap();
+    let c = ssd.tcp_accept().expect("a free connection slot");
+    ssd.tcp_init(c, Digests::NONE, 3).await.unwrap();
+    let r = ssd.tcp_connect(c, 0, 7, 0, HOST, Digests::NONE).await.unwrap();
     (c, r.dw0 & (1 << 17) != 0, r.status)
 }
 
@@ -41,10 +42,10 @@ fn host_with_a_secret_authenticates_and_then_runs_commands() {
         let (c, asked, st) = connect(&ssd).await;
         assert!(st == 0 && asked, "connect status {st:#x}, auth asked {asked}");
         // nothing but authentication runs before it is done
-        let r = ssd.tcp_exec(c, &sqe_prop_get(1, REG_CSTS, false), &[], false, false).await.unwrap();
+        let r = ssd.tcp_exec(c, &sqe_prop_get(1, REG_CSTS, false), &[], Digests::NONE).await.unwrap();
         assert_eq!((r.status >> 1) & 0x7ff, 0x191, "{:#x}", r.status);
-        assert!(ssd.tcp_authenticate(c, HOST, SECRET.as_bytes(), None, false, false).await.unwrap());
-        let r = ssd.tcp_exec(c, &sqe_prop_get(2, REG_CSTS, false), &[], false, false).await.unwrap();
+        assert!(ssd.tcp_authenticate(c, HOST, SECRET.as_bytes(), None, Digests::NONE).await.unwrap());
+        let r = ssd.tcp_exec(c, &sqe_prop_get(2, REG_CSTS, false), &[], Digests::NONE).await.unwrap();
         assert_eq!(r.status, 0);
         assert!(ssd.shell_exec("fabrics").await.contains("auth 1 ok / 0 failed"));
     });
@@ -57,7 +58,7 @@ fn wrong_secret_is_refused_and_the_connection_ends() {
         ssd.shell_exec(&format!("fabrics auth host {HOST} {SECRET}")).await;
         let (c, asked, _) = connect(&ssd).await;
         assert!(asked);
-        assert!(!ssd.tcp_authenticate(c, HOST, b"not the secret at all", None, false, false).await.unwrap());
+        assert!(!ssd.tcp_authenticate(c, HOST, b"not the secret at all", None, Digests::NONE).await.unwrap());
         assert!(ssd.tcp_is_closed(c));
         let f = ssd.shell_exec("fabrics").await;
         assert!(f.contains("auth 0 ok / 1 failed") && f.contains("no association open"), "{f}");
@@ -71,13 +72,13 @@ fn bidirectional_authentication_checks_the_controller_too() {
         ssd.shell_exec(&format!("fabrics auth host {HOST} {SECRET}")).await;
         ssd.shell_exec(&format!("fabrics auth ctrl {CSECRET}")).await;
         let (c, _, _) = connect(&ssd).await;
-        assert!(ssd.tcp_authenticate(c, HOST, SECRET.as_bytes(), Some(CSECRET.as_bytes()), false, false).await.unwrap());
-        let r = ssd.tcp_exec(c, &sqe_prop_get(3, REG_CSTS, false), &[], false, false).await.unwrap();
+        assert!(ssd.tcp_authenticate(c, HOST, SECRET.as_bytes(), Some(CSECRET.as_bytes()), Digests::NONE).await.unwrap());
+        let r = ssd.tcp_exec(c, &sqe_prop_get(3, REG_CSTS, false), &[], Digests::NONE).await.unwrap();
         assert_eq!(r.status, 0);
         // a host that expects another controller secret does not accept this controller
         ssd.shell_exec("tcp close all").await;
         let (c, _, _) = connect(&ssd).await;
-        assert!(!ssd.tcp_authenticate(c, HOST, SECRET.as_bytes(), Some(b"some-other-secret"), false, false).await.unwrap());
+        assert!(!ssd.tcp_authenticate(c, HOST, SECRET.as_bytes(), Some(b"some-other-secret"), Digests::NONE).await.unwrap());
     });
 }
 

@@ -50,8 +50,17 @@ use crate::time::{now_ns, sleep_ns};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AdcError;
 
+impl core::fmt::Display for AdcError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("ADC conversion failed")
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for AdcError {}
+
 /// One ADC input.  `read` returns a raw code, `0..codes`.
-#[allow(async_fn_in_trait)]
+#[allow(async_fn_in_trait)] // no Send bound wanted: the firmware runs on one single-threaded executor
 pub trait AdcChannel {
     async fn read(&mut self) -> Result<u16, AdcError>;
 }
@@ -79,11 +88,13 @@ pub struct AdcConfig {
 
 impl AdcConfig {
     /// The RP2350's on-die sensor (ADC channel 4) on its 12-bit ADC.
+    #[must_use]
     pub fn rp2350_die(vref_mv: u32) -> Self {
         AdcConfig { sensor: TempSensor::DieDiode { vref_mv }, codes: 4096, trim_mk: 0 }
     }
 
     /// 10 k NTC (B = 3950, 25 C) against a 10 k resistor, thermistor on the low side.
+    #[must_use]
     pub fn ntc_10k() -> Self {
         AdcConfig {
             sensor: TempSensor::Ntc { r_fixed_ohm: 10_000, r0_ohm: 10_000, t0_mk: 298_150, beta: 3950, ntc_low_side: true },
@@ -94,9 +105,10 @@ impl AdcConfig {
 
     /// Code (fractional, after averaging) to kelvin; `None` when the code is at a rail (the sensor is
     /// shorted or open) or the result is not a plausible temperature.
+    #[must_use]
     pub fn code_to_kelvin(&self, code: f64) -> Option<f64> {
-        let codes = self.codes as f64;
-        let m = ADC_RAIL_MARGIN as f64;
+        let codes = f64::from(self.codes);
+        let m = f64::from(ADC_RAIL_MARGIN);
         if code < m || code > codes - 1.0 - m {
             return None;
         }
@@ -109,8 +121,9 @@ impl AdcConfig {
     }
 
     /// Inverse of [`code_to_kelvin`](Self::code_to_kelvin) (bisection; both sensors are monotonic).
+    #[must_use]
     pub fn kelvin_to_code(&self, k: f64) -> f64 {
-        let (mut lo, mut hi) = (ADC_RAIL_MARGIN as f64, self.codes as f64 - 1.0 - ADC_RAIL_MARGIN as f64);
+        let (mut lo, mut hi) = (f64::from(ADC_RAIL_MARGIN), f64::from(self.codes) - 1.0 - f64::from(ADC_RAIL_MARGIN));
         let f = |c: f64| self.formula(c);
         let rising = f(hi) > f(lo);
         for _ in 0..50 {
@@ -126,19 +139,19 @@ impl AdcConfig {
 
     /// The sensor equation, without the rail and plausibility checks.
     fn formula(&self, code: f64) -> f64 {
-        let codes = self.codes as f64;
+        let codes = f64::from(self.codes);
         let k = match self.sensor {
             TempSensor::DieDiode { vref_mv } => {
-                let v = code * vref_mv as f64 / 1000.0 / codes;
+                let v = code * f64::from(vref_mv) / 1000.0 / codes;
                 273.15 + 27.0 - (v - 0.706) / 0.001721
             }
             TempSensor::Ntc { r_fixed_ohm, r0_ohm, t0_mk, beta, ntc_low_side } => {
-                let rf = r_fixed_ohm as f64;
+                let rf = f64::from(r_fixed_ohm);
                 let r = if ntc_low_side { rf * code / (codes - code) } else { rf * (codes - code) / code };
-                1.0 / (1.0 / (t0_mk as f64 / 1000.0) + ln(r / r0_ohm as f64) / beta as f64)
+                1.0 / (1.0 / (f64::from(t0_mk) / 1000.0) + ln(r / f64::from(r0_ohm)) / f64::from(beta))
             }
         };
-        k + self.trim_mk as f64 / 1000.0
+        k + f64::from(self.trim_mk) / 1000.0
     }
 }
 
@@ -201,6 +214,12 @@ pub struct AdcState {
     running: Cell<bool>,
 }
 
+impl core::fmt::Debug for AdcState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("AdcState").finish_non_exhaustive()
+    }
+}
+
 impl Default for AdcState {
     fn default() -> Self {
         Self::new()
@@ -208,6 +227,7 @@ impl Default for AdcState {
 }
 
 impl AdcState {
+    #[must_use]
     pub fn new() -> Self {
         AdcState {
             inner: RefCell::new(Inner {
@@ -296,12 +316,12 @@ impl Ssd {
                 let c = &mut codes[..n];
                 c.sort_unstable();
                 let kept = if n >= 4 { &c[1..n - 1] } else { &c[..] }; // drop the extremes
-                let avg = kept.iter().map(|&v| v as f64).sum::<f64>() / kept.len() as f64;
+                let avg = kept.iter().map(|&v| f64::from(v)).sum::<f64>() / kept.len() as f64;
                 match cfg.code_to_kelvin(avg) {
                     Some(k) => self.adc.good((avg + 0.5) as u16, k),
                     None => {
-                        let codes_f = cfg.codes as f64;
-                        let rail = avg < ADC_RAIL_MARGIN as f64 || avg > codes_f - 1.0 - ADC_RAIL_MARGIN as f64;
+                        let codes_f = f64::from(cfg.codes);
+                        let rail = avg < f64::from(ADC_RAIL_MARGIN) || avg > codes_f - 1.0 - f64::from(ADC_RAIL_MARGIN);
                         self.adc.bad(rail);
                     }
                 }
@@ -358,13 +378,21 @@ struct SimInner {
 }
 
 #[cfg(feature = "host")]
+impl core::fmt::Debug for SimInner {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SimInner").finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "host")]
 /// An ADC channel for tests and simulation.  Clones share state, so a test keeps one to change the
 /// "physical" temperature and inject faults while the task owns another.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct SimAdc(Rc<RefCell<SimInner>>);
 
 #[cfg(feature = "host")]
 impl SimAdc {
+    #[must_use]
     pub fn new(cfg: AdcConfig, kelvin: f64) -> Self {
         SimAdc(Rc::new(RefCell::new(SimInner { cfg, kelvin, noise: 0, stuck: None, fail: false, once: None, seed: 0x1234_5678, reads: 0 })))
     }
@@ -393,6 +421,7 @@ impl SimAdc {
         self.0.borrow_mut().once = Some(code);
     }
 
+    #[must_use]
     pub fn reads(&self) -> u64 {
         self.0.borrow().reads
     }
@@ -417,8 +446,8 @@ impl AdcChannel for SimAdc {
         x ^= x >> 17;
         x ^= x << 5;
         s.seed = x;
-        let noise = if s.noise == 0 { 0.0 } else { (x % (2 * s.noise + 1)) as f64 - s.noise as f64 };
+        let noise = if s.noise == 0 { 0.0 } else { f64::from(x % (2 * s.noise + 1)) - f64::from(s.noise) };
         let code = s.cfg.kelvin_to_code(s.kelvin) + noise;
-        Ok((code + 0.5).max(0.0).min(s.cfg.codes as f64 - 1.0) as u16)
+        Ok((code + 0.5).max(0.0).min(f64::from(s.cfg.codes) - 1.0) as u16)
     }
 }

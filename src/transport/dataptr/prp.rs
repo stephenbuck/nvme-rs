@@ -88,7 +88,7 @@ impl Default for PageList {
 }
 
 // `n` is implied by `segs`, so it is not printed.
-#[allow(clippy::missing_fields_in_debug)]
+#[allow(clippy::missing_fields_in_debug)] // the page list itself is shown summarised, not entry by entry
 impl core::fmt::Debug for PageList {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("PageList").field("segs", &self.segments()).field("total", &self.total).field("overflow", &self.overflow).finish()
@@ -224,6 +224,7 @@ pub struct PrpStats {
 }
 
 /// Controller state of the PRP engine: the pool and its counters.
+#[derive(Debug)]
 pub struct PrpState {
     pool: PagePool<PRP_POOL_PAGES>,
     stats: RefCell<PrpStats>,
@@ -558,7 +559,7 @@ impl Ssd {
     ///
     /// # Errors
     /// The host-side submission errors (for example a full queue).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // one argument per field of the NVMe command it builds
     pub fn submit_prp(
         &self,
         qid: u16,
@@ -577,7 +578,7 @@ impl Ssd {
     ///
     /// # Errors
     /// Any submission error other than a full queue.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // one argument per field of the NVMe command it builds
     pub async fn execute_prp(
         &self,
         qid: u16,

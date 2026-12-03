@@ -38,11 +38,13 @@ use crate::nor::NorFlash;
 use crate::system::Ssd;
 
 /// The nodes `tasks` lists; empty until [`Ssd::attach_supervisor`].
+#[derive(Debug)]
 pub struct SupState {
     nodes: Cell<&'static [&'static TaskNode]>,
 }
 
 impl SupState {
+    #[must_use]
     pub const fn new() -> Self {
         SupState { nodes: Cell::new(&[]) }
     }
@@ -69,6 +71,7 @@ pub enum NodeState {
 }
 
 /// The state of `node` as `tasks` shows it.
+#[must_use]
 pub fn node_state(node: &TaskNode) -> NodeState {
     if node.is_running() {
         if node.is_ready() || node.has_exited() { NodeState::Running } else { NodeState::Starting }

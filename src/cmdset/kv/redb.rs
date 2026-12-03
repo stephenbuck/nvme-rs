@@ -36,6 +36,7 @@ fn io<E>(_: E) -> ClientError {
 }
 
 /// The name of namespace `ns`'s database (and of its key table).
+#[must_use]
 pub fn db_name(ns: NsId) -> String {
     format!("ns{}.g{}", ns.nsid, ns.gen)
 }
@@ -210,6 +211,12 @@ pub struct RedbMemClient {
     r: RefCell<Redb>,
 }
 
+impl core::fmt::Debug for RedbMemClient {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RedbMemClient").finish_non_exhaustive()
+    }
+}
+
 impl RedbMemClient {
     /// The namespaces that have a database, sorted (`ns<nsid>.g<gen>`).
     pub fn databases(&self) -> Vec<String> {
@@ -263,6 +270,12 @@ mod file {
         path: PathBuf,
         temp: bool,
     }
+
+impl core::fmt::Debug for RedbDir {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RedbDir").finish_non_exhaustive()
+    }
+}
 
     impl RedbDir {
         fn new() -> Self {
@@ -323,6 +336,12 @@ mod file {
         dir: RefCell<Option<RedbDir>>,
         r: RefCell<Redb>,
     }
+
+impl core::fmt::Debug for RedbFileClient {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RedbFileClient").finish_non_exhaustive()
+    }
+}
 
     impl RedbFileClient {
         pub(super) fn path(&self, ns: NsId) -> Result<PathBuf, ClientError> {

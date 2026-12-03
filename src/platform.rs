@@ -65,6 +65,7 @@ impl Platform {
 }
 
 impl MediaKind {
+    #[must_use]
     pub const fn text(self) -> &'static str {
         match self {
             MediaKind::Ram => "RAM (simulated NAND)",
@@ -74,6 +75,7 @@ impl MediaKind {
 }
 
 impl HostLink {
+    #[must_use]
     pub const fn text(self) -> &'static str {
         match self {
             HostLink::InProcess => "in-process host API and shell",

@@ -21,9 +21,8 @@
 //! back Closed, or Empty if nothing was written).  Format NVM of NSID 5 / FFFFFFFFh
 //! and Sanitize reset all zones to Empty.  Timing comes from the FTL and the NAND model.
 
-// The zone table, the bounce page and the store are RefCells held across the flash awaits on purpose: every command that touches the flash holds
-// `Store::lock`, so no other task borrows them meanwhile.
-#![allow(clippy::await_holding_refcell_ref)]
+// The bounce page (and, briefly, the zone table) are RefCells held across flash awaits in the functions marked below, on purpose: every command
+// that touches the flash holds `Store::lock`, so no other task borrows them meanwhile.  The allow is per function so a new borrow elsewhere is caught.
 
 #[path = "persist.rs"]
 mod persist;
@@ -82,6 +81,7 @@ pub enum ZoneState {
 
 impl ZoneState {
     /// Zone State encoding (descriptor byte 1 bits 7:4).
+    #[must_use]
     pub fn code(self) -> u8 {
         match self {
             ZoneState::Empty => 1,
@@ -93,6 +93,7 @@ impl ZoneState {
             ZoneState::Offline => 0xF,
         }
     }
+    #[must_use]
     pub fn from_code(c: u8) -> Option<Self> {
         Some(match c {
             1 => ZoneState::Empty,
@@ -123,6 +124,7 @@ struct Zone {
 }
 
 /// What the controller hands to the next power cycle.  Nothing: the zones are on the flash and are recovered from it (`persist.rs`).
+#[derive(Debug)]
 pub struct ZnsPersist;
 
 pub struct ZnsState {
@@ -133,6 +135,12 @@ pub struct ZnsState {
     zrwa: RefCell<[Option<Zrwa>; ZNS_ZONES]>,
     /// Per controller: the zones whose descriptor changed without that controller's command causing it (Changed Zone List, log page BFh).
     zcl: [Cell<u64>; MAX_CONTROLLERS],
+}
+
+impl core::fmt::Debug for ZnsState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ZnsState").finish_non_exhaustive()
+    }
 }
 const _: () = assert!(ZNS_ZONES <= 64);
 
@@ -164,6 +172,7 @@ impl Default for ZnsState {
 }
 
 impl ZnsState {
+    #[must_use]
     pub fn new() -> Self {
         ZnsState {
             zones: RefCell::new([Zone { state: ZoneState::Empty, wp: 0, written: 0 }; ZNS_ZONES]),
@@ -287,6 +296,7 @@ fn desc_bytes(d: &ZoneDesc) -> [u8; 64] {
 
 #[cfg(feature = "host")]
 /// Report Zones data: 64-byte header (NZ in bytes 7:0), then 64-byte descriptors.
+#[must_use]
 pub fn build_zone_report(nz: u64, descs: &[ZoneDesc]) -> Vec<u8> {
     let mut b = alloc::vec![0u8; 64];
     b[0..8].copy_from_slice(&nz.to_le_bytes());
@@ -298,6 +308,7 @@ pub fn build_zone_report(nz: u64, descs: &[ZoneDesc]) -> Vec<u8> {
 
 #[cfg(feature = "host")]
 /// `(NZ, descriptors present in the buffer)`.
+#[must_use]
 pub fn parse_zone_report(b: &[u8]) -> (u64, Vec<ZoneDesc>) {
     let nz = get_u64(b, 0);
     let n = b.len().saturating_sub(64) / 64;
@@ -336,6 +347,7 @@ pub struct ZnsIdNs {
 
 #[cfg(feature = "host")]
 /// I/O command set specific Identify Namespace (CNS 05h, CSI 02h).
+#[must_use]
 pub fn build_zns_identify_namespace() -> Vec<u8> {
     let mut v = alloc::vec![0u8; 4096];
     write_zns_identify_namespace(&mut v);
@@ -358,6 +370,7 @@ pub fn write_zns_identify_namespace(out: &mut [u8]) {
 
 
 #[cfg(feature = "host")]
+#[must_use]
 pub fn parse_zns_identify_namespace(b: &[u8]) -> ZnsIdNs {
     ZnsIdNs {
         zoc: get_u16(b, 0),
@@ -374,6 +387,7 @@ pub fn parse_zns_identify_namespace(b: &[u8]) -> ZnsIdNs {
 
 #[cfg(feature = "host")]
 /// I/O command set specific Identify Controller (CNS 06h, CSI 02h): ZASL and version.
+#[must_use]
 pub fn build_zns_identify_controller() -> Vec<u8> {
     let mut v = alloc::vec![0u8; 4096];
     write_zns_identify_controller(&mut v);
@@ -389,6 +403,7 @@ pub fn write_zns_identify_controller(out: &mut [u8]) {
 
 
 #[cfg(feature = "host")]
+#[must_use]
 pub fn parse_zns_identify_controller(b: &[u8]) -> (u8, u32) {
     (b[0], get_u32(b, 32))
 }
@@ -403,8 +418,9 @@ pub fn write_zns_nvm_identify(nuse: u64, b: &mut [u8]) {
 }
 
 /// Zone Management Send CDW13 for `zsa` (optionally Select All).
+#[must_use]
 pub fn zsend_cdw13(zsa: u8, all: bool) -> u32 {
-    zsa as u32 | if all { ZSA_SELECT_ALL } else { 0 }
+    u32::from(zsa) | if all { ZSA_SELECT_ALL } else { 0 }
 }
 
 // ---------------------------------------------------------------------------
@@ -601,8 +617,9 @@ impl Ssd {
         }
     }
 
+    #[allow(clippy::await_holding_refcell_ref)] // bounce page / zone table borrowed across flash awaits: the caller or this function holds `Store::lock`
     async fn fw_zns_read(&self, id: usize, sqe: &Sqe) -> IoRes {
-        let (slba, n) = (sqe.lba, sqe.nblocks as u64);
+        let (slba, n) = (sqe.lba, u64::from(sqe.nblocks));
         if n == 0 || n > MAX_XFER_BLOCKS as u64 {
             return fail(NvmeStatus::INVALID_FIELD);
         }
@@ -661,12 +678,13 @@ impl Ssd {
 
     /// Write (at the write pointer) or Zone Append (anywhere in the zone: the
     /// controller picks the address and returns it in DW0-1).
+    #[allow(clippy::await_holding_refcell_ref)] // bounce page / zone table borrowed across flash awaits: the caller or this function holds `Store::lock`
     async fn fw_zns_write(&self, id: usize, sqe: &Sqe, append: bool) -> IoRes {
         let c = &sqe.cdw;
         let (slba, n) = if append {
-            (c[10] as u64 | ((c[11] as u64) << 32), (c[12] & 0xFFFF) as u64 + 1)
+            (u64::from(c[10]) | (u64::from(c[11]) << 32), u64::from(c[12] & 0xFFFF) + 1)
         } else {
-            (sqe.lba, sqe.nblocks as u64)
+            (sqe.lba, u64::from(sqe.nblocks))
         };
         let max = if append { 1u64 << ZNS_ZASL_LOG2 } else { MAX_XFER_BLOCKS as u64 };
         if n == 0 || n > max {
@@ -776,7 +794,7 @@ impl Ssd {
         let k = if end > wp + ZNS_ZRWAS { ((end - wp - ZNS_ZRWAS).div_ceil(ZNS_ZRWAFG) * ZNS_ZRWAFG).min(ZNS_ZONE_CAP - wp) } else { 0 };
         {
             let mut zr = zns.zrwa.borrow_mut();
-            let w = zr[z].as_mut().unwrap();
+            let w = zr[z].as_mut().expect("the caller checked that the zone has a ZRWA");
             let m = self.mem.borrow();
             for i in 0..n as usize {
                 let ix = (off - wp) as usize + i;
@@ -795,6 +813,7 @@ impl Ssd {
 
     /// Move the first `k` blocks of the ZRWA of zone `z` to the flash and advance the write pointer (unwritten blocks of the range become zeros).
     /// The store lock is held by the caller.
+    #[allow(clippy::await_holding_refcell_ref)] // bounce page / zone table borrowed across flash awaits: the caller or this function holds `Store::lock`
     async fn zrwa_commit(&self, z: usize, k: u64) -> Result<(), NvmeStatus> {
         let zns = &self.nvme.zns;
         let wp0 = zns.zones.borrow()[z].wp;
@@ -810,7 +829,7 @@ impl Ssd {
             let mut b = zns.store.bounce.borrow_mut();
             {
                 let zr = zns.zrwa.borrow();
-                let w = zr[z].as_ref().unwrap();
+                let w = zr[z].as_ref().expect("every caller checks that the zone has a ZRWA");
                 let (o, e) = (i as usize * PAGE_SIZE, (i as usize + 1) * PAGE_SIZE);
                 if w.mask >> i & 1 == 1 {
                     b.copy_from_slice(&w.data[o..e]);
@@ -843,7 +862,7 @@ impl Ssd {
     /// Zone Management Send.
     async fn fw_zns_send(&self, sqe: &Sqe) -> IoRes {
         let c = &sqe.cdw;
-        let slba = c[10] as u64 | ((c[11] as u64) << 32);
+        let slba = u64::from(c[10]) | (u64::from(c[11]) << 32);
         let zsa = (c[13] & 0xFF) as u8;
         let all = c[13] & ZSA_SELECT_ALL != 0;
         if !(ZSA_CLOSE..=ZSA_OFFLINE).contains(&zsa) && zsa != ZSA_FLUSH_ZRWA {
@@ -909,7 +928,7 @@ impl Ssd {
                     let zs = zns.zones.borrow();
                     (zs[zz].state, zs[zz].wp)
                 };
-                let top = zns.zrwa.borrow()[zz].as_ref().map(|w| 64 - w.mask.leading_zeros() as u64).unwrap_or(0);
+                let top = zns.zrwa.borrow()[zz].as_ref().map_or(0, |w| 64 - u64::from(w.mask.leading_zeros()));
                 if st == ZoneState::ExpOpen && matches!(zsa, ZSA_CLOSE | ZSA_FINISH) && top > 0 {
                     // Close and Finish commit what was written (rounded up to the flush granularity)
                     let k = (top.div_ceil(ZNS_ZRWAFG) * ZNS_ZRWAFG).min(ZNS_ZONE_CAP - wp);
@@ -929,7 +948,7 @@ impl Ssd {
                 for z in 0..ZNS_ZONES {
                     if select_all_eligible(zsa, zs[z].state) {
                         match zone_action(&mut zs[..], z, zsa) {
-                            Ok(e) => erase |= (e as u32) << z,
+                            Ok(e) => erase |= u32::from(e) << z,
                             Err(e) => return fail(e),
                         }
                     }
@@ -943,7 +962,7 @@ impl Ssd {
                 }
                 let z = (slba / ZNS_ZONE_SIZE) as usize;
                 match zone_action(&mut zs[..], z, zsa) {
-                    Ok(e) => erase |= (e as u32) << z,
+                    Ok(e) => erase |= u32::from(e) << z,
                     Err(e) => return fail(e),
                 }
                 if zrwaa && zsa == ZSA_OPEN {
@@ -976,8 +995,8 @@ impl Ssd {
     /// Zone Management Receive: Report Zones.
     async fn fw_zns_recv(&self, id: usize, sqe: &Sqe) -> IoRes {
         let c = &sqe.cdw;
-        let slba = c[10] as u64 | ((c[11] as u64) << 32);
-        let bytes = ((c[12] as u64 + 1) * 4).min(SLM_MAX_XFER as u64) as usize;
+        let slba = u64::from(c[10]) | (u64::from(c[11]) << 32);
+        let bytes = ((u64::from(c[12]) + 1) * 4).min(SLM_MAX_XFER as u64) as usize;
         let zra = (c[13] & 0xFF) as u8;
         let zras = ((c[13] >> 8) & 0xFF) as u8;
         let partial = (c[13] >> 16) & 1 != 0;
@@ -1126,11 +1145,11 @@ impl Ssd {
     }
     /// Open the zone explicitly and allocate its ZRWA.
     pub async fn zns_open_zrwa(&self, zslba: u64) -> Result<(), NvmeStatus> {
-        self.zns_send_raw(zslba, ZSA_OPEN as u32 | ZSA_ZRWAA).await
+        self.zns_send_raw(zslba, u32::from(ZSA_OPEN) | ZSA_ZRWAA).await
     }
     /// Explicit flush: the write pointer of the zone moves to `new_wp` (an LBA; assumed encoding).
     pub async fn zns_flush_zrwa(&self, new_wp: u64) -> Result<(), NvmeStatus> {
-        self.zns_send_raw(new_wp, ZSA_FLUSH_ZRWA as u32).await
+        self.zns_send_raw(new_wp, u32::from(ZSA_FLUSH_ZRWA)).await
     }
     pub async fn zns_close(&self, zslba: u64) -> Result<(), NvmeStatus> {
         self.zns_send(zslba, ZSA_CLOSE).await
@@ -1169,7 +1188,7 @@ impl Ssd {
     #[cfg(feature = "host")]
     /// Report zones from the one containing `slba` with state filter `zras`.
     pub async fn zns_report(&self, slba: u64, zras: u8, partial: bool) -> Result<(u64, Vec<ZoneDesc>), NvmeStatus> {
-        self.zns_report_raw(slba, (zras as u32) << 8 | (partial as u32) << 16, 64 + 64 * ZNS_ZONES).await
+        self.zns_report_raw(slba, u32::from(zras) << 8 | u32::from(partial) << 16, 64 + 64 * ZNS_ZONES).await
     }
 
     /// Descriptor of the zone starting at `zslba`.

@@ -18,6 +18,7 @@ use crate::media::{AnyMedia, MFut, Media};
 use crate::nand::NandStats;
 
 /// The RAM disk.  See the module documentation.
+#[derive(Debug)]
 pub struct RamMedia {
     /// Page of each logical block; `None` = never written or trimmed.
     pages: Vec<Option<Box<[u8]>>>,
@@ -31,11 +32,13 @@ pub struct RamMedia {
 
 impl RamMedia {
     /// A RAM disk of the drive's full logical capacity (`LOGICAL_BLOCKS` pages), allocated as it is written.
+    #[must_use]
     pub fn new() -> Self {
         Self::with_blocks(LOGICAL_BLOCKS)
     }
 
     /// A RAM disk of `blocks` logical blocks.
+    #[must_use]
     pub fn with_blocks(blocks: usize) -> Self {
         RamMedia {
             pages: (0..blocks).map(|_| None).collect(),
@@ -56,6 +59,7 @@ impl RamMedia {
 
 
     /// Capacity in logical blocks.
+    #[must_use]
     pub fn blocks(&self) -> usize {
         self.pages.len()
     }

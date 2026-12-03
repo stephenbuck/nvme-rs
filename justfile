@@ -22,7 +22,9 @@ rp2350:
 check-all:
     cargo check --release --lib
     cargo check --release --lib --no-default-features --features minimal
+    cargo check --release --lib --no-default-features --features minimal,log-text   # the firmware log ring (critical-section mutex) without std
     cargo check --release --lib --no-default-features --features pciem
+    cargo check --release --lib --no-default-features --features pciem-linux   # the /dev/pciem backend (libc FFI, the event ring)
     cargo check --release --lib --features target-rp2350
     cargo check --release --lib --features target-sim
     cargo check --release --lib --features std,kv-redb-mem

@@ -119,6 +119,7 @@ pub struct Ticket(pub u16);
 
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum HostError {
     /// SQ full: `QUEUE_DEPTH - 1` commands already outstanding.
     QueueFull,
@@ -128,6 +129,19 @@ pub enum HostError {
     NotReady,
 }
 
+impl core::fmt::Display for HostError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            HostError::QueueFull => f.write_str("submission queue full"),
+            HostError::NoSuchQueue => f.write_str("no such I/O queue"),
+            HostError::NotReady => f.write_str("controller not ready"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for HostError {}
+
 /// A bounded vector on the stack: at most `N` elements, no heap.  `push` returns `false` when full.
 #[derive(Clone, Copy, Debug)]
 pub struct SmallVec<T: Copy + Default, const N: usize> {
@@ -136,6 +150,7 @@ pub struct SmallVec<T: Copy + Default, const N: usize> {
 }
 
 impl<T: Copy + Default, const N: usize> SmallVec<T, N> {
+    #[must_use]
     pub fn new() -> Self {
         SmallVec { n: 0, a: [T::default(); N] }
     }
@@ -232,6 +247,7 @@ impl Wipe for alloc::vec::Vec<u8> {
 }
 
 /// Clears the value when it goes out of scope (including early returns).
+#[derive(Debug)]
 pub struct Wiped<T: Wipe>(pub T);
 
 impl<T: Wipe> core::ops::Deref for Wiped<T> {

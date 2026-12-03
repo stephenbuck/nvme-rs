@@ -23,6 +23,7 @@ fn put(b: &mut [u8], at: usize, s: &str) {
 }
 
 /// Identify Controller of the discovery controller (4096 bytes).
+#[must_use]
 pub fn identify_discovery(vs: u32) -> Vec<u8> {
     let mut b = alloc::vec![0u8; 4096];
     b[4..24].fill(b' ');
@@ -41,6 +42,7 @@ pub fn identify_discovery(vs: u32) -> Vec<u8> {
 }
 
 /// The discovery log: a 1024-byte header (GENCTR, NUMREC, RECFMT) and one entry for the NVM subsystem.
+#[must_use]
 pub fn discovery_log(genctr: u64, addr: &str, svcid: &str, subnqn: &str) -> Vec<u8> {
     let mut b = alloc::vec![0u8; DISC_ENTRY * 2];
     b[0..8].copy_from_slice(&genctr.to_le_bytes());

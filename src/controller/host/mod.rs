@@ -25,6 +25,12 @@ pub struct HostState {
     cpl: [Signal<Rm, Cqe>; QUEUE_DEPTH], // completion "interrupts", one per cid
 }
 
+impl core::fmt::Debug for HostState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("HostState").finish_non_exhaustive()
+    }
+}
+
 impl Default for HostState {
     fn default() -> Self {
         Self::new()
@@ -32,6 +38,7 @@ impl Default for HostState {
 }
 
 impl HostState {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             alloc_off: Cell::new(0),

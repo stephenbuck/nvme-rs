@@ -73,14 +73,15 @@ pub struct WireFormat {
 }
 
 impl WireFormat {
+    #[must_use]
     pub const fn n81(baud: u32) -> Self {
         WireFormat { baud, data_bits: 8, parity: false, stop_bits: 1 }
     }
     fn frame_bits(&self) -> u64 {
-        1 + self.data_bits as u64 + self.parity as u64 + self.stop_bits as u64
+        1 + u64::from(self.data_bits) + u64::from(self.parity) + u64::from(self.stop_bits)
     }
     fn frame_ns(&self) -> u64 {
-        self.frame_bits() * 1_000_000_000 / self.baud.max(1) as u64
+        self.frame_bits() * 1_000_000_000 / u64::from(self.baud.max(1))
     }
 }
 
@@ -118,15 +119,15 @@ struct U {
 
 impl U {
     fn divisor(&self) -> u64 {
-        (((self.dlm as u64) << 8) | self.dll as u64).max(1)
+        ((u64::from(self.dlm) << 8) | u64::from(self.dll)).max(1)
     }
     fn baud(&self) -> u64 {
         UART_CLK_HZ / (16 * self.divisor())
     }
     fn frame_bits(&self) -> u64 {
-        let data = 5 + (self.lcr & 3) as u64;
+        let data = 5 + u64::from(self.lcr & 3);
         let stop = if self.lcr & 4 != 0 { 2 } else { 1 };
-        1 + data + (self.lcr & 8 != 0) as u64 + stop
+        1 + data + u64::from(self.lcr & 8 != 0) + stop
     }
     fn frame_ns(&self) -> u64 {
         self.frame_bits() * 16 * self.divisor() * 1_000_000_000 / UART_CLK_HZ
@@ -204,7 +205,14 @@ pub struct UartState {
     wake: Signal<Rm, ()>,
 }
 
+impl core::fmt::Debug for UartState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("UartState").finish_non_exhaustive()
+    }
+}
+
 impl UartState {
+    #[must_use]
     pub fn new() -> Self {
         UartState {
             u: RefCell::new(U {
@@ -254,7 +262,7 @@ impl Ssd {
             UART_LCR => u.lcr,
             UART_MCR => u.mcr,
             UART_LSR => {
-                let mut v = u.lsr_err | ((!u.rx.is_empty()) as u8 * LSR_DR);
+                let mut v = u.lsr_err | (u8::from(!u.rx.is_empty()) * LSR_DR);
                 if u.thre(now) {
                     v |= LSR_THRE;
                     if u.tx_free <= now {
@@ -307,7 +315,7 @@ impl Ssd {
 
     /// Program baud rate (via the divisor latch) and 8N1, enable and clear the FIFOs.
     pub fn uart_init(&self, baud: u32) {
-        let div = (UART_CLK_HZ / (16 * baud.max(1) as u64)).clamp(1, 0xFFFF) as u16;
+        let div = (UART_CLK_HZ / (16 * u64::from(baud.max(1)))).clamp(1, 0xFFFF) as u16;
         self.uart_reg_write(UART_LCR, LCR_DLAB);
         self.uart_reg_write(UART_DLL, div as u8);
         self.uart_reg_write(UART_DLM, (div >> 8) as u8);
@@ -337,7 +345,7 @@ impl Ssd {
     pub fn uart_wire_send_with(&self, data: &[u8], fmt: WireFormat) {
         let mut u = self.uart.u.borrow_mut();
         let ours_baud = u.baud() as i64;
-        let off = (fmt.baud as i64 - ours_baud).abs() * 100 > ours_baud * 3;
+        let off = (i64::from(fmt.baud) - ours_baud).abs() * 100 > ours_baud * 3;
         let same_format = fmt.data_bits == 5 + (u.lcr & 3) && fmt.parity == (u.lcr & 8 != 0) && fmt.stop_bits == if u.lcr & 4 != 0 { 2 } else { 1 };
         let bad = off || !same_format;
         let mut t = now_ns().max(u.rx_wire_free);
@@ -400,6 +408,7 @@ impl Ssd {
 }
 
 /// The UART as a shell console.
+#[derive(Debug)]
 pub struct UartIo<'a> {
     ssd: &'a Ssd,
 }

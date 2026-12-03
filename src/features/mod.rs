@@ -18,7 +18,7 @@ pub mod telemetry {
     use crate::system::Ssd;
     use core::fmt;
 
-    #[derive(Default)]
+    #[derive(Default, Debug)]
     pub struct TelState;
     impl TelState {
         pub fn new() -> Self {
@@ -75,7 +75,7 @@ pub mod selftest {
     pub const DST_ABORT_CMD: u8 = 1;
     pub const DST_ABORT_RESET: u8 = 2;
 
-    #[derive(Default)]
+    #[derive(Default, Debug)]
     pub struct StState;
     impl StState {
         pub fn new() -> Self {

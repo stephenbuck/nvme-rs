@@ -88,14 +88,21 @@ pub struct VirtState {
     waker: RefCell<Option<Waker>>,
 }
 
+impl core::fmt::Debug for VirtState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("VirtState").finish_non_exhaustive()
+    }
+}
+
 impl VirtState {
+    #[must_use]
     pub fn new() -> Self {
         VirtState { pri_vq: Cell::new(0), pri_vi: Cell::new(0), sec: RefCell::new([Secondary::default(); NSEC as usize]), xresets: RefCell::new([0; NSEC as usize]), ctrls: RefCell::new([None, None, None, None]), tasks: RefCell::new(Vec::new()), waker: RefCell::new(None) }
     }
 
     fn assigned(&self, rt: u8) -> u32 {
         let s = self.sec.borrow();
-        s.iter().map(|x| if rt == RT_VQ { x.vq } else { x.vi } as u32).sum()
+        s.iter().map(|x| u32::from(if rt == RT_VQ { x.vq } else { x.vi })).sum()
     }
 
     fn primary(&self, rt: u8) -> u16 {
@@ -109,7 +116,7 @@ impl VirtState {
     /// Flexible resources of kind `rt` nobody holds.
     fn available(&self, rt: u8) -> u32 {
         let total = if rt == RT_VQ { VQFRT } else { VIFRT };
-        total - self.assigned(rt) - self.primary(rt) as u32
+        total - self.assigned(rt) - u32::from(self.primary(rt))
     }
 
     pub(crate) fn xresets(&self, i: usize) -> u32 {
@@ -157,6 +164,7 @@ pub struct SecondaryEntry {
 
 use crate::util::bytes::{get_u16 as get16, get_u32 as get32, put_u16 as put16, put_u32 as put32};
 
+#[must_use]
 pub fn parse_primary_caps(b: &[u8]) -> PrimaryCaps {
     PrimaryCaps {
         cntlid: get16(b, 0),
@@ -177,6 +185,7 @@ pub fn parse_primary_caps(b: &[u8]) -> PrimaryCaps {
     }
 }
 
+#[must_use]
 pub fn parse_secondary_list(b: &[u8]) -> Vec<SecondaryEntry> {
     (0..b[0] as usize)
         .map(|i| {
@@ -218,7 +227,7 @@ impl Ssd {
             let e = &mut b[32 + 32 * n..64 + 32 * n];
             put16(e, 0, id);
             put16(e, 2, 0); // PCID: the primary
-            e[4] = x.online as u8;
+            e[4] = u8::from(x.online);
             put16(e, 8, id); // VFN
             put16(e, 10, x.vq);
             put16(e, 12, x.vi);
@@ -244,7 +253,7 @@ impl Ssd {
                     if cntlid != 0 {
                         return (NvmeStatus::INVALID_CONTROLLER_ID, 0);
                     }
-                    if nr % gran != 0 || nr as u32 > v.available(rt) + v.primary(rt) as u32 {
+                    if nr % gran != 0 || u32::from(nr) > v.available(rt) + u32::from(v.primary(rt)) {
                         return (NvmeStatus::INVALID_NUM_RESOURCES, 0);
                     }
                     if rt == RT_VQ {
@@ -252,7 +261,7 @@ impl Ssd {
                     } else {
                         v.pri_vi.set(nr);
                     }
-                    return (NvmeStatus::SUCCESS, nr as u32);
+                    return (NvmeStatus::SUCCESS, u32::from(nr));
                 }
                 let Some(i) = sec_ix(cntlid) else { return (NvmeStatus::INVALID_CONTROLLER_ID, 0) };
                 let cur = v.sec.borrow()[i];
@@ -260,7 +269,7 @@ impl Ssd {
                     return (NvmeStatus::INVALID_SECONDARY_STATE, 0);
                 }
                 let have = if rt == RT_VQ { cur.vq } else { cur.vi };
-                if nr % gran != 0 || nr > max_sec || nr as u32 > v.available(rt) + have as u32 {
+                if nr % gran != 0 || nr > max_sec || u32::from(nr) > v.available(rt) + u32::from(have) {
                     return (NvmeStatus::INVALID_NUM_RESOURCES, 0);
                 }
                 let mut s = v.sec.borrow_mut();
@@ -269,7 +278,7 @@ impl Ssd {
                 } else {
                     s[i].vi = nr;
                 }
-                (NvmeStatus::SUCCESS, nr as u32)
+                (NvmeStatus::SUCCESS, u32::from(nr))
             }
             ACT_SECONDARY_ONLINE | ACT_SECONDARY_OFFLINE => {
                 let Some(i) = sec_ix(cntlid) else { return (NvmeStatus::INVALID_CONTROLLER_ID, 0) };
@@ -321,7 +330,7 @@ impl Ssd {
     #[cfg(feature = "host")]
     /// Reset the controller `cntlid` (a secondary) from the primary.
     pub async fn cross_controller_reset(&self, cntlid: u16) -> AdminCqe {
-        self.admin(AdminCmd { opcode: OP_CROSS_CONTROLLER_RESET, cdw10: (cntlid as u32) << 16, ..Default::default() }).await
+        self.admin(AdminCmd { opcode: OP_CROSS_CONTROLLER_RESET, cdw10: u32::from(cntlid) << 16, ..Default::default() }).await
     }
 
     /// Cross-Controller Resets the secondary has received.
@@ -463,7 +472,7 @@ impl Ssd {
     pub async fn virt_secondary_list(&self, start: u16) -> Result<Vec<SecondaryEntry>, NvmeStatus> {
         let buf = self.admin_buf();
         let mut cmd = AdminCmd::identify(CNS_SECONDARY_LIST, 0, buf);
-        cmd.cdw10 |= (start as u32) << 16;
+        cmd.cdw10 |= u32::from(start) << 16;
         let c = self.admin(cmd).await;
         if !c.status.is_success() {
             return Err(c.status);
@@ -473,7 +482,7 @@ impl Ssd {
 
     #[cfg(feature = "host")]
     pub async fn virt_mgmt(&self, act: u8, rt: u8, cntlid: u16, nr: u16) -> AdminCqe {
-        let cmd = AdminCmd { opcode: OP_VIRT_MGMT, cdw10: act as u32 | (rt as u32) << 8 | (cntlid as u32) << 16, cdw11: nr as u32, ..Default::default() };
+        let cmd = AdminCmd { opcode: OP_VIRT_MGMT, cdw10: u32::from(act) | u32::from(rt) << 8 | u32::from(cntlid) << 16, cdw11: u32::from(nr), ..Default::default() };
         self.admin(cmd).await
     }
 

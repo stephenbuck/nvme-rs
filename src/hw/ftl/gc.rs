@@ -33,18 +33,27 @@ pub struct BlockView<'a> {
     pub(super) seq_now: u64,
 }
 
+impl<'a> core::fmt::Debug for BlockView<'a> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("BlockView").finish_non_exhaustive()
+    }
+}
+
 impl BlockView<'_> {
     /// Number of blocks (global block numbers are `0..blocks()`).
+    #[must_use]
     pub fn blocks(&self) -> usize {
         self.blk.len()
     }
 
     /// The write sequence number the next program will get: `seq_now() - last_seq` is a block's age in programs.
+    #[must_use]
     pub fn seq_now(&self) -> u64 {
         self.seq_now
     }
 
     /// Block `gb` if it is a candidate.
+    #[must_use]
     pub fn candidate(&self, gb: usize) -> Option<BlockInfo> {
         let b = self.blk.get(gb)?;
         (b.state == BlkState::Full && !b.meta && (b.valid as usize) < PAGES_PER_BLOCK).then_some(BlockInfo { valid: b.valid, last_seq: b.last_seq })
@@ -101,10 +110,11 @@ pub struct CostBenefit;
 
 impl CostBenefit {
     /// The score, scaled to an integer: `(P - v) * age * 1024 / (P + v)` with `P` pages per block and `v` valid pages.
+    #[must_use]
     pub fn score(b: BlockInfo, seq_now: u64) -> u128 {
         let p = PAGES_PER_BLOCK as u128;
-        let v = b.valid as u128;
-        let age = seq_now.saturating_sub(b.last_seq).max(1) as u128;
+        let v = u128::from(b.valid);
+        let age = u128::from(seq_now.saturating_sub(b.last_seq).max(1));
         (p - v) * age * 1024 / (p + v)
     }
 }

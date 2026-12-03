@@ -27,7 +27,7 @@ use crate::shell::{IoError, ShellIo};
 use crate::system::Ssd;
 
 /// One listening TCP socket, as the console needs it.
-#[allow(async_fn_in_trait)]
+#[allow(async_fn_in_trait)] // no Send bound wanted: the firmware runs on one single-threaded executor
 pub trait TelnetStream {
     /// Wait for a client.
     async fn accept(&mut self) -> Result<(), IoError>;
@@ -51,6 +51,7 @@ pub struct TelnetStats {
     pub accept_errors: u32,
 }
 
+#[derive(Debug)]
 pub struct TelnetState {
     s: Cell<TelnetStats>,
     connected: Cell<bool>,
@@ -102,6 +103,12 @@ pub struct TelnetConsole<'a, T: TelnetStream> {
     ssd: &'a Ssd,
     io: &'a mut T,
     rx: Rx,
+}
+
+impl<T: TelnetStream> core::fmt::Debug for TelnetConsole<'_, T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TelnetConsole").finish_non_exhaustive() // the drive and the stream: not printed
+    }
 }
 
 impl<'a, T: TelnetStream> TelnetConsole<'a, T> {
@@ -325,6 +332,12 @@ mod sim {
     pub struct SimTelnet {
         inner: Rc<RefCell<Inner>>,
         wake: Rc<Signal<Rm, ()>>,
+    }
+
+    impl core::fmt::Debug for SimTelnet {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.debug_struct("SimTelnet").finish_non_exhaustive()
+        }
     }
 
     impl Default for SimTelnet {

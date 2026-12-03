@@ -27,11 +27,44 @@ pub struct ExecCtx<'a> {
     pub max_steps: u64,
 }
 
+/// Why a run stopped without a result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RunFault {
+    /// A load or store outside the memory the program was given.
+    OutOfBounds,
+    /// The runaway guard: more than [`ExecCtx::max_steps`] steps.
+    StepLimit,
+    /// A helper call with a bad argument (pointer or length).
+    BadHelperArg,
+}
+
+impl RunFault {
+    /// The [`Display`](core::fmt::Display) text, as a `&'static str` (what the log macros take on every backend, defmt included).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RunFault::OutOfBounds => "program accessed memory outside its ranges",
+            RunFault::StepLimit => "program ran past its step limit",
+            RunFault::BadHelperArg => "program passed a bad argument to a helper",
+        }
+    }
+}
+
+impl core::fmt::Display for RunFault {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for RunFault {}
+
 /// The result of one run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunOutcome {
-    /// The program's return value, or `None` if it faulted (the Execute fails).
-    pub value: Option<u64>,
+    /// The program's return value, or why it faulted (the Execute fails).
+    pub value: Result<u64, RunFault>,
     /// Steps taken (instructions, or the runtime's own unit).
     pub steps: u64,
     /// What the program traced, for `cp_ebpf_trace` / the shell.
@@ -39,7 +72,9 @@ pub struct RunOutcome {
 }
 
 /// A runtime for one downloadable Program Type.
-pub trait ProgramRuntime {
+///
+/// Sealed: a runtime also needs a variant of [`Loaded`] and its arms in [`load`] and [`run`], so only this crate can add one.
+pub trait ProgramRuntime: private::Sealed {
     /// The Program Type (PTYPE) of Load Program and of the Program Types log.
     const PTYPE: u8;
     /// The type-specific dword of its Program Types log descriptor (e.g. an instruction set revision).
@@ -52,6 +87,13 @@ pub trait ProgramRuntime {
 
     /// Run `prog` on `mem`.  Never panics on any program `load` accepted: a bad access or a runaway loop is a fault.
     fn run(prog: &Self::Program, mem: &mut dyn Mem, ctx: &ExecCtx<'_>) -> RunOutcome;
+}
+
+mod private {
+    /// Implemented only by this crate's runtimes (see [`super::ProgramRuntime`]).
+    pub trait Sealed {}
+    #[cfg(feature = "cs-ebpf")]
+    impl Sealed for super::Ebpf {}
 }
 
 /// The eBPF runtime: the verifier and interpreter of [`crate::ebpf`].
@@ -71,14 +113,22 @@ impl ProgramRuntime for Ebpf {
 
     fn run(prog: &Self::Program, mem: &mut dyn Mem, ctx: &ExecCtx<'_>) -> RunOutcome {
         match crate::ebpf::run(prog, mem, ctx.pdata, ctx.p1, ctx.p2, ctx.time_ns, ctx.max_steps) {
-            Ok(o) => RunOutcome { value: Some(o.value), steps: o.steps, trace: o.trace },
-            Err(e) => RunOutcome { value: None, steps: e.steps, trace: e.trace },
+            Ok(o) => RunOutcome { value: Ok(o.value), steps: o.steps, trace: o.trace },
+            Err(e) => {
+                let fault = match e.fault {
+                    crate::ebpf::Fault::OutOfBounds => RunFault::OutOfBounds,
+                    crate::ebpf::Fault::StepLimit => RunFault::StepLimit,
+                    crate::ebpf::Fault::BadHelperArg => RunFault::BadHelperArg,
+                };
+                RunOutcome { value: Err(fault), steps: e.steps, trace: e.trace }
+            }
         }
     }
 }
 
 /// A loaded downloadable program, of whichever compiled-in runtime.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub enum Loaded {
     /// Not loaded (an empty or partly loaded slot).
     #[default]

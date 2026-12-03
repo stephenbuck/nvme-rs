@@ -25,20 +25,25 @@ use alloc::vec::Vec;
 
 use crate::config::*;
 
+#[must_use]
 pub fn ppn_to_gb(ppn: u32) -> usize {
     ppn as usize / PAGES_PER_BLOCK
 }
+#[must_use]
 pub fn ppn_to_page(ppn: u32) -> usize {
     ppn as usize % PAGES_PER_BLOCK
 }
+#[must_use]
 pub fn gb_to_die(gb: usize) -> usize {
     gb / BLOCKS_PER_DIE
 }
 /// The plane of a block: its number within the die, modulo [`PLANES`].
 #[allow(clippy::modulo_one)] // PLANES is 1 unless `planes-2` / `planes-4`
+#[must_use]
 pub fn gb_to_plane(gb: usize) -> usize {
     (gb % BLOCKS_PER_DIE) % PLANES
 }
+#[must_use]
 pub fn die_to_ch(die: usize) -> usize {
     die / DIES_PER_CHANNEL
 }
@@ -110,6 +115,7 @@ impl CutArm {
         *self = CutArm { left: Some(n), ..CutArm::default() };
     }
     /// The power is gone (the armed operation has been torn).
+    #[must_use]
     pub fn gone(&self) -> bool {
         self.gone
     }
@@ -198,15 +204,22 @@ pub struct Nand {
     pub stats: NandStats,
 }
 
+impl core::fmt::Debug for Nand {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Nand").finish_non_exhaustive()
+    }
+}
+
 impl Nand {
     /// Fresh, fully erased media with `factory_bad_blocks` random bad blocks.
+    #[must_use]
     pub fn new(seed: u32, factory_bad_blocks: usize) -> Self {
         let mut n = Nand {
             data: vec![0; TOTAL_PAGES * PAGE_SIZE], // erased state = all ones (stored inverted)
             oob: vec![Oob::default(); TOTAL_PAGES],
             injected: vec![0; TOTAL_PAGES],
             blkm: vec![BlockMeta::default(); TOTAL_BLOCKS],
-            rng: if seed != 0 { seed as u64 } else { 1 },
+            rng: if seed != 0 { u64::from(seed) } else { 1 },
             endurance: PE_ENDURANCE,
             cut: CutArm::default(),
             undo: Vec::new(),
@@ -239,8 +252,8 @@ impl Nand {
 
     fn raw_bit_errors(&mut self, gb: usize, p: usize) -> u32 {
         let mean = RBER_BASE_MILLI + RBER_SLOPE_MILLI * self.blkm[gb].pe;
-        let frac = if (self.rnd() % 1000) < (mean % 1000) { 1 } else { 0 };
-        mean / 1000 + frac + self.injected[p] as u32
+        let frac = u32::from((self.rnd() % 1000) < (mean % 1000));
+        mean / 1000 + frac + u32::from(self.injected[p])
     }
 
     /// Page read through the ECC engine (with read-retry).
@@ -264,18 +277,18 @@ impl Nand {
             bits = raw >> k; // each retry halves the raw errors
             if bits <= ECC_T {
                 ok = true;
-                self.stats.read_retries += k as u64;
+                self.stats.read_retries += u64::from(k);
                 break;
             }
         }
         if !ok {
-            self.stats.read_retries += READ_RETRY_MAX as u64;
+            self.stats.read_retries += u64::from(READ_RETRY_MAX);
         }
         if ok {
             read_inverted(&self.data[p * PAGE_SIZE..(p + 1) * PAGE_SIZE], buf);
             if bits > 0 {
                 self.stats.ecc_corrected_pages += 1;
-                self.stats.ecc_corrected_bits += bits as u64;
+                self.stats.ecc_corrected_bits += u64::from(bits);
             }
             ReadResult { status: NandStatus::Ok, corrected_bits: bits }
         } else {
@@ -369,6 +382,7 @@ impl Nand {
     }
 
     /// Has the armed cut happened (the power is gone)?
+    #[must_use]
     pub fn cut_gone(&self) -> bool {
         self.cut.gone()
     }
@@ -424,13 +438,16 @@ impl Nand {
         let p = ppn as usize;
         read_inverted(&self.data[p * PAGE_SIZE..(p + 1) * PAGE_SIZE], buf);
     }
+    #[must_use]
     pub fn oob(&self, ppn: u32) -> &Oob {
         &self.oob[ppn as usize]
     }
+    #[must_use]
     pub fn is_bad(&self, gb: usize) -> bool {
         self.blkm[gb].bad
     }
     /// The marker byte of the block's spare area (`0xFF` when nothing was written there).
+    #[must_use]
     pub fn block_marker(&self, gb: usize) -> u8 {
         self.blkm[gb].marker.unwrap_or(0xFF)
     }
@@ -442,10 +459,12 @@ impl Nand {
             self.stats.bad_blocks += 1;
         }
     }
+    #[must_use]
     pub fn pe_cycles(&self, gb: usize) -> u32 {
         self.blkm[gb].pe
     }
     /// Number of pages written (or consumed) so far in the block.
+    #[must_use]
     pub fn next_page(&self, gb: usize) -> usize {
         self.blkm[gb].next_page as usize
     }

@@ -47,6 +47,7 @@ pub const REAP_MS: u64 = 50;
 type Task<'a> = Pin<Box<dyn Future<Output = ()> + 'a>>;
 
 /// A controller the port routes to: the primary, or a dynamic one.
+#[derive(Debug)]
 pub enum Ctrl<'a> {
     Primary(&'a Ssd),
     Dynamic(Rc<Ssd>),
@@ -84,6 +85,8 @@ struct PConn {
     bound: bool,
     /// Its controller was destroyed.
     gone: bool,
+    /// The host has closed it (`tcp_close` / `rdma_disconnect`): the slot can carry a new connection.
+    freed: bool,
     /// Bytes of an unbound TCP connection not yet forwarded (a partial PDU).
     #[cfg_attr(not(feature = "tcp"), allow(dead_code))]
     pre: Vec<u8>,
@@ -110,6 +113,12 @@ pub struct FabricsPort<'a> {
     rdma: RefCell<Vec<PConn>>,
     busy: Cell<u32>,
     stats: Cell<PortStats>,
+}
+
+impl<'a> core::fmt::Debug for FabricsPort<'a> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("FabricsPort").finish_non_exhaustive()
+    }
 }
 
 impl<'a> FabricsPort<'a> {
@@ -197,7 +206,7 @@ impl<'a> FabricsPort<'a> {
 
     /// Is some live admin connection on the primary controller?
     fn primary_taken(&self) -> bool {
-        #[allow(unused_mut)]
+        #[allow(unused_mut)] // assigned only in builds with `tcp` or `rdma`
         let mut taken = false;
         #[cfg(feature = "tcp")]
         {
@@ -212,7 +221,7 @@ impl<'a> FabricsPort<'a> {
 
     fn owns_open_conn(&self, o: Owner) -> bool {
         let ssd = self.ctrl_of(o);
-        #[allow(unused_mut)]
+        #[allow(unused_mut)] // assigned only in builds with `tcp` or `rdma`
         let mut open = false;
         #[cfg(feature = "tcp")]
         {
@@ -252,7 +261,7 @@ impl<'a> FabricsPort<'a> {
             if self.owns_open_conn(Owner::Dynamic(i)) {
                 continue;
             }
-            let ix = self.dynamic.borrow()[i].as_ref().map(|d| d.ix).unwrap_or(0);
+            let ix = self.dynamic.borrow()[i].as_ref().map_or(0, |d| d.ix);
             self.dynamic.borrow_mut()[i] = None;
             self.tasks.borrow_mut().retain(|(s, _)| *s != i);
             self.new_tasks.borrow_mut().retain(|(s, _)| *s != i);
@@ -301,13 +310,15 @@ impl<'a> FabricsPort<'a> {
 
     // ---- TCP ----------------------------------------------------------------------------------------------
 
-    /// A new TCP connection (accepted by the primary until its Connect says which controller it is for).
+    /// A new TCP connection (accepted by the primary until its Connect says which controller it is for); `None` when the port or the
+    /// primary has no free slot (refuse the connection).
     #[cfg(feature = "tcp")]
-    pub fn tcp_accept(&self) -> u16 {
-        let local = self.primary.tcp_accept();
+    #[must_use = "a refused connection must be closed by the caller"]
+    pub fn tcp_accept(&self) -> Option<u16> {
         let mut v = self.tcp.borrow_mut();
-        v.push(PConn { owner: Owner::Primary, local, admin: false, bound: false, gone: false, pre: Vec::new() });
-        (v.len() - 1) as u16
+        let slot = port_slot(&v)?;
+        let local = self.primary.tcp_accept()?;
+        Some(super::put_slot(&mut v, slot, PConn { owner: Owner::Primary, local, admin: false, bound: false, gone: false, freed: false, pre: Vec::new() }))
     }
 
     /// The controller a connection is on now and its connection id there (for `tcp_exec` and the like).
@@ -418,8 +429,16 @@ impl<'a> FabricsPort<'a> {
         // an unknown controller: the primary answers (invalid parameters / sequence error)
         let target = target.unwrap_or(Owner::Primary);
         if target != Owner::Primary {
-            let c = self.primary.tcp_take_conn(local)?;
-            let new_local = self.ctrl_of(target).tcp_adopt_conn(c);
+            // adopted first, released from the primary only once that worked: a full table refuses with nothing to undo
+            let c = self.primary.tcp_conn(local).ok()?;
+            let Some(new_local) = self.ctrl_of(target).tcp_adopt_conn(c) else {
+                let mut s = self.stats.get();
+                s.refused += 1;
+                self.stats.set(s);
+                self.primary.tcp_reject_connect(local, pdu, NvmeStatus::CONNECT_CONTROLLER_BUSY);
+                return None;
+            };
+            self.primary.tcp_release_slot(local);
             let mut v = self.tcp.borrow_mut();
             v[id as usize].owner = target;
             v[id as usize].local = new_local;
@@ -444,6 +463,9 @@ impl<'a> FabricsPort<'a> {
 
     #[cfg(feature = "tcp")]
     pub async fn tcp_close(&self, id: u16) -> Result<(), TcpError> {
+        if let Some(c) = self.tcp.borrow_mut().get_mut(id as usize) {
+            c.freed = true; // the host lets go of the id, whatever became of its controller
+        }
         let (o, l) = self.tcp_handle(id).ok_or(TcpError::Closed)?;
         self.busy.set(self.busy.get() + 1);
         let r = o.tcp_close(l).await;
@@ -456,15 +478,15 @@ impl<'a> FabricsPort<'a> {
     #[cfg(feature = "tcp")]
     pub fn tcp_is_closed(&self, id: u16) -> bool {
         self.reap();
-        self.tcp_handle(id).map(|(o, l)| o.tcp_is_closed(l)).unwrap_or(true)
+        self.tcp_handle(id).map_or(true, |(o, l)| o.tcp_is_closed(l))
     }
 
     #[cfg(feature = "host")]
     /// Initialize Connection handshake (the primary answers it whatever controller the connection ends up on).
     #[cfg(feature = "tcp")]
-    pub async fn tcp_init(&self, id: u16, hdgst: bool, ddgst: bool, maxr2t: u32) -> Result<(), TcpError> {
+    pub async fn tcp_init(&self, id: u16, dg: Digests, maxr2t: u32) -> Result<(), TcpError> {
         let (o, l) = self.tcp_handle(id).ok_or(TcpError::NoSuchConn)?;
-        o.tcp_init(l, hdgst, ddgst, maxr2t).await
+        o.tcp_init(l, dg, maxr2t).await
     }
 
     #[cfg(feature = "host")]
@@ -472,12 +494,12 @@ impl<'a> FabricsPort<'a> {
     /// Returns the response; its `dw0` is the controller identifier.
     #[cfg(feature = "tcp")]
     #[allow(clippy::too_many_arguments)] // the arguments are the fields of the wire format / command
-    pub async fn tcp_connect(&self, id: u16, qid: u16, cntlid: u16, sqsize: u16, kato: u32, hostnqn: &str, hostid: [u8; 16], hd: bool, dd: bool) -> Result<TcpReply, TcpError> {
+    pub async fn tcp_connect(&self, id: u16, qid: u16, cntlid: u16, sqsize: u16, kato: u32, hostnqn: &str, hostid: [u8; 16], dg: Digests) -> Result<TcpReply, TcpError> {
         let d = connect_data(hostid, cntlid, SUBNQN, hostnqn);
-        self.tcp_send(id, &capsule(&sqe_connect(0, qid, sqsize, kato), &d, hd, dd)).await?;
+        self.tcp_send(id, &capsule(&sqe_connect(0, qid, sqsize, kato), &d, dg)).await?;
         let (o, l) = self.tcp_handle(id).ok_or(TcpError::NoSuchConn)?;
         let bytes = o.tcp_recv(l).await?;
-        for p in parse_pdus(&bytes, hd, dd).ok_or(TcpError::Protocol)? {
+        for p in parse_pdus(&bytes, dg).ok_or(TcpError::Protocol)? {
             match p {
                 Pdu::Resp { dw0, dw1, sqid, status, .. } => return Ok(TcpReply { status, dw0, dw1, sqid, data: Vec::new(), r2ts: 0 }),
                 Pdu::Term { fes, .. } => return Err(TcpError::Terminated(fes)),
@@ -492,6 +514,8 @@ impl<'a> FabricsPort<'a> {
     /// CM connection request.  Returns the port's queue pair id and the CRQSIZE.
     #[cfg(feature = "rdma")]
     pub fn rdma_cm_connect(&self, req: &[u8]) -> Result<(u16, u16), RdmaError> {
+        // the port has no room: refused before a controller is created for it or takes it
+        let Some(slot) = port_slot(&self.rdma.borrow()) else { return Err(RdmaError::Rejected(CM_REJ_NO_RESOURCES)) };
         let (qid, cntlid) = if req.len() >= CM_REQ_LEN { (u16::from_le_bytes([req[2], req[3]]), u16::from_le_bytes([req[8], req[9]])) } else { (0, 0) };
         let owner = if qid == 0 && cntlid == 0xFFFF {
             if !self.primary_taken() {
@@ -517,9 +541,7 @@ impl<'a> FabricsPort<'a> {
             self.reap();
         }
         let (local, crq) = r?;
-        let mut v = self.rdma.borrow_mut();
-        v.push(PConn { owner, local, admin: qid == 0, bound: true, gone: false, pre: Vec::new() });
-        Ok(((v.len() - 1) as u16, crq))
+        Ok((super::put_slot(&mut self.rdma.borrow_mut(), slot, PConn { owner, local, admin: qid == 0, bound: true, gone: false, freed: false, pre: Vec::new() }), crq))
     }
 
     /// The controller a queue pair is on and its id there.
@@ -531,6 +553,9 @@ impl<'a> FabricsPort<'a> {
 
     #[cfg(feature = "rdma")]
     pub async fn rdma_disconnect(&self, id: u16) -> Result<(), RdmaError> {
+        if let Some(c) = self.rdma.borrow_mut().get_mut(id as usize) {
+            c.freed = true; // the host lets go of the id, whatever became of its controller
+        }
         let (o, l) = self.rdma_handle(id).ok_or(RdmaError::NoSuchQp)?;
         self.busy.set(self.busy.get() + 1);
         let r = o.rdma_disconnect(l).await;
@@ -581,4 +606,10 @@ fn connect_target(pdu: &[u8]) -> Option<(u16, u16)> {
         return None;
     }
     Some((u16::from_le_bytes([sqe[42], sqe[43]]), u16::from_le_bytes([pdu[pdo + 16], pdu[pdo + 17]])))
+}
+
+/// A slot for a new connection in one of the port's tables: a freed one, or a new one up to the limit (`None`: refuse).
+#[cfg(any(feature = "tcp", feature = "rdma"))]
+fn port_slot(v: &[PConn]) -> Option<usize> {
+    super::free_slot(v, |c| c.freed)
 }

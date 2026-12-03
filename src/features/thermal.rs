@@ -39,12 +39,14 @@ pub struct ThermalStats {
     pub throttled: [u64; 3],
 }
 
+#[derive(Debug)]
 pub struct ThermalState {
     last_ns: Cell<u64>,
     stats: Cell<ThermalStats>,
 }
 
 impl ThermalState {
+    #[must_use]
     pub fn new() -> Self {
         ThermalState { last_ns: Cell::new(0), stats: Cell::new(ThermalStats::default()) }
     }
@@ -67,11 +69,7 @@ impl Ssd {
         let (t1, t2) = ((h >> 16) as u16, (h & 0xFFFF) as u16);
         if t2 != 0 && t >= t2 {
             2
-        } else if t1 != 0 && t >= t1 {
-            1
-        } else {
-            0
-        }
+        } else { u8::from(t1 != 0 && t >= t1) }
     }
 
     /// Sample the temperature now: account the time since the last sample at the previous level, count transitions.
@@ -97,11 +95,7 @@ impl Ssd {
         s.host_level = new;
         let auto = if t >= TEMP_CRIT_K {
             2
-        } else if t >= TEMP_WARN_K {
-            1
-        } else {
-            0
-        };
+        } else { u8::from(t >= TEMP_WARN_K) };
         s.throttle_level = new.max(auto);
         th.stats.set(s);
         s
@@ -139,7 +133,7 @@ impl Ssd {
     #[cfg(feature = "host")]
     /// Set the host thermal management temperatures (kelvin, 0 = off).
     pub async fn set_hctm(&self, tmt1: u16, tmt2: u16) -> NvmeStatus {
-        self.set_feature(FID_HCTM, (tmt1 as u32) << 16 | tmt2 as u32).await.status
+        self.set_feature(FID_HCTM, u32::from(tmt1) << 16 | u32::from(tmt2)).await.status
     }
 
     #[cfg(feature = "host")]

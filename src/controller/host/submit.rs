@@ -64,7 +64,7 @@ impl Ssd {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // one argument per field of the NVMe command it builds
     pub(crate) fn submit_raw(
         &self,
         qid: u16,
@@ -79,7 +79,7 @@ impl Ssd {
     }
 
     /// Build the SQ entry; `prp2 = Some(..)` makes `host_addr` PRP1 (PRP mode).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // one argument per field of the NVMe command it builds
     pub(crate) fn submit_sqe(
         &self,
         qid: u16,

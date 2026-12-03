@@ -182,6 +182,7 @@ impl FeatState {
 // to the namespace and are kept.  None of them is saveable (Set Features with the Save bit completes Feature Not Saveable).
 
 /// One of the miscellaneous feature identifiers (always built).
+#[must_use]
 pub const fn is_misc_fid(fid: u8) -> bool {
     matches!(
         fid,
@@ -453,6 +454,12 @@ pub struct NvmeCtl {
     pub(crate) pcie: crate::pcie::PcieState,
     /// Interrupt Vector Configuration: bit `v` set = interrupt coalescing disabled for vector `v`.
     pub(crate) ivcd: Cell<u32>,
+}
+
+impl core::fmt::Debug for NvmeCtl {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("NvmeCtl").finish_non_exhaustive()
+    }
 }
 
 impl NvmeCtl {

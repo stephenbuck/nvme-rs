@@ -28,21 +28,20 @@ use crate::config::SSD_NUM_CTX;
 use crate::dma_hw::DMA_NUM_CHANNELS;
 use crate::system::Ssd;
 
-// `pool_size` must be a literal: keep it in sync with the config.
-const _: () = assert!(SSD_NUM_CTX <= 8, "update pool_size of worker_task");
-const _: () = assert!(DMA_NUM_CHANNELS == 2, "update pool_size of dma_engine_task");
+// The pools are sized from the config (embassy-executor 0.8 takes a const expression): each slot is a whole task future in static RAM, so a
+// slot no worker uses is RAM lost (on the RP2350 build, six unused worker slots were 42 KB).
 
 #[embassy_executor::task]
 pub async fn dispatcher_task(ssd: &'static Ssd) {
     match ssd.dispatcher().await {}
 }
 
-#[embassy_executor::task(pool_size = 8)]
+#[embassy_executor::task(pool_size = SSD_NUM_CTX)]
 pub async fn worker_task(ssd: &'static Ssd, id: usize) {
     match ssd.worker(id).await {}
 }
 
-#[embassy_executor::task(pool_size = 2)]
+#[embassy_executor::task(pool_size = DMA_NUM_CHANNELS)]
 pub async fn dma_engine_task(ssd: &'static Ssd, ch: usize) {
     match ssd.dma.engine(&ssd.mem, ch).await {}
 }

@@ -29,10 +29,10 @@ fn read_pdu(s: &mut TcpStream) -> Vec<u8> {
 
 /// Send one command capsule and collect the response (status, data).
 fn exec(s: &mut TcpStream, sqe: &[u8; 64], data: &[u8]) -> (u16, Vec<u8>) {
-    s.write_all(&capsule(sqe, data, false, false)).unwrap();
+    s.write_all(&capsule(sqe, data, Digests::NONE)).unwrap();
     let mut out = Vec::new();
     loop {
-        let pdus = parse_pdus(&read_pdu(s), false, false).unwrap();
+        let pdus = parse_pdus(&read_pdu(s), Digests::NONE).unwrap();
         for p in pdus {
             match p {
                 Pdu::C2hData { datao, data, .. } => {
@@ -52,8 +52,8 @@ fn exec(s: &mut TcpStream, sqe: &[u8; 64], data: &[u8]) -> (u16, Vec<u8>) {
 fn connect_queue(addr: std::net::SocketAddr, qid: u16) -> TcpStream {
     let mut s = TcpStream::connect(addr).unwrap();
     s.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
-    s.write_all(&ic_req(false, false, 3)).unwrap();
-    let r = parse_pdus(&read_pdu(&mut s), false, false).unwrap();
+    s.write_all(&ic_req(Digests::NONE, 3)).unwrap();
+    let r = parse_pdus(&read_pdu(&mut s), Digests::NONE).unwrap();
     assert!(matches!(r.as_slice(), [Pdu::IcResp { .. }]), "{r:?}");
     let d = connect_data([9; 16], if qid == 0 { 0xFFFF } else { 0 }, SUBNQN, HOST);
     let (st, _) = exec(&mut s, &sqe_connect(0, qid, if qid == 0 { 7 } else { 15 }, 0), &d);

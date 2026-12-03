@@ -11,7 +11,7 @@ The library stays generic over its own small traits so it builds and tests on a 
 | Library trait | Standard trait | Adapter in the library (feature) |
 |---|---|---|
 | `hw::nor::NorFlash` | `embedded_storage_async::nor_flash::NorFlash` | `nor::EmbeddedNor<T>` (`embedded-storage`) |
-| `nor_nand::BlockingNor` | `embedded_storage::nor_flash::NorFlash` (blocking) | `nor_nand::HalNor<T>`, sizes raised to 256 B writes / 4 KiB erases (`embedded-storage`); `EmbeddedBlocking<T>` for the async trait |
+| `nor_nand::BlockingNor` | `embedded_storage::nor_flash::NorFlash` (blocking) | `nor_nand::HalNor<T>`, sizes raised to 256 B writes / 4 KiB erases (`embedded-storage`); `AsyncHalNor<T>` for the async trait (the media awaits it: `nor_nand::AsyncNor`); `EmbeddedBlocking<T>` where it has to be synchronous (partitions, record stores) |
 | LED tasks | `embedded_hal::digital::OutputPin` | none needed: the LED tasks take an `OutputPin` (an Embassy `gpio::Output`) directly |
 | `dma_hw::DmaCopy` | none (each HAL has its own DMA API) | the board implements it: the Pico boards run `embassy_rp::dma::copy` on `DMA_CH0` per descriptor |
 | `smbus::SmbusController` | `embedded_hal_async::i2c::I2c` | `smbus::HalI2c<T>`: a NAK is `SmbusError::Nak`, anything else `Bus` (`embedded-hal-async`) |

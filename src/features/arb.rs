@@ -62,7 +62,14 @@ pub struct Arb {
     last: Cell<usize>,
 }
 
+impl core::fmt::Debug for Arb {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Arb").finish_non_exhaustive()
+    }
+}
+
 impl Arb {
+    #[must_use]
     pub fn new() -> Self {
         Arb {
             // reserved up front: an SQ never holds more than its depth, so pushing never allocates

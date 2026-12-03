@@ -80,7 +80,7 @@ pub const WL_ERASE_INTERVAL: u32 = 8; // min block erases between two WL moves
 
 // ---- Firmware queues / buffers ---------------------------------------------
 pub const QUEUE_DEPTH: usize = if cfg!(feature = "size-tiny") { 8 } else { 32 }; // SQ/CQ entries (power of two)
-pub const SSD_NUM_CTX: usize = if cfg!(feature = "size-tiny") { 2 } else if cfg!(feature = "size-psram") { 4 } else { 8 }; // max commands executing concurrently (at most 8: the worker task pool)
+pub const SSD_NUM_CTX: usize = if cfg!(feature = "size-tiny") { 2 } else if cfg!(feature = "size-psram") { 4 } else { 8 }; // max commands executing concurrently (the worker task pool is this size)
 /// Most pages of the NVM staging pool one I/O command stages its data in: the configurable maximum transfer of an NVM command.
 pub const NVM_STAGE_MAX_PAGES: usize = if cfg!(feature = "size-tiny") { 4 } else if cfg!(feature = "size-psram") { 8 } else { 16 };
 /// NVM staging pool: controller DRAM pages shared by the running I/O commands, each taking a run of adjacent pages sized to its
@@ -112,7 +112,10 @@ pub const LED_OFF_NS: u64 = 30_000_000; // minimum off time between blinks
 
 // ---- NVMe admin interface ----------------------------------------------------
 pub const ADMIN_QUEUE_DEPTH: usize = if cfg!(feature = "size-tiny") { 4 } else { 8 }; // admin SQ/CQ entries
-pub const MAX_IO_QUEUES: usize = if cfg!(feature = "size-tiny") { 4 } else { 16 }; // I/O queue pairs the controller supports (QIDs 1..=16), each with its own priority class
+pub const MAX_IO_QUEUES: usize = if cfg!(feature = "size-tiny") { 4 } else { 16 };
+/// Slots in each fabrics connection table (NVMe/TCP connections, RDMA queue pairs, and the port's views of them): a slot is reused once the
+/// host has closed its connection, so this bounds the connections open (or closed but not yet let go of) at one time, not over the drive's life.
+pub const MAX_FABRIC_CONNS: usize = 4 * (MAX_IO_QUEUES + 1); // I/O queue pairs the controller supports (QIDs 1..=16), each with its own priority class
 pub const ADMIN_BUF_SIZE: usize = 4096; // largest admin data transfer (one page, staged in a PRP pool page)
 /// Largest admin data staged in adjacent PRP pool pages (Security Send / Receive, and every admin transfer built or parsed in
 /// place): two pages.  At least one pool page is left for the PRP list such a transfer may need.
@@ -188,6 +191,7 @@ pub const ZNS_ZONE_SIZE: u64 = 64;
 /// parallel and one zone's writes queue on its die.  Without it zone blocks go through the page-mapped FTL's striping.
 pub const ZNS_DIE_MAP: bool = cfg!(feature = "zns-die-map");
 /// The die of zone `z` (meaningful with `ZNS_DIE_MAP`).
+#[must_use]
 pub const fn zns_zone_die(z: usize) -> usize {
     z % NUM_DIES
 }

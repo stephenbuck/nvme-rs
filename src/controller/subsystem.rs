@@ -49,11 +49,13 @@ impl CtrlIds {
 pub const CNTLIDS: [u16; MAX_CONTROLLERS] = [0, 8, 9, 10, 1, 2, 3, 4];
 
 /// Slot of the SR-IOV secondary controller `cntlid` (1..=4).
+#[must_use]
 pub fn secondary_slot(cntlid: u16) -> Option<usize> {
     (1..=4).contains(&cntlid).then(|| DYNAMIC_SLOTS + cntlid as usize - 1)
 }
 
 /// Index of controller `cntlid` in [`CNTLIDS`].
+#[must_use]
 pub fn cntlid_index(cntlid: u16) -> Option<usize> {
     CNTLIDS.iter().position(|&c| c == cntlid)
 }
@@ -93,7 +95,14 @@ pub struct Subsystem {
     pub(crate) kick: [Signal<Rm, ()>; MAX_CONTROLLERS],
 }
 
+impl core::fmt::Debug for Subsystem {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Subsystem").finish_non_exhaustive()
+    }
+}
+
 impl Subsystem {
+    #[must_use]
     pub fn new(media: AnyMedia) -> Self {
         Subsystem {
             ftl: Rc::new(crate::media::MediaCell::new(media)),

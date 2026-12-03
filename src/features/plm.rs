@@ -18,6 +18,7 @@ const SET: u32 = crate::logpages::NVM_SET_ID as u32;
 
 impl FeatState {
     /// The window the controller is in (none with the mode off).
+    #[must_use]
     pub fn plm_window(&self) -> u8 {
         if self.plm_enabled { self.plm_window } else { WINDOW_NONE }
     }

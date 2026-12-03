@@ -93,12 +93,25 @@ enum RelocDst {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum FtlError {
     /// Uncorrectable media error.
     Media,
     /// Out of free flash.
     NoSpace,
 }
+
+impl core::fmt::Display for FtlError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            FtlError::Media => f.write_str("uncorrectable media error"),
+            FtlError::NoSpace => f.write_str("out of free flash"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for FtlError {}
 
 #[derive(Clone, Default, Debug)]
 pub struct FtlStats {
@@ -154,6 +167,12 @@ pub struct Ftl<N: NandDriver = Nand, G: GcPolicy = DefaultGc> {
     /// An atomic multi-block host write in progress: (group id, index of the next page, pages in the group).  Its pages are tagged in the
     /// out-of-band area so mount can tell a group a power loss cut in two; no checkpoint is taken while one is open.
     grp: Option<(u32, u16, u16)>,
+}
+
+impl<N: NandDriver, G: GcPolicy> core::fmt::Debug for Ftl<N, G> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Ftl").finish_non_exhaustive()
+    }
 }
 
 impl<N: NandDriver> Ftl<N> {
@@ -513,7 +532,7 @@ impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
         let Some(v) = self.pick_victim() else { return false };
         self.stats.gc_runs += 1;
         let (ok, moved) = self.relocate_block(v, RelocDst::Gc).await;
-        self.stats.gc_pages_moved += moved as u64;
+        self.stats.gc_pages_moved += u64::from(moved);
         ok
     }
 
@@ -549,7 +568,7 @@ impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
         let Some(v) = self.wl_candidate() else { return false };
         self.stats.wl_runs += 1;
         let (ok, moved) = self.relocate_block(v, RelocDst::Wl).await;
-        self.stats.wl_pages_moved += moved as u64;
+        self.stats.wl_pages_moved += u64::from(moved);
         self.erases_since_wl = 0;
         ok
     }
@@ -714,7 +733,7 @@ impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
         if FTL_LBAS == LOGICAL_BLOCKS {
             self.l2p.clear();
             self.page_valid.clear();
-            for b in self.blk.iter_mut() {
+            for b in &mut self.blk {
                 b.valid = 0;
             }
         } else {
@@ -725,7 +744,7 @@ impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
                 }
             }
         }
-        for b in self.blk.iter_mut() {
+        for b in &mut self.blk {
             if b.state == BlkState::Open {
                 b.state = BlkState::Full; // close open blocks; their pages are now invalid
             }
@@ -783,7 +802,7 @@ impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
             let pe = self.nand.pe_cycles(gb);
             lo = lo.min(pe);
             hi = hi.max(pe);
-            sum += pe as u64;
+            sum += u64::from(pe);
             n += 1;
         }
         match sum.checked_div(n) {
@@ -811,7 +830,7 @@ impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
     }
 
     pub fn valid_pages(&self) -> u32 {
-        self.blk.iter().map(|b| b.valid as u32).sum()
+        self.blk.iter().map(|b| u32::from(b.valid)).sum()
     }
 
     pub fn stats_reset(&mut self) {

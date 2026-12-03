@@ -66,6 +66,7 @@ fn shrank(n: usize) {
 }
 
 /// A global allocator that counts what the inner one hands out.
+#[derive(Debug)]
 pub struct Counting<A>(pub A);
 
 // SAFETY: every method forwards to an allocator that meets `GlobalAlloc`\'s contract and only counts what it returns.

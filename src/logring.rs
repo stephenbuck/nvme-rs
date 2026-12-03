@@ -4,8 +4,9 @@
 //! * [`LOG_LINES`] lines of at most [`LOG_LINE_MAX`] bytes each (`config.rs`), a fixed static ring, no heap.  The oldest line is overwritten; the number of
 //!   overwritten lines is counted (`dmesg` shows it).  Longer messages are cut.
 //! * Lines below the threshold ([`level`], default [`INFO`]) are dropped **before** they are formatted, so `debug!` / `trace!` cost a comparison.
-//! * The ring is one per program (log macros have no handle on a device), so on firmware there is one shared static.  It is not locked: log macros must be called
-//!   from the executor thread (tasks), not from an interrupt handler or a second core.  A call that would re-enter the ring is dropped and counted.
+//! * The ring is one per program (log macros have no handle on a device), so on firmware there is one shared static behind a critical-section mutex: every
+//!   access is a short critical section, so a log macro is safe from a task, an interrupt handler or a second core.  A call that arrives while another
+//!   message is being formatted (re-entry) is dropped and counted.
 //!   With `std` (host tests) the ring is thread local, so every test thread has its own.
 //! * RAM: `LOG_LINES * (LOG_LINE_MAX + 16)` bytes.
 
@@ -19,10 +20,12 @@ pub const INFO: u8 = 2;
 pub const WARN: u8 = 3;
 pub const ERROR: u8 = 4;
 
+#[must_use]
 pub fn level_name(l: u8) -> &'static str {
     ["TRACE", "DEBUG", "INFO", "WARN", "ERROR"].get(l as usize).copied().unwrap_or("?")
 }
 
+#[must_use]
 pub fn level_by_name(s: &str) -> Option<u8> {
     (0..5u8).find(|&l| level_name(l).eq_ignore_ascii_case(s))
 }
@@ -39,7 +42,6 @@ struct Ring {
     lines: [Line; LOG_LINES],
     head: usize,
     len: usize,
-    min_level: u8,
     /// Lines pushed out by newer ones (and lines dropped by the re-entrancy guard).
     lost: u32,
     busy: bool,
@@ -47,7 +49,7 @@ struct Ring {
 
 impl Ring {
     const fn new() -> Self {
-        Ring { lines: [Line { t_ns: 0, level: 0, n: 0, b: [0; LOG_LINE_MAX] }; LOG_LINES], head: 0, len: 0, min_level: INFO, lost: 0, busy: false }
+        Ring { lines: [Line { t_ns: 0, level: 0, n: 0, b: [0; LOG_LINE_MAX] }; LOG_LINES], head: 0, len: 0, lost: 0, busy: false }
     }
 }
 
@@ -71,16 +73,24 @@ impl Write for Fixed<'_> {
 #[cfg(not(feature = "std"))]
 mod store {
     use super::Ring;
-    use core::cell::UnsafeCell;
+    use core::cell::RefCell;
+    use embassy_sync::blocking_mutex::CriticalSectionMutex;
 
-    struct Global(UnsafeCell<Ring>);
-    // SAFETY: documented in the module header: used from the single executor thread only (the rest of the crate is `!Send` as well).
-    unsafe impl Sync for Global {}
-    static RING: Global = Global(UnsafeCell::new(Ring::new()));
+    use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
+    static RING: CriticalSectionMutex<RefCell<Ring>> = CriticalSectionMutex::new(RefCell::new(Ring::new()));
+    /// Outside the ring's lock: a filtered message takes no critical section (a plain load: thumbv6m has those too).
+    static MIN_LEVEL: AtomicU8 = AtomicU8::new(super::INFO);
+
+    /// `f` runs in a critical section (interrupts off, the other core held off) and never logs, so the borrow is never contended.
     pub fn with<R>(f: impl FnOnce(&mut Ring) -> R) -> R {
-        // SAFETY: see above; re-entry is excluded by `Ring::busy`, which every caller of `with` checks.
-        f(unsafe { &mut *RING.0.get() })
+        RING.lock(|r| f(&mut r.borrow_mut()))
+    }
+    pub fn min_level() -> u8 {
+        MIN_LEVEL.load(Relaxed)
+    }
+    pub fn set_min_level(l: u8) {
+        MIN_LEVEL.store(l, Relaxed);
     }
 }
 
@@ -91,22 +101,34 @@ mod store {
 
     std::thread_local! {
         static RING: RefCell<Ring> = const { RefCell::new(Ring::new()) };
+        static MIN_LEVEL: std::cell::Cell<u8> = const { std::cell::Cell::new(super::INFO) };
     }
 
     pub fn with<R>(f: impl FnOnce(&mut Ring) -> R) -> R {
         RING.with(|r| f(&mut r.borrow_mut()))
     }
+    pub fn min_level() -> u8 {
+        MIN_LEVEL.with(std::cell::Cell::get)
+    }
+    pub fn set_min_level(l: u8) {
+        MIN_LEVEL.with(|m| m.set(l));
+    }
 }
 
-use store::with;
+use store::{min_level, set_min_level, with};
 
 /// Record a message (called by the log macros).
 pub fn push(level: u8, args: fmt::Arguments<'_>) {
-    if with(|r| level < r.min_level) {
+    if level < min_level() {
         return;
     }
-    if with(|r| core::mem::replace(&mut r.busy, true)) {
-        with(|r| r.lost += 1);
+    // claim the ring for this message (a message logged while one is being formatted is counted as lost)
+    let busy = with(|r| {
+        let busy = core::mem::replace(&mut r.busy, true);
+        r.lost += u32::from(busy);
+        busy
+    });
+    if busy {
         return;
     }
     // format outside `with`: the arguments are plain values, they never log, but the busy flag guards it anyway
@@ -128,12 +150,13 @@ pub fn push(level: u8, args: fmt::Arguments<'_>) {
 }
 
 /// Lowest level recorded.
+#[must_use]
 pub fn level() -> u8 {
-    with(|r| r.min_level)
+    min_level()
 }
 
 pub fn set_level(l: u8) {
-    with(|r| r.min_level = l.min(ERROR));
+    set_min_level(l.min(ERROR));
 }
 
 pub fn clear() {
@@ -145,6 +168,7 @@ pub fn clear() {
 }
 
 /// `(lines kept, lines lost)`.
+#[must_use]
 pub fn counts() -> (usize, u32) {
     with(|r| (r.len, r.lost))
 }

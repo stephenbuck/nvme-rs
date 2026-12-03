@@ -166,6 +166,12 @@ pub struct PciemBridge<'a, D: PciemDevice> {
     tasks: RefCell<Vec<Task<'a>>>,
 }
 
+impl<'a, D: PciemDevice> core::fmt::Debug for PciemBridge<'a, D> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PciemBridge").finish_non_exhaustive()
+    }
+}
+
 /// One BAR the model decodes (a 64-bit memory BAR, so it takes two config dwords).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BarInfo {
@@ -813,9 +819,15 @@ struct SimState {
     fail_dma: bool,
 }
 
+impl core::fmt::Debug for SimState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SimState").finish_non_exhaustive()
+    }
+}
+
 /// An in-process stand-in for PCIem: events are queued by a test acting as the host, DMA works on a byte vector.
 /// Clones share state.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct SimPciem(Rc<RefCell<SimState>>);
 
 impl SimPciem {
@@ -938,12 +950,7 @@ pub use linux::LinuxPciem;
 mod linux {
     use super::*;
     use std::fs::OpenOptions;
-    use std::os::fd::{AsRawFd, RawFd};
-
-    extern "C" {
-        fn ioctl(fd: i32, req: u64, ...) -> i32;
-        fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
-    }
+    use std::os::fd::AsRawFd;
 
     /// GUESS: the ioctl type character.  Override with the environment variable `PCIEM_IOCTL_MAGIC` (one character).
     pub const DEFAULT_MAGIC: u8 = b'P';
@@ -1106,18 +1113,18 @@ mod linux {
             d.ioc_none(NR_REGISTER)?;
             d.ioc_none(NR_START)?;
             // SAFETY: mapping the fd's ring (offset 0) as the API reference describes; checked for MAP_FAILED below.
-            let p = unsafe { mmap(core::ptr::null_mut(), RING_BYTES, 3, 1, d.fd.as_raw_fd(), 0) };
-            if p as isize == -1 {
+            let p = unsafe { libc::mmap(core::ptr::null_mut(), RING_BYTES, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, d.fd.as_raw_fd(), 0) };
+            if p == libc::MAP_FAILED {
                 return Err(std::io::Error::last_os_error());
             }
-            d.ring = p;
+            d.ring = p.cast::<u8>();
             Ok(d)
         }
 
         fn ioc<T>(&self, dir: u32, nr: u8, arg: &mut T) -> std::io::Result<()> {
             let req = ioc(dir, self.magic, nr, core::mem::size_of::<T>());
             // SAFETY: `arg` is a live repr(C) struct whose size is encoded in the request.
-            let r = unsafe { ioctl(self.fd.as_raw_fd() as RawFd, req, arg as *mut T) };
+            let r = unsafe { libc::ioctl(self.fd.as_raw_fd(), req as _, arg as *mut T) }; // `as _`: the request is c_ulong on glibc, c_int on musl
             if r < 0 {
                 Err(std::io::Error::last_os_error())
             } else {
@@ -1127,7 +1134,7 @@ mod linux {
 
         fn ioc_none(&self, nr: u8) -> std::io::Result<()> {
             // SAFETY: no argument.
-            let r = unsafe { ioctl(self.fd.as_raw_fd(), ioc(IOC_NONE, self.magic, nr, 0)) };
+            let r = unsafe { libc::ioctl(self.fd.as_raw_fd(), ioc(IOC_NONE, self.magic, nr, 0) as _) };
             if r < 0 {
                 Err(std::io::Error::last_os_error())
             } else {
@@ -1136,8 +1143,24 @@ mod linux {
         }
 
         fn ring_u32(&self, off: usize) -> *mut u32 {
-            // SAFETY: inside the mapped ring (head at 0, tail at 64).
+            debug_assert!(off % 4 == 0 && off + 4 <= RING_BYTES, "ring word {off} outside the ring");
+            // SAFETY: inside the mapped ring (head at 0, tail at 64: the only offsets passed).
             unsafe { self.ring.add(off) as *mut u32 }
+        }
+    }
+
+    impl core::fmt::Debug for LinuxPciem {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.debug_struct("LinuxPciem").field("magic", &self.magic).field("func", &self.func).finish_non_exhaustive()
+        }
+    }
+
+    impl Drop for LinuxPciem {
+        fn drop(&mut self) {
+            if !self.ring.is_null() {
+                // SAFETY: `ring` is the RING_BYTES mapping `open` made, and nothing refers into it once the device is dropped.
+                unsafe { libc::munmap(self.ring.cast(), RING_BYTES) };
+            }
         }
     }
 
@@ -1150,6 +1173,8 @@ mod linux {
                 if head == tail {
                     return None;
                 }
+                // the event body is read only after the tail that published it (volatile orders only against other volatile accesses)
+                core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
                 let slot = (head as usize) % RING_SIZE;
                 let p = self.ring.add(128 + slot * EVENT_SIZE);
                 let seq = core::ptr::read_unaligned(p as *const u64);
@@ -1158,6 +1183,8 @@ mod linux {
                 let offset = core::ptr::read_unaligned(p.add(16) as *const u64);
                 let size = core::ptr::read_unaligned(p.add(24) as *const u32);
                 let data = core::ptr::read_unaligned(p.add(32) as *const u64);
+                // the body is read before the slot goes back to the kernel
+                core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
                 core::ptr::write_volatile(self.ring_u32(0), head.wrapping_add(1));
                 let kind = match ty {
                     1 => EventKind::MmioRead,

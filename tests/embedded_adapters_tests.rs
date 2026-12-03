@@ -193,6 +193,73 @@ mod hal_nor {
         assert!(f.erase(56 * 1024, 72 * 1024).is_err(), "past the end");
         assert_eq!(f.0 .1.len(), 3, "the two sectors that exist, then the failing one; nothing after it");
     }
+
+    /// The same flash behind the async HAL traits: every operation yields once before it runs, as a DMA or interrupt driven flash would.
+    struct AsyncFlash(Flash);
+
+    impl embedded_storage_async::nor_flash::ErrorType for AsyncFlash {
+        type Error = FlashErr;
+    }
+
+    impl embedded_storage_async::nor_flash::ReadNorFlash for AsyncFlash {
+        const READ_SIZE: usize = 1;
+        async fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), FlashErr> {
+            embassy_futures::yield_now().await;
+            embedded_storage::nor_flash::ReadNorFlash::read(&mut self.0, offset, bytes)
+        }
+        fn capacity(&self) -> usize {
+            self.0 .0.len()
+        }
+    }
+
+    impl embedded_storage_async::nor_flash::NorFlash for AsyncFlash {
+        const WRITE_SIZE: usize = 1;
+        const ERASE_SIZE: usize = 4096;
+        async fn erase(&mut self, from: u32, to: u32) -> Result<(), FlashErr> {
+            embassy_futures::yield_now().await;
+            embedded_storage::nor_flash::NorFlash::erase(&mut self.0, from, to)
+        }
+        async fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), FlashErr> {
+            embassy_futures::yield_now().await;
+            embedded_storage::nor_flash::NorFlash::write(&mut self.0, offset, bytes)
+        }
+    }
+
+    /// The media over an async HAL flash awaits it: while the flash is busy another task runs (here, one that counts its turns), where
+    /// `block_on` would have held up the executor for the whole format.  Erases still go one sector per HAL call, and the pages work.
+    #[test]
+    fn an_async_hal_flash_does_not_hold_up_the_executor() {
+        use core::cell::Cell;
+        use nvme_rs::nand_driver::NandDriver;
+        use nvme_rs::nor_nand::{AsyncHalNor, AsyncNor, NorNand, NOR_NAND_BYTES};
+        assert_eq!(<AsyncHalNor<AsyncFlash> as AsyncNor>::WRITE_SIZE, 256);
+        let flash = AsyncHalNor(AsyncFlash(Flash(vec![0u8; NOR_NAND_BYTES], Vec::new())));
+        let (done, turns) = (Cell::new(false), Cell::new(0u32));
+        let (nand, ()) = embassy_futures::block_on(embassy_futures::join::join(
+            async {
+                let r = NorNand::format_async(flash, 0).await;
+                done.set(true);
+                r
+            },
+            async {
+                while !done.get() {
+                    turns.set(turns.get() + 1);
+                    embassy_futures::yield_now().await;
+                }
+            },
+        ));
+        let mut nand = nand.expect("format");
+        assert!(turns.get() > 100, "the other task ran while the flash was busy: {} turns", turns.get());
+        let page = vec![0xA5u8; nvme_rs::config::PAGE_SIZE];
+        let mut back = vec![0u8; nvme_rs::config::PAGE_SIZE];
+        embassy_futures::block_on(async {
+            assert_eq!(nand.program(0, &page, 7, 1).await, nvme_rs::nand::NandStatus::Ok);
+            assert_eq!(nand.read(0, &mut back).await.status, nvme_rs::nand::NandStatus::Ok);
+        });
+        assert_eq!(back, page);
+        let erases = &nand.into_flash().0 .0 .1;
+        assert!(erases.iter().all(|&(a, b)| b - a == 4096), "one HAL call per sector");
+    }
 }
 
 // ---- embassy-usb CdcAcmClass ------------------------------------------------------------------------------------------------------

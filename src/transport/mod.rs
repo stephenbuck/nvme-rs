@@ -20,5 +20,5 @@ pub mod vfio_user;
 pub use dataptr::*;
 #[allow(unused_imports)] // empty without `tcp` and `rdma`
 pub use nvmf::*;
-#[allow(unused_imports)]
+#[allow(unused_imports)] // empty in builds without the management transports
 pub use mgmt::*;

@@ -74,6 +74,7 @@ pub enum Lifecycle {
 }
 
 impl Lifecycle {
+    #[must_use]
     pub fn from_word(w: u32) -> Self {
         if w & LC_RMA != 0 {
             Lifecycle::Rma
@@ -87,12 +88,14 @@ impl Lifecycle {
             Lifecycle::Blank
         }
     }
+    #[must_use]
     pub fn to_u8(self) -> u8 {
         self as u8
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum OtpError {
     OutOfRange,
     /// The region (or the whole array, in this lifecycle state) cannot be programmed any more.
@@ -108,6 +111,23 @@ pub enum OtpError {
     /// The backing store could not take the change; the fuses are as they were.
     Backing,
 }
+
+impl core::fmt::Display for OtpError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            OtpError::OutOfRange => f.write_str("fuse word out of range"),
+            OtpError::Locked => f.write_str("fuse region locked"),
+            OtpError::WouldClearBit => f.write_str("would clear a blown fuse"),
+            OtpError::Denied => f.write_str("fuse word cannot be written this way"),
+            OtpError::Secret => f.write_str("the device secret is never readable"),
+            OtpError::BadTransition => f.write_str("lifecycle transition not allowed"),
+            OtpError::Backing => f.write_str("fuse backing store failed; fuses unchanged"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for OtpError {}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OtpStats {
@@ -154,6 +174,7 @@ pub trait OtpBacking {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BackingError {
     Io,
     /// What is stored does not check out (wrong magic, size or CRC): it is not treated as a blank chip.
@@ -162,10 +183,29 @@ pub enum BackingError {
     WouldClear,
 }
 
+impl core::fmt::Display for BackingError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            BackingError::Io => f.write_str("fuse backing store I/O failed"),
+            BackingError::Corrupt => f.write_str("fuse backing store corrupt"),
+            BackingError::WouldClear => f.write_str("backing store would clear a blown fuse"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for BackingError {}
+
 pub struct OtpState {
     w: RefCell<[u32; OTP_WORDS]>,
     stats: Cell<OtpStats>,
     backing: RefCell<Option<alloc::boxed::Box<dyn OtpBacking>>>,
+}
+
+impl core::fmt::Debug for OtpState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("OtpState").finish_non_exhaustive()
+    }
 }
 
 /// What survives a power cycle: all of it (and the backing, which is attached to the next controller; its contents are read again).
@@ -175,7 +215,14 @@ pub struct OtpPersist {
     backing: Option<alloc::boxed::Box<dyn OtpBacking>>,
 }
 
+impl core::fmt::Debug for OtpPersist {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("OtpPersist").finish_non_exhaustive()
+    }
+}
+
 impl OtpState {
+    #[must_use]
     pub fn new() -> Self {
         OtpState { w: RefCell::new([0; OTP_WORDS]), stats: Cell::new(OtpStats::default()), backing: RefCell::new(None) }
     }
@@ -349,7 +396,7 @@ impl OtpState {
         self.w.borrow_mut()[i] = v;
         let mut s = self.stats.get();
         s.programs += 1;
-        s.bits_blown += mask.count_ones() as u64;
+        s.bits_blown += u64::from(mask.count_ones());
         self.stats.set(s);
         self.write_through(old_w, old_s)?;
         Ok(v)

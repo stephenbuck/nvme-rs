@@ -148,6 +148,12 @@ pub struct PmrState {
     backing: RefCell<Option<Box<dyn PmrBacking>>>,
 }
 
+impl core::fmt::Debug for PmrState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PmrState").finish_non_exhaustive()
+    }
+}
+
 /// What a power cycle keeps: the contents (as they are now, with the log of what is not persistent yet), the setting and the backing.
 pub struct PmrPersist {
     mem: Vec<u8>,
@@ -158,7 +164,14 @@ pub struct PmrPersist {
     backing: Option<Box<dyn PmrBacking>>,
 }
 
+impl core::fmt::Debug for PmrPersist {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PmrPersist").finish_non_exhaustive()
+    }
+}
+
 impl PmrState {
+    #[must_use]
     pub fn new() -> Self {
         PmrState {
             mem: RefCell::new(vec![0; PMR_SIZE]),
@@ -203,7 +216,7 @@ impl PmrState {
     }
 
     fn bar_base(&self) -> u64 {
-        ((self.bar_hi.get() as u64) << 32 | self.bar_lo.get() as u64) & !(PMR_SIZE as u64 - 1) & !0xF
+        (u64::from(self.bar_hi.get()) << 32 | u64::from(self.bar_lo.get())) & !(PMR_SIZE as u64 - 1) & !0xF
     }
 
     fn store(&self, off: usize, len: usize) {
@@ -315,8 +328,8 @@ impl Ssd {
             REG_PMRCTL => {
                 p.ctl.set(v & PMRCTL_EN);
             }
-            REG_PMRMSCL => self.pmr_set_msc(p.msc.get() & !0xFFFF_FFFF | (v & (PMRMSC_CMSE | 0xFFFF_F000)) as u64),
-            REG_PMRMSCU => self.pmr_set_msc(p.msc.get() & 0xFFFF_FFFF | (v as u64) << 32),
+            REG_PMRMSCL => self.pmr_set_msc(p.msc.get() & !0xFFFF_FFFF | u64::from(v & (PMRMSC_CMSE | 0xFFFF_F000))),
+            REG_PMRMSCU => self.pmr_set_msc(p.msc.get() & 0xFFFF_FFFF | u64::from(v) << 32),
             _ => return false,
         }
         true
@@ -326,7 +339,7 @@ impl Ssd {
         let p = &self.nvme.pmr;
         p.msc.set(v);
         p.sts.set(0);
-        if v & PMRMSC_CMSE as u64 != 0 {
+        if v & u64::from(PMRMSC_CMSE) != 0 {
             let (cba, len) = (v & !0xFFF, PMR_SIZE as u64);
             let overlaps = |base: u64, size: u64| cba < base + size && base < cba + len;
             if cba == 0 || cba.checked_add(len).is_none() || overlaps(HOST_MEM_BASE, HOST_MEM_SIZE as u64) || overlaps(DEV_DRAM_BASE, DEV_DRAM_SIZE as u64) {

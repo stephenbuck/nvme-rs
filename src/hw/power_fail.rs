@@ -40,7 +40,7 @@ use crate::system::Ssd;
 use crate::time::sleep_ns;
 
 /// A source of the power-fail signal.
-#[allow(async_fn_in_trait)]
+#[allow(async_fn_in_trait)] // no Send bound wanted: the firmware runs on one single-threaded executor
 pub trait PowerFailSignal {
     /// Return when power is failing (at once if it already is).
     async fn wait_fail(&mut self);
@@ -195,14 +195,16 @@ pub struct RailConfig {
 
 impl RailConfig {
     /// A 5 V rail through 30 k / 10 k on a 12-bit, 3.3 V ADC, failing below 4.5 V for 3 samples 50 us apart.
+    #[must_use]
     pub fn usb_5v() -> Self {
         RailConfig { codes: 4096, vref_mv: 3300, r_top_ohm: 30_000, r_bottom_ohm: 10_000, threshold_mv: 4500, samples: 3, period_ns: 50_000 }
     }
 
     /// The rail voltage a code stands for, in mV.
+    #[must_use]
     pub fn code_to_mv(&self, code: u16) -> u32 {
-        let pin = code as u64 * self.vref_mv as u64 / self.codes.max(1) as u64;
-        (pin * (self.r_top_ohm as u64 + self.r_bottom_ohm as u64) / self.r_bottom_ohm.max(1) as u64) as u32
+        let pin = u64::from(code) * u64::from(self.vref_mv) / u64::from(self.codes.max(1));
+        (pin * (u64::from(self.r_top_ohm) + u64::from(self.r_bottom_ohm)) / u64::from(self.r_bottom_ohm.max(1))) as u32
     }
 }
 
@@ -278,6 +280,7 @@ pub struct SimPowerFail(Rc<SimInner>);
 
 #[cfg(feature = "host")]
 impl SimPowerFail {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -285,10 +288,12 @@ impl SimPowerFail {
     pub fn trigger(&self) {
         self.0.failed.set(true);
     }
+    #[must_use]
     pub fn is_failing(&self) -> bool {
         self.0.failed.get()
     }
     /// The reports the task handed back (one per signal).
+    #[must_use]
     pub fn reports(&self) -> Vec<PlpReport> {
         self.0.reports.borrow().clone()
     }

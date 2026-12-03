@@ -38,8 +38,10 @@ for a whole block.  The executor still does not run until the block's erase is d
 ## Flash adapters
 
 * `BlockingNor` is the driver's trait (`read` / `erase` / `write`, 256 B program page, 4 KiB sector).  `boards/pico2/src/main.rs` wraps embassy-rp's blocking `Flash` in a newtype.
-* `EmbeddedBlocking` (feature `embedded-storage`): any `embedded_storage_async::nor_flash::NorFlash`, run to completion with `embassy_futures::block_on`.  Fine for a flash whose
-  async methods call the blocking ones; it holds the executor for the duration with an interrupt driven flash.  Written from memory; compiled only against a stand-in.
+* The media (`NorNand`) awaits its flash (`AsyncNor`; every `BlockingNor` is one).  `AsyncHalNor` (feature `embedded-storage`): any
+  `embedded_storage_async::nor_flash::NorFlash`, awaited, one erase sector per HAL call, so the executor (the watchdog task among others) runs while the
+  flash is busy; mount with `NorNand::open_async` / `format_async`.  `EmbeddedBlocking` runs the async trait to completion with `block_on`, for what has
+  to be synchronous (`flash_part` partitions, the small NOR record stores).  Written from memory; compiled only against stand-ins.
 
 ## The board crate
 

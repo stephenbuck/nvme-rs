@@ -25,13 +25,14 @@ pub const IFC_OOB: u8 = 2;
 /// MI status for a prohibited MI command.
 pub const MIS_PROHIBITED: u8 = 0x0F;
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct LockdownState {
     /// (scope, object) -> interface bitmask (bit0 in-band, bit1 out-of-band).
     t: RefCell<BTreeMap<(u8, u8), u8>>,
 }
 
 impl LockdownState {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -108,7 +109,7 @@ impl Ssd {
     #[cfg(feature = "host")]
     /// Host helper: issue Lockdown.  `ifc` 0 in-band, 1 out-of-band, 2 both.
     pub async fn lockdown(&self, scp: u8, prohibit: bool, ifc: u8, ofi: u8) -> AdminCqe {
-        let cdw10 = scp as u32 | (prohibit as u32) << 4 | (ifc as u32) << 5 | (ofi as u32) << 8;
+        let cdw10 = u32::from(scp) | u32::from(prohibit) << 4 | u32::from(ifc) << 5 | u32::from(ofi) << 8;
         self.admin(AdminCmd { opcode: OP_LOCKDOWN, cdw10, ..Default::default() }).await
     }
 

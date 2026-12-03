@@ -30,7 +30,8 @@ impl core::fmt::Display for FlashIoError {
     }
 }
 
-impl core::error::Error for FlashIoError {}
+#[cfg(feature = "std")]
+impl std::error::Error for FlashIoError {}
 
 /// Two sectors of records at `base` of a flash.
 #[derive(Clone, Debug)]
@@ -50,6 +51,7 @@ pub struct Ring {
 }
 
 impl Ring {
+    #[must_use]
     pub fn new<F: BlockingNor>(base: u32, payload: usize) -> Self {
         let slot = (payload + 12).div_ceil(F::WRITE_SIZE) * F::WRITE_SIZE;
         assert!(slot <= F::ERASE_SIZE, "a record must fit an erase sector");
@@ -57,6 +59,7 @@ impl Ring {
     }
 
     /// Bytes the ring takes.
+    #[must_use]
     pub const fn bytes(es: usize) -> usize {
         2 * es
     }

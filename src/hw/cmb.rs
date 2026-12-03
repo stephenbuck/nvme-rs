@@ -67,6 +67,7 @@ pub struct CmbStats {
     pub queues_placed: u64,
 }
 
+#[derive(Debug)]
 pub struct CmbState {
     support: Cell<u32>,
     msc: Cell<u64>,
@@ -80,6 +81,7 @@ pub struct CmbState {
 }
 
 impl CmbState {
+    #[must_use]
     pub fn new() -> Self {
         CmbState {
             support: Cell::new(CMBSZ_DEFAULT_SUPPORT),
@@ -101,7 +103,7 @@ impl CmbState {
     }
 
     fn bar_base(&self) -> u64 {
-        ((self.bar_hi.get() as u64) << 32 | self.bar_lo.get() as u64) & !(CMB_SIZE as u64 - 1) & !0xF
+        (u64::from(self.bar_hi.get()) << 32 | u64::from(self.bar_lo.get())) & !(CMB_SIZE as u64 - 1) & !0xF
     }
 }
 
@@ -129,8 +131,8 @@ impl Ssd {
         let c = &self.nvme.cmb;
         match off {
             REG_CMBLOC | REG_CMBSZ | REG_CMBSTS => {} // read only
-            REG_CMBMSC => self.cmb_set_msc(c.msc.get() & !0xFFFF_FFFF | v as u64),
-            0x54 => self.cmb_set_msc(c.msc.get() & 0xFFFF_FFFF | (v as u64) << 32),
+            REG_CMBMSC => self.cmb_set_msc(c.msc.get() & !0xFFFF_FFFF | u64::from(v)),
+            0x54 => self.cmb_set_msc(c.msc.get() & 0xFFFF_FFFF | u64::from(v) << 32),
             _ => return false,
         }
         true

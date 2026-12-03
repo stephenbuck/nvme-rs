@@ -3,6 +3,7 @@
 //! Run:  cargo test --release --features sim --test nvmerdma_tests
 
 
+use nvme_rs::nvmetcp::Digests;
 use nvme_rs::config::*;
 use nvme_rs::fabrics::*;
 use nvme_rs::nvme::*;
@@ -532,9 +533,9 @@ fn subsystem_reset_through_nssr() {
 fn one_transport_owns_the_controller_at_a_time() {
     let ssd = Ssd::new();
     run(&ssd, async {
-        let c = ssd.tcp_accept();
-        ssd.tcp_init(c, false, false, 0).await.unwrap();
-        let r = ssd.tcp_connect(c, 0, 7, 0, HOST, false, false).await.unwrap();
+        let c = ssd.tcp_accept().expect("a free connection slot");
+        ssd.tcp_init(c, Digests::NONE, 0).await.unwrap();
+        let r = ssd.tcp_connect(c, 0, 7, 0, HOST, Digests::NONE).await.unwrap();
         assert_eq!(r.status, 0);
         let (q, _) = ssd.rdma_cm_connect(&rdma_cm_request(0, 0, 4, 8, 0)).unwrap();
         let d = connect_data([7; 16], 0xFFFF, SUBNQN, HOST);
@@ -560,5 +561,22 @@ fn response_queue_head_and_ids() {
         }
         // SQHD advances by one per command and wraps at the queue size the host asked for (8)
         assert!(heads.windows(2).all(|w| w[1] == (w[0] + 1) % 8), "{heads:?}");
+    });
+}
+
+#[test]
+fn queue_pair_slots_are_reused_once_disconnected_and_the_table_is_bounded() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        let req = rdma_cm_request(0, 1, 4, 8, 0);
+        let (a, _) = ssd.rdma_cm_connect(&req).unwrap();
+        ssd.rdma_disconnect(a).await.unwrap();
+        assert_eq!(ssd.rdma_cm_connect(&req).map(|r| r.0), Ok(a), "the disconnected slot is reused");
+        // queue pairs that come and go reuse slots: with a table of MAX_FABRIC_CONNS, three times that many all connect
+        for i in 0..3 * MAX_FABRIC_CONNS {
+            let (q, _) = ssd.rdma_cm_connect(&req).unwrap_or_else(|e| panic!("connect {i}: {e:?}"));
+            assert!(usize::from(q) < MAX_FABRIC_CONNS);
+            ssd.rdma_disconnect(q).await.unwrap();
+        }
     });
 }

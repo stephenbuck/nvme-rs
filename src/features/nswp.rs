@@ -38,16 +38,18 @@ pub const WP_PERMANENT: u8 = 3;
 /// Identify Controller NWPC: all three protected states are supported.
 pub const NWPC_VALUE: u8 = 0b111;
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct NswpState {
     ns: RefCell<BTreeMap<u32, u8>>,
     denied: Cell<u64>,
 }
 
 /// What a power cycle keeps: Write Protect and Permanent Write Protect.
+#[derive(Debug)]
 pub struct NswpPersist(BTreeMap<u32, u8>);
 
 impl NswpState {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -119,7 +121,7 @@ impl Ssd {
             return (NvmeStatus::INVALID_NAMESPACE, 0);
         }
         match (cmd.cdw10 >> 8) & 7 {
-            0 | 2 => (NvmeStatus::SUCCESS, self.nvme.nswp.get(cmd.nsid) as u32),
+            0 | 2 => (NvmeStatus::SUCCESS, u32::from(self.nvme.nswp.get(cmd.nsid))),
             1 => (NvmeStatus::SUCCESS, 0),
             3 => (NvmeStatus::SUCCESS, 0b110), // namespace specific, changeable
             _ => (NvmeStatus::INVALID_FIELD, 0),
@@ -129,7 +131,7 @@ impl Ssd {
     #[cfg(feature = "host")]
     /// Host API: set the write protection state of `nsid`.
     pub async fn ns_set_write_protect(&self, nsid: u32, wps: u8) -> NvmeStatus {
-        let mut c = AdminCmd::set_features(FID_NS_WRITE_PROTECT, wps as u32, false);
+        let mut c = AdminCmd::set_features(FID_NS_WRITE_PROTECT, u32::from(wps), false);
         c.nsid = nsid;
         self.admin(c).await.status
     }

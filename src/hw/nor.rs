@@ -62,6 +62,7 @@ use crate::time::{now_ns, sleep_ns};
 // ---- flash trait --------------------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum NorError {
     /// The device reported a failure (or lost power).
     Failed,
@@ -69,9 +70,22 @@ pub enum NorError {
     OutOfBounds,
 }
 
+impl core::fmt::Display for NorError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            NorError::Failed => f.write_str("NOR flash operation failed"),
+            NorError::Unaligned => f.write_str("NOR flash access not aligned"),
+            NorError::OutOfBounds => f.write_str("NOR flash access out of bounds"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for NorError {}
+
 /// A NOR flash: erase sets bits to 1 in `ERASE_SIZE` sectors, write can only clear bits, in multiples of
 /// `WRITE_SIZE`.  Same shape as `embedded_storage_async::nor_flash::NorFlash` (offsets are `u32`).
-#[allow(async_fn_in_trait)]
+#[allow(async_fn_in_trait)] // no Send bound wanted: the firmware runs on one single-threaded executor
 pub trait NorFlash {
     const WRITE_SIZE: usize;
     const ERASE_SIZE: usize;
@@ -88,6 +102,7 @@ pub trait NorFlash {
 
 /// Adapter for `embedded_storage_async::nor_flash::NorFlash` (Embassy HAL flash).
 #[cfg(feature = "embedded-storage")]
+#[derive(Debug)]
 pub struct EmbeddedNor<T>(pub T);
 
 #[cfg(feature = "embedded-storage")]
@@ -132,6 +147,7 @@ const REC_MAGIC: u16 = 0xA55A;
 const REC_HDR: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StoreError {
     Flash(NorError),
     /// The live data does not fit one erase sector (or a record does).
@@ -141,6 +157,20 @@ pub enum StoreError {
     /// No erased sector to rotate into (cannot happen unless the flash misbehaves).
     NoBlank,
 }
+
+impl core::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            StoreError::Flash(e) => write!(f, "NOR store: {e}"),
+            StoreError::TooLarge => f.write_str("NOR store data does not fit one erase sector"),
+            StoreError::Layout => f.write_str("flash too small or misaligned for the NOR store"),
+            StoreError::NoBlank => f.write_str("no erased sector to rotate into"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for StoreError {}
 
 impl From<NorError> for StoreError {
     fn from(e: NorError) -> Self {
@@ -158,6 +188,7 @@ pub struct NorLayout {
 }
 
 impl NorLayout {
+    #[must_use]
     pub fn new<F: NorFlash>() -> Self {
         let es = F::ERASE_SIZE;
         NorLayout { base: 0, log_sectors: NOR_LOG_SECTORS, slots: FW_SLOTS, slot_bytes: FW_IMAGE_MAX.div_ceil(es) * es }
@@ -166,6 +197,7 @@ impl NorLayout {
     /// [`new`](Self::new), with the firmware slots made smaller when the default does not fit `capacity` bytes (a region of a board's
     /// flash): each slot gets an equal share of what the log leaves, less one sector kept for the panic record.  An image larger than
     /// its slot is then refused by Firmware Commit.  `None` if not even one sector per slot is left.
+    #[must_use]
     pub fn fit<F: NorFlash>(capacity: usize) -> Option<Self> {
         let mut l = Self::new::<F>();
         if l.total::<F>() <= capacity {
@@ -178,6 +210,7 @@ impl NorLayout {
     }
 
     /// Bytes used from `base`.
+    #[must_use]
     pub fn total<F: NorFlash>(&self) -> usize {
         self.log_sectors * F::ERASE_SIZE + self.slots * self.slot_bytes
     }
@@ -235,6 +268,12 @@ pub struct NorStore<F: NorFlash> {
     work: Vec<u8>,
     bad_tail: bool,
     pub stats: StoreStats,
+}
+
+impl<F: NorFlash> core::fmt::Debug for NorStore<F> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("NorStore").finish_non_exhaustive()
+    }
 }
 
 use crate::util::bytes::{get_u16 as le16, get_u32 as le32};
@@ -565,7 +604,7 @@ impl<F: NorFlash> NorStore<F> {
         let r = if self.bad_tail || self.wp + need > self.es { self.rotate(Some((key, val))).await } else { self.append(key, val).await };
         r?;
         // the value is in the log: now it is the live one (sized above, so this cannot fail)
-        self.live_set(key, val, self.next_rec - 1).map(|_| true)
+        self.live_set(key, val, self.next_rec - 1).map(|()| true)
     }
 
     // ---- firmware image slots -------------------------------------------------------------------------
@@ -627,7 +666,7 @@ fn smart_into(s: &Smart, v: &mut [u8; SMART_LEN]) {
         v[1 + i * 8..9 + i * 8].copy_from_slice(&x.to_le_bytes());
     }
     v[73..77].copy_from_slice(&s.san_cdw10.to_le_bytes());
-    v[77] = s.san_ran as u8 | (s.gde as u8) << 1;
+    v[77] = u8::from(s.san_ran) | u8::from(s.gde) << 1;
 }
 
 fn smart_from_bytes(b: &[u8]) -> Option<Smart> {
@@ -661,7 +700,7 @@ fn features_into(f: &FeatState, v: &mut [u8; FEATURES_LEN]) {
     for (i, x) in f.temp_over.iter().chain(f.temp_under.iter()).enumerate() {
         v[9 + i * 2..11 + i * 2].copy_from_slice(&x.to_le_bytes());
     }
-    v[17] = f.vwc as u8;
+    v[17] = u8::from(f.vwc);
     v[18..22].copy_from_slice(&f.irq_coalescing.to_le_bytes());
     v[22..26].copy_from_slice(&f.async_event_config.to_le_bytes());
     v[26] = f.spm;
@@ -710,7 +749,7 @@ fn slot_record(s: &Option<SlotImage>, crc: u32, tlen: u16, v: &mut [u8; SLOT_REC
     v.fill(0);
     if let Some(s) = s {
         v[0] = 1;
-        v[1] = s.requires_reset as u8;
+        v[1] = u8::from(s.requires_reset);
         v[2..10].copy_from_slice(&s.rev);
         v[10..14].copy_from_slice(&s.size.to_le_bytes());
         v[14..18].copy_from_slice(&crc.to_le_bytes());
@@ -792,6 +831,12 @@ pub struct NorState {
     pub(crate) panic: crate::panicrec::PanicState,
 }
 
+impl core::fmt::Debug for NorState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("NorState").finish_non_exhaustive()
+    }
+}
+
 impl Default for NorState {
     fn default() -> Self {
         Self::new()
@@ -799,6 +844,7 @@ impl Default for NorState {
 }
 
 impl NorState {
+    #[must_use]
     pub fn new() -> Self {
         NorState {
             attached: Cell::new(false),
@@ -819,7 +865,7 @@ impl NorState {
             opal_saved: Cell::new(None),
             #[cfg(feature = "tcg")]
             opal_buf: RefCell::new(Vec::new()),
-            panic: Default::default(),
+            panic: crate::panicrec::PanicState::default(),
         }
     }
 
@@ -831,7 +877,7 @@ impl NorState {
     pub(crate) fn detach(&self) {
         self.attached.set(false);
         // nobody will serve waiting syncs any more
-        for w in self.waiters.iter() {
+        for w in &self.waiters {
             if w.gen.get() != 0 && !w.done.get() {
                 w.done.set(true);
                 w.sig.signal(false);
@@ -985,7 +1031,7 @@ impl Ssd {
             b[..FEATURES_LEN].copy_from_slice(&v);
         }
         put!(KEY_FEATURES, FEATURES_LEN);
-        b[0] = self.nor.clean.get() as u8;
+        b[0] = u8::from(self.nor.clean.get());
         put!(KEY_CLEAN, 1);
         b[..8].copy_from_slice(&self.nvme_err_export_count().to_le_bytes());
         put!(KEY_ERRCOUNT, 8);
@@ -1072,7 +1118,7 @@ impl Ssd {
             }
         }
         entries.sort_by_key(|e| e.error_count);
-        let count = st.get(KEY_ERRCOUNT).map(|b| u64::from_le_bytes(b.try_into().unwrap_or([0; 8]))).unwrap_or(0);
+        let count = st.get(KEY_ERRCOUNT).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap_or([0; 8])));
         self.nvme_err_import(count.max(entries.last().map_or(0, |e| e.error_count)), entries);
         if let Some(t) = st.get(KEY_NS).and_then(crate::ns::NsState::from_bytes) {
             self.ns.restore(t);
@@ -1131,7 +1177,7 @@ impl Ssd {
             }
             let ok = match st.read_image(i, img.size as usize + tlens[i] as usize).await {
                 Ok(b) => {
-                    let good = crc32(&b) == crcs[i] && parse_fw_image(&b).map(|p| p == img).unwrap_or(false);
+                    let good = crc32(&b) == crcs[i] && parse_fw_image(&b).is_some_and(|p| p == img);
                     #[cfg(feature = "rot")]
                     if good {
                         self.rot_restore_image(i as u8 + 1, b); // what secure boot verifies: the image as committed, signature included
@@ -1176,13 +1222,13 @@ impl Ssd {
             let ok = self.nor_flush_pass(st).await;
             let mut s = self.nor.stats.get();
             s.flushes += 1;
-            s.failed_flushes += !ok as u64;
+            s.failed_flushes += u64::from(!ok);
             if !ok {
                 error!("NOR flush failed ({} failed so far)", s.failed_flushes);
             }
             s.store = st.stats;
             self.nor.stats.set(s);
-            for w in self.nor.waiters.iter() {
+            for w in &self.nor.waiters {
                 let t = w.gen.get();
                 if t != 0 && t <= g && !w.done.get() {
                     w.done.set(true);
@@ -1257,14 +1303,22 @@ struct SimInner {
 }
 
 #[cfg(feature = "host")]
+impl core::fmt::Debug for SimInner {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SimInner").finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "host")]
 /// A NOR chip with `ERASE_SIZE` 4096 and write granularity `W`.  Programming ANDs the bits (a 0 to 1
 /// attempt is counted in [`violations`](SimNor::violations)).  Cloning shares the chip, so a test keeps
 /// a handle across "power cycles".
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct SimNor<const W: usize = 4>(Rc<RefCell<SimInner>>);
 
 #[cfg(feature = "host")]
 impl<const W: usize> SimNor<W> {
+    #[must_use]
     pub fn new(size: usize) -> Self {
         assert!(size % 4096 == 0);
         SimNor(Rc::new(RefCell::new(SimInner {
@@ -1294,23 +1348,28 @@ impl<const W: usize> SimNor<W> {
         s.cut_at = None;
     }
 
+    #[must_use]
     pub fn is_dead(&self) -> bool {
         self.0.borrow().dead
     }
 
     /// Program / erase operations so far.
+    #[must_use]
     pub fn ops(&self) -> u64 {
         self.0.borrow().ops
     }
 
+    #[must_use]
     pub fn violations(&self) -> u64 {
         self.0.borrow().violations
     }
 
+    #[must_use]
     pub fn erase_count(&self, sector: usize) -> u32 {
         self.0.borrow().erases[sector]
     }
 
+    #[must_use]
     pub fn max_erase_count(&self) -> u32 {
         self.0.borrow().erases.iter().copied().max().unwrap_or(0)
     }
@@ -1320,6 +1379,7 @@ impl<const W: usize> SimNor<W> {
         self.0.borrow_mut().data[offset] ^= xor;
     }
 
+    #[must_use]
     pub fn raw(&self, offset: usize, len: usize) -> Vec<u8> {
         self.0.borrow().data[offset..offset + len].to_vec()
     }

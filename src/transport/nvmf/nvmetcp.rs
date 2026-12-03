@@ -62,7 +62,28 @@ pub const MAX_H2C_DATA: usize = 16384;
 pub const C2H_CHUNK: usize = 8192;
 
 
+/// Which NVMe/TCP digests a connection uses: the CRC32C after each PDU header (HDGST) and after its data (DDGST).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Digests {
+    /// Header digest.
+    pub header: bool,
+    /// Data digest.
+    pub data: bool,
+}
+
+impl Digests {
+    /// No digests.
+    pub const NONE: Self = Self { header: false, data: false };
+    /// Header digest only.
+    pub const HEADER: Self = Self { header: true, data: false };
+    /// Data digest only.
+    pub const DATA: Self = Self { header: false, data: true };
+    /// Both digests.
+    pub const BOTH: Self = Self { header: true, data: true };
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TcpError {
     NoSuchConn,
     Closed,
@@ -72,6 +93,21 @@ pub enum TcpError {
     NoResponse,
     Protocol,
 }
+
+impl core::fmt::Display for TcpError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            TcpError::NoSuchConn => f.write_str("no such NVMe/TCP connection"),
+            TcpError::Closed => f.write_str("NVMe/TCP connection closed"),
+            TcpError::Terminated(fes) => write!(f, "NVMe/TCP connection terminated by the controller (FES {fes:#x})"),
+            TcpError::NoResponse => f.write_str("no response PDU"),
+            TcpError::Protocol => f.write_str("NVMe/TCP protocol error"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for TcpError {}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TcpStats {
@@ -142,6 +178,8 @@ pub(crate) struct TcpConn {
     qid: Cell<Option<u16>>,
     ready: Cell<bool>,
     closed: Cell<bool>,
+    /// The host has let go of the id (`tcp_close`): once closed too, the slot can carry a new connection.
+    released: Cell<bool>,
     hdgst: Cell<bool>,
     ddgst: Cell<bool>,
     maxr2t: Cell<u32>,
@@ -178,7 +216,14 @@ pub struct TcpState {
     auth_ctr: Cell<u64>,
 }
 
+impl core::fmt::Debug for TcpState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TcpState").finish_non_exhaustive()
+    }
+}
+
 impl TcpState {
+    #[must_use]
     pub fn new() -> Self {
         TcpState { conns: RefCell::new(Vec::new()), assoc: RefCell::new(None), resets: Cell::new(0), admin_mem: Cell::new(None), stats: Cell::new(TcpStats::default()), listen: RefCell::new(None), net: Cell::new([0; 4]), cfg: RefCell::new(FabricsConfig::default()), auth_ctr: Cell::new(0) }
     }
@@ -198,6 +243,12 @@ impl TcpState {
 impl Default for TcpState {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl super::Released for TcpConn {
+    fn released(&self) -> bool {
+        self.released.get() // set together with `closed`, with no await between
     }
 }
 
@@ -233,28 +284,26 @@ fn build_pdu(ty: u8, flags: u8, hlen: usize, hdr_fields: &[(usize, &[u8])], data
 impl Ssd {
     // ---- host (socket) API ------------------------------------------------------------------------------
 
-    /// A new TCP connection to the controller; returns its id.
-    pub fn tcp_accept(&self) -> u16 {
-        let c = Rc::new(Self::new_tcp_conn());
-        let mut v = self.nvme.tcp.conns.borrow_mut();
-        v.push(c);
-        (v.len() - 1) as u16
+    /// A new TCP connection to the controller; returns its id, or `None` when every slot is in use (refuse the connection).
+    #[must_use = "a refused connection must be closed by the caller"]
+    pub fn tcp_accept(&self) -> Option<u16> {
+        super::put_conn(&mut self.nvme.tcp.conns.borrow_mut(), Rc::new(Self::new_tcp_conn()))
     }
 
-    /// Hand a connection over to another controller (the fabrics port moves a connection once its Connect says
-    /// which controller it is for).  The slot left behind is a closed placeholder.
-    pub(crate) fn tcp_take_conn(&self, id: u16) -> Option<Rc<TcpConn>> {
-        let mut v = self.nvme.tcp.conns.borrow_mut();
-        let slot = v.get_mut(id as usize)?;
-        let dead = Rc::new(Self::new_tcp_conn());
-        dead.closed.set(true);
-        Some(core::mem::replace(slot, dead))
+    /// The connection handed over to another controller is gone from this one (the fabrics port moves a connection once its Connect
+    /// says which controller it is for, after the other controller adopted it): the slot becomes a closed, free placeholder.
+    pub(crate) fn tcp_release_slot(&self, id: u16) {
+        if let Some(slot) = self.nvme.tcp.conns.borrow_mut().get_mut(id as usize) {
+            let dead = Rc::new(Self::new_tcp_conn());
+            dead.closed.set(true);
+            dead.released.set(true);
+            *slot = dead;
+        }
     }
 
-    pub(crate) fn tcp_adopt_conn(&self, c: Rc<TcpConn>) -> u16 {
-        let mut v = self.nvme.tcp.conns.borrow_mut();
-        v.push(c);
-        (v.len() - 1) as u16
+    /// Take over a connection from another controller; `None` when every slot is in use.
+    pub(crate) fn tcp_adopt_conn(&self, c: Rc<TcpConn>) -> Option<u16> {
+        super::put_conn(&mut self.nvme.tcp.conns.borrow_mut(), c)
     }
 
     /// Answer the Connect capsule PDU `pdu` that arrived on `id` with `st` without processing it.
@@ -269,6 +318,7 @@ impl Ssd {
             qid: Cell::new(None),
             ready: Cell::new(false),
             closed: Cell::new(false),
+            released: Cell::new(false),
             hdgst: Cell::new(false),
             ddgst: Cell::new(false),
             maxr2t: Cell::new(0),
@@ -291,7 +341,7 @@ impl Ssd {
         self.nvme.tcp.assoc.borrow().is_some()
     }
 
-    fn tcp_conn(&self, id: u16) -> Result<Rc<TcpConn>, TcpError> {
+    pub(crate) fn tcp_conn(&self, id: u16) -> Result<Rc<TcpConn>, TcpError> {
         self.nvme.tcp.conns.borrow().get(id as usize).cloned().ok_or(TcpError::NoSuchConn)
     }
 
@@ -350,6 +400,7 @@ impl Ssd {
     /// The host closed the socket: an I/O connection deletes its queue pair, the admin connection ends the association.
     pub async fn tcp_close(&self, id: u16) -> Result<(), TcpError> {
         let c = self.tcp_conn(id)?;
+        c.released.set(true); // the host will not use the id again (closed by the controller before, or now)
         if c.closed.get() {
             return Ok(());
         }
@@ -366,7 +417,7 @@ impl Ssd {
     }
 
     pub fn tcp_is_closed(&self, id: u16) -> bool {
-        self.tcp_conn(id).map(|c| c.closed.get()).unwrap_or(true)
+        self.tcp_conn(id).map_or(true, |c| c.closed.get())
     }
 
     /// Queue id the connection was bound to by Connect.
@@ -442,6 +493,10 @@ impl Ssd {
         let hd = flags & FLAG_HDGST != 0;
         let dd = flags & FLAG_DDGST != 0;
         let bad = |s: &Self, fes: u16, fei: u32| s.tcp_term(c, fes, fei, &pdu[..pdu.len().min(hlen.max(8))]);
+        let hdr_end = hlen + if hd { 4 } else { 0 };
+        if hlen < 8 || pdu.len() < hdr_end {
+            return bad(self, FES_INVALID_HEADER, 2); // the header (and its digest) must be inside the PDU before any field of it is read
+        }
         if !c.ready.get() {
             if ty != PDU_ICREQ {
                 return bad(self, FES_SEQUENCE, 0);
@@ -478,15 +533,14 @@ impl Ssd {
         if c.hdgst.get() != hd {
             return bad(self, FES_INVALID_HEADER, 1);
         }
-        if hd
-            && (pdu.len() < hlen + 4 || crc32c(&pdu[..hlen]) != le32(pdu, hlen)) {
-                self.nvme.tcp.bump(|s| s.digest_errors += 1);
-                return bad(self, FES_HDGST, 0);
-            }
-        if c.ddgst.get() != dd && pdu.len() > hlen + if hd { 4 } else { 0 } {
+        if hd && crc32c(&pdu[..hlen]) != le32(pdu, hlen) {
+            // (the digest is inside the PDU: checked against `hdr_end` above)
+            self.nvme.tcp.bump(|s| s.digest_errors += 1);
+            return bad(self, FES_HDGST, 0);
+        }
+        if c.ddgst.get() != dd && pdu.len() > hdr_end {
             return bad(self, FES_INVALID_HEADER, 1);
         }
-        let hdr_end = hlen + if hd { 4 } else { 0 };
         // data part
         let (data, data_err): (&[u8], bool) = if pdu.len() > hdr_end {
             if pdo != hdr_end {
@@ -661,9 +715,11 @@ impl Ssd {
             }
             let cmd = AdminCmd { opcode, nsid, prp1: if dlen > 0 { bounce } else { 0 }, prp2: 0, cdw10: cdw(10), cdw11: cdw(11), cdw12: cdw(12), cdw13: cdw(13), cdw14: cdw(14), cdw15: cdw(15), ..Default::default() };
             let r = self.admin(cmd).await;
-            (r.status, r.dw0 as u64, if opcode & 2 != 0 { dlen } else { 0 })
+            (r.status, u64::from(r.dw0), if opcode & 2 != 0 { dlen } else { 0 })
         } else {
-            self.fabric_io(c.qid.get().unwrap(), &sqe, bounce, dlen).await
+            // the queue was checked when the capsule arrived, but a queued command can outlive a Disconnect
+            let Some(qid) = c.qid.get() else { return self.tcp_respond(c, cid, NvmeStatus::COMMAND_SEQUENCE_ERROR, 0, 0) };
+            self.fabric_io(qid, &sqe, bounce, dlen).await
         };
         if st.is_success() && out_len > 0 {
             let d = self.host_copy_out(bounce, out_len);
@@ -719,7 +775,7 @@ impl Ssd {
         let data: Option<Vec<u8>> = match opcode {
             OP_IDENTIFY if cdw(10) & 0xFF == 1 => Some(crate::discovery::identify_discovery(self.reg_read32(REG_VS))),
             OP_IDENTIFY => Some(alloc::vec![0u8; 4096]), // no namespaces
-            OP_GET_LOG_PAGE if cdw(10) & 0xFF == crate::discovery::LID_DISCOVERY as u32 => {
+            OP_GET_LOG_PAGE if cdw(10) & 0xFF == u32::from(crate::discovery::LID_DISCOVERY) => {
                 let (addr, svc) = self.nvme.tcp.listen.borrow().clone().unwrap_or(("127.0.0.1".into(), "4420".into()));
                 let log = crate::discovery::discovery_log(0, &addr, &svc, SUBNQN);
                 let want = ((((cdw(11) & 0xFFFF) as usize) << 16 | (cdw(10) >> 16) as usize) + 1) * 4;
@@ -736,7 +792,7 @@ impl Ssd {
             OP_ASYNC_EVENT_REQUEST => return, // stays outstanding
             _ => return self.tcp_respond(c, cid, NvmeStatus::INVALID_OPCODE, 0, 0),
         };
-        if opcode == OP_GET_LOG_PAGE && cdw(10) & 0xFF != crate::discovery::LID_DISCOVERY as u32 {
+        if opcode == OP_GET_LOG_PAGE && cdw(10) & 0xFF != u32::from(crate::discovery::LID_DISCOVERY) {
             return self.tcp_respond(c, cid, NvmeStatus::INVALID_FIELD, 0, 0);
         }
         if let Some(d) = data {
@@ -960,7 +1016,7 @@ impl Ssd {
                     c.qid.set(Some(qid));
                 }
                 t.bump(|s| s.connects += 1);
-                let mut dw0 = self.cntlid() as u32;
+                let mut dw0 = u32::from(self.cntlid());
                 if need_auth {
                     *c.auth.borrow_mut() = Some(super::auth::AuthSt::new());
                     dw0 |= 1 << 17; // NVME_CONNECT_AUTHREQ_ATR
@@ -1047,7 +1103,9 @@ pub enum Pdu {
 
 #[cfg(feature = "host")]
 /// Split a byte stream from the controller into PDUs.  Returns `None` on a malformed stream or digest mismatch.
-pub fn parse_pdus(mut b: &[u8], hd: bool, dd: bool) -> Option<Vec<Pdu>> {
+#[must_use]
+pub fn parse_pdus(mut b: &[u8], dg: Digests) -> Option<Vec<Pdu>> {
+    let (hd, dd) = (dg.header, dg.data);
     let mut out = Vec::new();
     while !b.is_empty() {
         if b.len() < 8 {
@@ -1093,21 +1151,24 @@ pub fn parse_pdus(mut b: &[u8], hd: bool, dd: bool) -> Option<Vec<Pdu>> {
 
 #[cfg(feature = "host")]
 /// ICReq PDU.
-pub fn ic_req(hdgst: bool, ddgst: bool, maxr2t: u32) -> Vec<u8> {
-    build_pdu(PDU_ICREQ, 0, 128, &[(8, &0u16.to_le_bytes()), (11, &[hdgst as u8 | (ddgst as u8) << 1]), (12, &maxr2t.to_le_bytes())], &[], false, false)
+#[must_use]
+pub fn ic_req(dg: Digests, maxr2t: u32) -> Vec<u8> {
+    build_pdu(PDU_ICREQ, 0, 128, &[(8, &0u16.to_le_bytes()), (11, &[u8::from(dg.header) | u8::from(dg.data) << 1]), (12, &maxr2t.to_le_bytes())], &[], false, false)
 }
 
 #[cfg(feature = "host")]
 /// Command capsule PDU with optional in-capsule data.
-pub fn capsule(sqe: &[u8; 64], data: &[u8], hd: bool, dd: bool) -> Vec<u8> {
-    build_pdu(PDU_CMD, 0, 72, &[(8, sqe)], data, hd, dd)
+#[must_use]
+pub fn capsule(sqe: &[u8; 64], data: &[u8], dg: Digests) -> Vec<u8> {
+    build_pdu(PDU_CMD, 0, 72, &[(8, sqe)], data, dg.header, dg.data)
 }
 
 #[cfg(feature = "host")]
 /// H2CData PDU.
-#[allow(clippy::too_many_arguments)]
-pub fn h2c_data(cccid: u16, ttag: u16, datao: u32, data: &[u8], last: bool, hd: bool, dd: bool) -> Vec<u8> {
-    build_pdu(PDU_H2C_DATA, if last { FLAG_LAST } else { 0 }, 24, &[(8, &cccid.to_le_bytes()), (10, &ttag.to_le_bytes()), (12, &datao.to_le_bytes()), (16, &(data.len() as u32).to_le_bytes())], data, hd, dd)
+#[allow(clippy::too_many_arguments)] // one argument per field of the H2CData PDU it builds
+#[must_use]
+pub fn h2c_data(cccid: u16, ttag: u16, datao: u32, data: &[u8], last: bool, dg: Digests) -> Vec<u8> {
+    build_pdu(PDU_H2C_DATA, if last { FLAG_LAST } else { 0 }, 24, &[(8, &cccid.to_le_bytes()), (10, &ttag.to_le_bytes()), (12, &datao.to_le_bytes()), (16, &(data.len() as u32).to_le_bytes())], data, dg.header, dg.data)
 }
 
 
@@ -1127,10 +1188,10 @@ pub struct TcpReply {
 #[cfg(feature = "host")]
 impl Ssd {
     /// Initiator helper: complete the Initialize Connection handshake on `conn`.
-    pub async fn tcp_init(&self, conn: u16, hdgst: bool, ddgst: bool, maxr2t: u32) -> Result<(), TcpError> {
-        self.tcp_send(conn, &ic_req(hdgst, ddgst, maxr2t)).await?;
+    pub async fn tcp_init(&self, conn: u16, dg: Digests, maxr2t: u32) -> Result<(), TcpError> {
+        self.tcp_send(conn, &ic_req(dg, maxr2t)).await?;
         let r = self.tcp_recv(conn).await?;
-        match parse_pdus(&r, false, false).as_deref() {
+        match parse_pdus(&r, Digests::NONE).as_deref() {
             Some([Pdu::IcResp { .. }]) => Ok(()),
             Some([Pdu::Term { fes, .. }]) => Err(TcpError::Terminated(*fes)),
             _ => Err(TcpError::Protocol),
@@ -1139,15 +1200,15 @@ impl Ssd {
 
     /// Initiator helper: send a command (its data in the capsule or through R2T / H2CData, chosen by the SGL in the
     /// SQE), collect C2HData, and return the response.  `hd` / `dd` must match what `tcp_init` negotiated.
-    pub async fn tcp_exec(&self, conn: u16, sqe: &[u8; 64], data_out: &[u8], hd: bool, dd: bool) -> Result<TcpReply, TcpError> {
+    pub async fn tcp_exec(&self, conn: u16, sqe: &[u8; 64], data_out: &[u8], dg: Digests) -> Result<TcpReply, TcpError> {
         let in_cap = sqe[39] == 0x01;
         let cap = if in_cap { data_out } else { &[][..] };
-        self.tcp_send(conn, &capsule(sqe, cap, hd, dd)).await?;
+        self.tcp_send(conn, &capsule(sqe, cap, dg)).await?;
         let mut reply = TcpReply { status: 0, dw0: 0, dw1: 0, sqid: 0, data: Vec::new(), r2ts: 0 };
         let cid = le16(sqe, 2);
         for _ in 0..4096 {
             let bytes = self.tcp_recv(conn).await?;
-            let pdus = parse_pdus(&bytes, hd, dd).ok_or(TcpError::Protocol)?;
+            let pdus = parse_pdus(&bytes, dg).ok_or(TcpError::Protocol)?;
             if pdus.is_empty() {
                 return Err(TcpError::NoResponse);
             }
@@ -1159,7 +1220,7 @@ impl Ssd {
                         let mut off = 0;
                         while off < l {
                             let n = (l - off).min(4096);
-                            self.tcp_send(conn, &h2c_data(cid, ttag, (o + off) as u32, &data_out[o + off..o + off + n], off + n == l, hd, dd)).await?;
+                            self.tcp_send(conn, &h2c_data(cid, ttag, (o + off) as u32, &data_out[o + off..o + off + n], off + n == l, dg)).await?;
                             off += n;
                         }
                     }
@@ -1187,34 +1248,34 @@ impl Ssd {
 
     /// Initiator helper: Connect on `conn` (admin when `qid` = 0), the data in the capsule.
     #[allow(clippy::too_many_arguments)] // the arguments are the fields of the wire format / command
-    pub async fn tcp_connect(&self, conn: u16, qid: u16, sqsize: u16, kato: u32, hostnqn: &str, hd: bool, dd: bool) -> Result<TcpReply, TcpError> {
+    pub async fn tcp_connect(&self, conn: u16, qid: u16, sqsize: u16, kato: u32, hostnqn: &str, dg: Digests) -> Result<TcpReply, TcpError> {
         let d = connect_data([7; 16], if qid == 0 { 0xFFFF } else { 0 }, SUBNQN, hostnqn);
-        self.tcp_exec(conn, &sqe_connect(0, qid, sqsize, kato), &d, hd, dd).await
+        self.tcp_exec(conn, &sqe_connect(0, qid, sqsize, kato), &d, dg).await
     }
 
     /// Initiator helper: DH-HMAC-CHAP (SHA-256, NULL group) on `conn` after its Connect asked for it.  `Ok(true)` when the
     /// controller accepted the host (and, with `ctrl_secret`, the controller proved itself too); `Ok(false)` when refused.
-    pub async fn tcp_authenticate(&self, conn: u16, hostnqn: &str, secret: &[u8], ctrl_secret: Option<&[u8]>, hd: bool, dd: bool) -> Result<bool, TcpError> {
+    pub async fn tcp_authenticate(&self, conn: u16, hostnqn: &str, secret: &[u8], ctrl_secret: Option<&[u8]>, dg: Digests) -> Result<bool, TcpError> {
         use super::auth;
         use super::fabrics::{sqe_auth_recv, sqe_auth_send};
         let tid = 0x1234u16;
         let neg = auth::negotiate(tid);
-        let r = self.tcp_exec(conn, &sqe_auth_send(0x7A01, neg.len() as u32, false), &neg, hd, dd).await?;
+        let r = self.tcp_exec(conn, &sqe_auth_send(0x7A01, neg.len() as u32, false), &neg, dg).await?;
         if r.status != 0 {
             return Ok(false);
         }
-        let r = self.tcp_exec(conn, &sqe_auth_recv(0x7A02, 4096), &[], hd, dd).await?;
+        let r = self.tcp_exec(conn, &sqe_auth_recv(0x7A02, 4096), &[], dg).await?;
         let Some((tid, seq, c1)) = auth::parse_challenge(&r.data) else {
             return Ok(false);
         };
         let rval = auth::response(true, secret, &c1, seq, tid, hostnqn, SUBNQN);
         let c2 = ctrl_secret.map(|_| (crate::crypto::sha256::sha256(&[&c1[..], &seq.to_le_bytes()[..]].concat()), 1u32));
         let rep = auth::reply(tid, &rval, c2);
-        let r = self.tcp_exec(conn, &sqe_auth_send(0x7A03, rep.len() as u32, false), &rep, hd, dd).await?;
+        let r = self.tcp_exec(conn, &sqe_auth_send(0x7A03, rep.len() as u32, false), &rep, dg).await?;
         if r.status != 0 {
             return Ok(false);
         }
-        let r = self.tcp_exec(conn, &sqe_auth_recv(0x7A04, 4096), &[], hd, dd).await?;
+        let r = self.tcp_exec(conn, &sqe_auth_recv(0x7A04, 4096), &[], dg).await?;
         let Some(s1) = auth::parse_success1(&r.data) else {
             return Ok(false); // a Failure1 or garbage
         };
@@ -1224,7 +1285,7 @@ impl Ssd {
                 return Ok(false);
             }
             let s2m = auth::success2(tid);
-            let r = self.tcp_exec(conn, &sqe_auth_send(0x7A05, s2m.len() as u32, false), &s2m, hd, dd).await?;
+            let r = self.tcp_exec(conn, &sqe_auth_send(0x7A05, s2m.len() as u32, false), &s2m, dg).await?;
             return Ok(r.status == 0);
         }
         Ok(true)

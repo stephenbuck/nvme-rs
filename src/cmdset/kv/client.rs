@@ -20,6 +20,7 @@ use super::{SO_ONLY_IF_EXISTS, SO_ONLY_IF_NEW};
 
 /// Why a client call failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ClientError {
     /// The store cannot be reached (yet): Namespace Not Ready, which a host may retry.
     Unavailable,
@@ -28,6 +29,19 @@ pub enum ClientError {
     /// The store failed: Unrecovered Error.
     Io,
 }
+
+impl core::fmt::Display for ClientError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            ClientError::Unavailable => f.write_str("key value store not ready"),
+            ClientError::Full => f.write_str("key value store full"),
+            ClientError::Io => f.write_str("key value store failed"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for ClientError {}
 
 impl From<ClientError> for NvmeStatus {
     fn from(e: ClientError) -> Self {
@@ -84,6 +98,7 @@ pub trait KvClient {
 }
 
 /// The backend: NVMe bookkeeping over a [`KvClient`].
+#[derive(Debug)]
 pub struct ClientKv<C: KvClient> {
     c: C,
     /// `mount` has run for `gen` (`None`: there is no namespace).
@@ -179,7 +194,7 @@ impl<C: KvClient> KvBackend for ClientKv<C> {
 
     async fn save_config(&self, ssd: &Ssd) -> Result<(), NvmeStatus> {
         self.ready()?;
-        Ok(self.c.set_config(ssd.nvme.kv.ednek.get() as u8)?)
+        Ok(self.c.set_config(u8::from(ssd.nvme.kv.ednek.get()))?)
     }
 
     async fn put(&self, ssd: &Ssd, key: &[u8], val: Stage, so: u32, cap: u64) -> Result<(), NvmeStatus> {
@@ -254,6 +269,7 @@ impl<C: KvClient> KvBackend for ClientKv<C> {
 // ---------------------------------------------------------------------------------------------------------------------------------------
 
 /// The stub: no store connected.  Replace it with a client for a real database.
+#[derive(Debug)]
 pub struct NullClient;
 
 impl KvClient for NullClient {

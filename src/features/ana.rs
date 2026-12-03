@@ -56,6 +56,7 @@ pub const AEI_NOTICE_ANA_CHANGE: u8 = 3;
 /// NSIDs the group table covers (the ones above are in group 1).
 const NSIDS: usize = 32;
 
+#[derive(Debug)]
 pub struct AnaState {
     state: [[Cell<u8>; ANA_GROUPS]; MAX_CONTROLLERS],
     gchange: [Cell<u64>; ANA_GROUPS],
@@ -66,6 +67,7 @@ pub struct AnaState {
 }
 
 impl AnaState {
+    #[must_use]
     pub fn new() -> Self {
         AnaState {
             state: core::array::from_fn(|_| core::array::from_fn(|_| Cell::new(ANA_OPTIMIZED))),
@@ -78,7 +80,7 @@ impl AnaState {
 
     /// Group of `nsid` (1 for the ones outside the table).
     pub fn group_of(&self, nsid: u32) -> u32 {
-        self.grp.get(nsid as usize).map_or(1, |c| c.get() as u32)
+        self.grp.get(nsid as usize).map_or(1, |c| u32::from(c.get()))
     }
 
     pub(crate) fn set_group(&self, nsid: u32, g: u32) {
@@ -162,12 +164,12 @@ impl AnaPersist {
         let grp: [u8; NSIDS] = b[o..o + NSIDS].try_into().ok()?;
         o += NSIDS;
         let mut state = [[0u8; ANA_GROUPS]; MAX_CONTROLLERS];
-        for row in state.iter_mut() {
+        for row in &mut state {
             row.copy_from_slice(&b[o..o + ANA_GROUPS]);
             o += ANA_GROUPS;
         }
         let mut gchange = [0u64; ANA_GROUPS];
-        for g in gchange.iter_mut() {
+        for g in &mut gchange {
             *g = u64::from_le_bytes(b[o..o + 8].try_into().ok()?);
             o += 8;
         }
@@ -369,7 +371,7 @@ impl Ssd {
         let buf = self.admin_buf();
         self.host_fill(buf, 4096, 0);
         let mut c = AdminCmd::get_log_page(LID_ANA, NSID_ALL, buf, 4096, rae, 0);
-        c.cdw10 |= (rgo as u32) << 8;
+        c.cdw10 |= u32::from(rgo) << 8;
         let r = self.admin(c).await;
         if !r.status.is_success() {
             return Err(r.status);

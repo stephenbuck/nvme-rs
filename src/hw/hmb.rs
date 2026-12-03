@@ -89,7 +89,14 @@ pub struct HmbState {
     stats: Cell<HmbStats>,
 }
 
+impl core::fmt::Debug for HmbState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("HmbState").finish_non_exhaustive()
+    }
+}
+
 impl HmbState {
+    #[must_use]
     pub fn new() -> Self {
         HmbState { inner: RefCell::new(Inner::default()), stats: Cell::new(HmbStats::default()) }
     }
@@ -157,7 +164,7 @@ impl Ssd {
             i.enabled = false;
             return (NvmeStatus::SUCCESS, 0);
         }
-        let cfg = HmbConfig { hsize: cmd.cdw12, list: ((cmd.cdw13 & !0xF) as u64) | (cmd.cdw14 as u64) << 32, entries: cmd.cdw15 };
+        let cfg = HmbConfig { hsize: cmd.cdw12, list: u64::from(cmd.cdw13 & !0xF) | u64::from(cmd.cdw14) << 32, entries: cmd.cdw15 };
         if cmd.cdw13 & 0xF != 0 {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
@@ -167,7 +174,7 @@ impl Ssd {
                 return if i.cfg == cfg { (NvmeStatus::SUCCESS, 0) } else { (NvmeStatus::COMMAND_SEQUENCE_ERROR, 0) };
             }
         }
-        if cfg.hsize < HMMIN || cfg.entries == 0 || cfg.entries > MAX_DESCRIPTORS || !in_host(cfg.list, cfg.entries as u64 * 16) {
+        if cfg.hsize < HMMIN || cfg.entries == 0 || cfg.entries > MAX_DESCRIPTORS || !in_host(cfg.list, u64::from(cfg.entries) * 16) {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
         if !self.hmb_reachable() {
@@ -178,7 +185,7 @@ impl Ssd {
         let mut pages = 0u64;
         for d in raw.chunks(16) {
             let badd = get_u64(d, 0);
-            let bsize = get_u32(d, 8) as u64;
+            let bsize = u64::from(get_u32(d, 8));
             let bytes = bsize * PAGE_SIZE as u64;
             if bsize == 0 || badd % PAGE_SIZE as u64 != 0 || !in_host(badd, bytes) {
                 return (NvmeStatus::INVALID_FIELD, 0);
@@ -186,7 +193,7 @@ impl Ssd {
             pages += bsize;
             ranges.push((badd, bytes));
         }
-        if pages != cfg.hsize as u64 {
+        if pages != u64::from(cfg.hsize) {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
         let mut i = h.inner.borrow_mut();
@@ -204,7 +211,7 @@ impl Ssd {
         drop(i);
         h.bump(|s| {
             s.enables += 1;
-            s.retained += retain as u64;
+            s.retained += u64::from(retain);
         });
         (NvmeStatus::SUCCESS, 0)
     }
@@ -229,7 +236,7 @@ impl Ssd {
                 return (s, 0);
             }
         }
-        (NvmeStatus::SUCCESS, en as u32)
+        (NvmeStatus::SUCCESS, u32::from(en))
     }
 
     /// Account one NVM read / write against the map cache (called by the I/O path after success).
@@ -296,8 +303,8 @@ impl Ssd {
     pub async fn hmb_enable_raw(&self, hsize: u32, list: u64, entries: u32, mr: bool) -> NvmeStatus {
         let cmd = AdminCmd {
             opcode: OP_SET_FEATURES,
-            cdw10: FID_HMB as u32,
-            cdw11: 1 | (mr as u32) << 1,
+            cdw10: u32::from(FID_HMB),
+            cdw11: 1 | u32::from(mr) << 1,
             cdw12: hsize,
             cdw13: list as u32,
             cdw14: (list >> 32) as u32,
@@ -310,7 +317,7 @@ impl Ssd {
     #[cfg(feature = "host")]
     /// Give the buffer back (`mr`: the host intends to return the same memory later).
     pub async fn hmb_disable(&self, mr: bool) -> NvmeStatus {
-        let cmd = AdminCmd { opcode: OP_SET_FEATURES, cdw10: FID_HMB as u32, cdw11: (mr as u32) << 1, ..Default::default() };
+        let cmd = AdminCmd { opcode: OP_SET_FEATURES, cdw10: u32::from(FID_HMB), cdw11: u32::from(mr) << 1, ..Default::default() };
         self.admin(cmd).await.status
     }
 
@@ -325,7 +332,7 @@ impl Ssd {
         }
         let d = self.host_copy_out(buf, 16);
         let w = |o: usize| get_u32(&d, o);
-        Ok((c.dw0 & 1 != 0, HmbConfig { hsize: w(0), list: w(4) as u64 | (w(8) as u64) << 32, entries: w(12) }))
+        Ok((c.dw0 & 1 != 0, HmbConfig { hsize: w(0), list: u64::from(w(4)) | u64::from(w(8)) << 32, entries: w(12) }))
     }
 
     /// The controller's own view: (enabled, configuration, number of 8 byte cache slots).

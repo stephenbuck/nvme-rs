@@ -10,6 +10,7 @@
 use crate::nvme::*;
 use crate::types::Op;
 
+#[must_use]
 pub const fn admin_opcode_enabled(op: u8) -> bool {
     match op {
         OP_NS_MGMT | OP_NS_ATTACH => cfg!(feature = "nsmgmt"),
@@ -28,6 +29,7 @@ pub const fn admin_opcode_enabled(op: u8) -> bool {
     }
 }
 
+#[must_use]
 pub const fn fid_enabled(fid: u8) -> bool {
     match fid {
         crate::timestamp::FID_TIMESTAMP => cfg!(feature = "timestamp"),
@@ -44,6 +46,7 @@ pub const fn fid_enabled(fid: u8) -> bool {
     }
 }
 
+#[must_use]
 pub const fn lid_enabled(lid: u8) -> bool {
     match lid {
         LID_SELF_TEST => cfg!(feature = "selftest"),
@@ -56,6 +59,7 @@ pub const fn lid_enabled(lid: u8) -> bool {
     }
 }
 
+#[must_use]
 pub const fn cns_enabled(cns: u8) -> bool {
     match cns {
         CNS_ALLOC_NS_LIST | CNS_ALLOC_NS => cfg!(feature = "nsmgmt"),
@@ -67,6 +71,7 @@ pub const fn cns_enabled(cns: u8) -> bool {
 }
 
 /// NVM command set commands that are optional (ONCS).
+#[must_use]
 pub const fn io_opcode_enabled(op: Op) -> bool {
     match op {
         Op::Compare => cfg!(feature = "compare"),
@@ -81,6 +86,7 @@ pub const fn io_opcode_enabled(op: Op) -> bool {
 }
 
 /// The NVM command set opcode (as in the effects log) of an optional command, if it is one.
+#[must_use]
 pub const fn io_effects_opcode_enabled(opcode: u8) -> bool {
     match opcode {
         0x04 => io_opcode_enabled(Op::WriteUncorrectable),

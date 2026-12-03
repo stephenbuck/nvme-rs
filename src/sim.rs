@@ -153,7 +153,7 @@ impl Wake for Flag {
 
 /// The executor's pender: the executor has tasks to poll.  `context` is the run's `AtomicBool` (see [`run`]); the run loop polls
 /// the executor when it is set.  Never polls from here (the executor forbids re-entrant polls).
-#[unsafe(export_name = "__pender")]
+#[export_name = "__pender"] // not `#[unsafe(..)]`: that form needs Rust 1.82, past the MSRV
 fn sim_pender(context: *mut ()) {
     // SAFETY: `run` passes a pointer to a leaked `AtomicBool`, valid for the rest of the program.
     unsafe { &*(context as *const AtomicBool) }.store(true, Ordering::SeqCst);

@@ -107,6 +107,12 @@ pub struct Ssd {
     pub sup: crate::supervisor::SupState,
 }
 
+impl core::fmt::Debug for Ssd {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Ssd").finish_non_exhaustive()
+    }
+}
+
 impl Default for Ssd {
     fn default() -> Self {
         Self::new()
@@ -115,17 +121,20 @@ impl Default for Ssd {
 
 impl Ssd {
     /// First boot of a brand-new drive claiming the default NVMe revision (2.4).
+    #[must_use]
     pub fn new() -> Self {
         Self::with_version(NvmeVersion::default())
     }
 
     /// First boot of a brand-new drive that implements NVMe Base Specification
     /// revision `ver` (1.4 ... 2.4).
+    #[must_use]
     pub fn with_version(ver: NvmeVersion) -> Self {
         Self::with_media(crate::media::model(), ver)
     }
 
     /// First boot of a brand-new drive whose media is a RAM disk (`RamMedia`: no FTL, no flash model; the data is lost over a power cycle).
+    #[must_use]
     pub fn new_ram() -> Self {
         Self::with_media(crate::media::ram(), NvmeVersion::default())
     }
@@ -180,7 +189,7 @@ impl Ssd {
             prp: crate::prp::PrpState::new(),
             led: crate::led::LedState::new(),
             wd: crate::watchdog::WatchdogState::new(),
-            pf: Default::default(),
+            pf: crate::power_fail::PowerFailState::default(),
             adc: crate::adc::AdcState::new(),
             nor: crate::nor::NorState::new(),
             boot: crate::boot::BootCtl::new(),
@@ -215,6 +224,7 @@ impl Ssd {
     /// unsafe shutdowns are incremented), and the mapping table is rebuilt
     /// from the pages' out-of-band data.  Make sure the old firmware future
     /// (`drive`) has been dropped first, as it would be on power loss.
+    #[must_use = "the drive after the power cycle replaces this one"]
     pub fn power_cycle(self) -> Ssd {
         self.power_cycle_one() // no other controllers: nothing to collect or restore
     }
@@ -275,7 +285,7 @@ impl Ssd {
         self.presence.disarm(); // the power cycle removes the controller itself
         let ana = self.sub.ana.persist(); // namespaces keep their ANA group
         self.sub.remove_controller(self.cix);
-        #[allow(clippy::drop_non_drop)]
+        #[allow(clippy::drop_non_drop)] // an explicit drop marks where the secondary controllers end
         drop(self.nvme.virt); // the secondary controllers (virtual functions) go with the primary
         drop(self.sub); // the controller's own handles are now the only ones, unless other controllers still share the subsystem
         let kv = own(self.nvme.kv).into_persist(); // the KV namespace lives on the media

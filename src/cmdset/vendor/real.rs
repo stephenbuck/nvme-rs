@@ -109,16 +109,20 @@ pub struct VendorDone {
 }
 
 impl VendorDone {
+    #[must_use]
     pub fn ok() -> Self {
         VendorDone { status: NvmeStatus::SUCCESS, dw0: 0, out_len: 0 }
     }
+    #[must_use]
     pub fn err(s: NvmeStatus) -> Self {
         VendorDone { status: s, ..Self::ok() }
     }
+    #[must_use]
     pub fn with_dw0(mut self, v: u64) -> Self {
         self.dw0 = v;
         self
     }
+    #[must_use]
     pub fn with_out(mut self, n: usize) -> Self {
         self.out_len = n;
         self
@@ -135,12 +139,25 @@ pub type VendorLogBufFn = fn(&Ssd, &mut [u8]) -> usize;
 pub type VendorSetFn = fn(&Ssd, u32) -> Result<(), NvmeStatus>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum VendorError {
     /// The opcode / identifier is outside the vendor specific range.
     NotVendorRange,
     /// Something is already registered there (unregister it first).
     Duplicate,
 }
+
+impl core::fmt::Display for VendorError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            VendorError::NotVendorRange => f.write_str("opcode or identifier outside the vendor specific range"),
+            VendorError::Duplicate => f.write_str("already registered"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for VendorError {}
 
 /// Counters of the vendor layer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -212,6 +229,12 @@ pub struct VendorState {
     pub(crate) host_buf: Cell<Option<u64>>,
 }
 
+impl core::fmt::Debug for VendorState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("VendorState").finish_non_exhaustive()
+    }
+}
+
 impl Default for VendorState {
     fn default() -> Self {
         Self::new()
@@ -262,7 +285,7 @@ impl VendorState {
         }
         drop(adm);
         let mut io = s.io.borrow_mut();
-        io.insert(VND_IO_NOP, (a(|_, c, _| VendorDone::ok().with_dw0(c.cdw[12] as u64 + 1)), CE_CSUPP));
+        io.insert(VND_IO_NOP, (a(|_, c, _| VendorDone::ok().with_dw0(u64::from(c.cdw[12]) + 1)), CE_CSUPP));
         io.insert(VND_IO_LOOPBACK, (a(loopback), CE_CSUPP));
         io.insert(VND_IO_STATUS_ECHO, (a(status_echo), CE_CSUPP));
         drop(io);
@@ -319,7 +342,7 @@ fn vnd_otp_program(ssd: &Ssd, c: &VendorReq, _: &mut [u8]) -> VendorDone {
             Err(e) => return VendorDone::err(otp_status(e)),
         }
     }
-    VendorDone::ok().with_dw0(last as u64)
+    VendorDone::ok().with_dw0(u64::from(last))
 }
 
 #[cfg(feature = "otp")]
@@ -351,7 +374,7 @@ fn vnd_otp_lifecycle(ssd: &Ssd, c: &VendorReq, _: &mut [u8]) -> VendorDone {
         _ => return VendorDone::err(NvmeStatus::INVALID_FIELD),
     };
     match ssd.nvme.otp.advance_pub(to) {
-        Ok(()) => VendorDone::ok().with_dw0(to.to_u8() as u64),
+        Ok(()) => VendorDone::ok().with_dw0(u64::from(to.to_u8())),
         Err(e) => VendorDone::err(otp_status(e)),
     }
 }
@@ -375,7 +398,7 @@ fn vnd_rot_attest(ssd: &Ssd, c: &VendorReq, out: &mut [u8]) -> VendorDone {
 fn status_echo(_: &Ssd, c: &VendorReq, _: &mut [u8]) -> VendorDone {
     let w = c.cdw[12];
     let st = NvmeStatus { sct: ((w >> 8) & 7) as u8, sc: (w & 0xFF) as u8, dnr: w >> 31 != 0 };
-    VendorDone { status: st, dw0: c.cdw[13] as u64, out_len: 0 }
+    VendorDone { status: st, dw0: u64::from(c.cdw[13]), out_len: 0 }
 }
 
 /// The statistics structure cut to `out` (no heap); returns the bytes written.
@@ -431,6 +454,7 @@ pub(crate) fn write_vendor_stats(ssd: &Ssd, b: &mut [u8; 128]) {
     }
 }
 
+#[must_use]
 pub fn parse_vendor_stats(b: &[u8]) -> VendorStatsPage {
     let q = |i: usize| get_u64(b, 8 + i * 8);
     VendorStatsPage {
@@ -465,7 +489,7 @@ impl Ssd {
             return (NvmeStatus::INVALID_OPCODE, 0);
         };
         let dir = cmd.opcode & 3;
-        let len = cmd.cdw10 as u64 * 4;
+        let len = u64::from(cmd.cdw10) * 4;
         if dir != 0 && len > ADMIN_BUF_SIZE as u64 {
             v.bump(|s| s.errors += 1);
             return (NvmeStatus::INVALID_FIELD, 0);
@@ -540,7 +564,7 @@ impl Ssd {
             return fail(NvmeStatus::INVALID_NAMESPACE);
         }
         let dir = opcode & 3;
-        let len = sqe.cdw[10] as u64 * 4;
+        let len = u64::from(sqe.cdw[10]) * 4;
         if dir != 0 && len > (MAX_XFER_BLOCKS * PAGE_SIZE) as u64 {
             v.bump(|s| s.errors += 1);
             return fail(NvmeStatus::INVALID_FIELD);
@@ -792,7 +816,7 @@ impl Ssd {
             self.host_copy_in(buf, data_in);
         }
         let mut cdw = [0u32; 16];
-        cdw[0] = opcode as u32;
+        cdw[0] = u32::from(opcode);
         cdw[10] = (len / 4) as u32;
         cdw[12..16].copy_from_slice(&cdw12_15);
         let c = self.execute_cmd(1, Op::VendorIo, nsid, cdw, buf).await.map_err(|_| NvmeStatus::INVALID_QID)?;

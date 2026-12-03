@@ -135,7 +135,14 @@ pub struct MctpState {
     pub crc_errors: Cell<u32>,
 }
 
+impl core::fmt::Debug for MctpState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("MctpState").finish_non_exhaustive()
+    }
+}
+
 impl MctpState {
+    #[must_use]
     pub fn new() -> Self {
         let mut vpd = vec![0u8; VPD_SIZE];
         let id = b"EMBASSY SSD DMA   SN0001";
@@ -176,7 +183,7 @@ fn packets(dest: u8, src: u8, tag: u8, to: bool, mtu: usize, msg: &[u8]) -> Vec<
     (0..n)
         .map(|i| {
             let part = &msg[(i * mtu).min(msg.len())..((i + 1) * mtu).min(msg.len())];
-            let f = ((i == 0) as u8 * 0x80) | ((i == n - 1) as u8 * 0x40) | ((i & 3) as u8) << 4 | (to as u8) << 3 | (tag & 7);
+            let f = (u8::from(i == 0) * 0x80) | (u8::from(i == n - 1) * 0x40) | ((i & 3) as u8) << 4 | u8::from(to) << 3 | (tag & 7);
             let mut p = vec![MCTP_HDR_VER, dest, src, f];
             p.extend_from_slice(part);
             p
@@ -271,7 +278,7 @@ impl Ssd {
                 if accepted {
                     m.eid.set(eid);
                 }
-                rsp(CC_SUCCESS, &[(!accepted as u8) << 4, m.eid.get(), 0])
+                rsp(CC_SUCCESS, &[u8::from(!accepted) << 4, m.eid.get(), 0])
             }
             CTL_GET_EID => rsp(CC_SUCCESS, &[m.eid.get(), 0, 0]),
             CTL_GET_UUID => rsp(CC_SUCCESS, &ENDPOINT_UUID),
@@ -398,11 +405,11 @@ impl Ssd {
                 }
                 let s = self.smart_info();
                 let csts = self.reg_read32(REG_CSTS);
-                let t = s.temperature_k as i32 - 273;
+                let t = i32::from(s.temperature_k) - 273;
                 let ctemp = if t >= 0 { t.min(126) as u8 } else { (256 + t.max(-60)) as u8 };
                 let ccs = (csts & 0x1F) as u16; // RDY, CFS, SHST, NSSRO
                 let mut d = vec![0u8; 8];
-                d[0] = 1 << 2 | 1 << 3 | ((self.reg_read32(REG_CSTS) & 2 == 0) as u8 * (1 << 4)); // DF, RNR, P0LA
+                d[0] = 1 << 2 | 1 << 3 | (u8::from(self.reg_read32(REG_CSTS) & 2 == 0) * (1 << 4)); // DF, RNR, P0LA
                 d[1] = s.critical_warning;
                 d[2] = ctemp;
                 d[3] = s.percentage_used;
@@ -494,7 +501,7 @@ impl Ssd {
                         let mut d = vec![SES_PAGE_STATUS, 0, 0, 0, 0, 0, 0, 0];
                         d.extend_from_slice(&[1, 0, 0, 0]); // overall element: OK
                         let (i, f) = (m.ses_ident.get(), m.ses_fault.get());
-                        d.extend_from_slice(&[1, 0, (i as u8) << 1, (f as u8) << 5]); // the slot: OK, ident / fault requested
+                        d.extend_from_slice(&[1, 0, u8::from(i) << 1, u8::from(f) << 5]); // the slot: OK, ident / fault requested
                         d
                     }
                     _ => return err(MIS_INVALID_PARAMETER),
@@ -584,8 +591,8 @@ impl Ssd {
                 return (s, 0);
             }
         }
-        let len = l3[0] as u32 | (l3[1] as u32) << 8;
-        (NvmeStatus::SUCCESS, st as u32 | len << 8)
+        let len = u32::from(l3[0]) | u32::from(l3[1]) << 8;
+        (NvmeStatus::SUCCESS, u32::from(st) | len << 8)
     }
 
     /// Whether the enclosure control page last asked for the slot's identify (locate) and fault indications.
@@ -630,7 +637,7 @@ impl Ssd {
         };
         let mut d = vec![0u8; 12];
         d[0..4].copy_from_slice(&cqe.dw0.to_le_bytes());
-        d[8..12].copy_from_slice(&((cqe.status.field() as u32) << 16 | cqe.cid as u32).to_le_bytes());
+        d[8..12].copy_from_slice(&(u32::from(cqe.status.field()) << 16 | u32::from(cqe.cid)).to_le_bytes());
         if data.is_empty() && cqe.status.is_success() {
             d.extend_from_slice(&self.host_copy_out(buf, dlen));
         }
@@ -677,6 +684,7 @@ impl Ssd {
 
     #[cfg(feature = "host")]
     /// Frame an NVMe-MI message: header, body (from the opcode byte), CRC.
+    #[must_use]
     pub fn mi_frame(nmimt: u8, body: &[u8]) -> Vec<u8> {
         let mut m = vec![MSG_NVME_MI | 0x80, nmimt << 3, 0, 0];
         m.extend_from_slice(body);
@@ -726,6 +734,7 @@ impl Ssd {
 
 #[cfg(feature = "host")]
 /// Text form of an NVMe-MI status for diagnostics.
+#[must_use]
 pub fn mi_status_name(s: u8) -> String {
     match s {
         MIS_SUCCESS => "success".into(),

@@ -4,7 +4,19 @@ use crate::system::Ssd;
 use crate::types::Sqe;
 
 pub struct OpalState;
+
+impl core::fmt::Debug for OpalState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("OpalState").finish_non_exhaustive()
+    }
+}
 pub struct OpalPersist;
+
+impl core::fmt::Debug for OpalPersist {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("OpalPersist").finish_non_exhaustive()
+    }
+}
 impl Default for OpalState {
     fn default() -> Self {
         OpalState

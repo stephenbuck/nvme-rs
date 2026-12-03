@@ -5,7 +5,7 @@ use crate::system::Ssd;
 pub const OP_NVME_MI_SEND: u8 = 0x1D;
 pub const OP_NVME_MI_RECEIVE: u8 = 0x1E;
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct MctpState;
 impl MctpState {
     pub fn new() -> Self {

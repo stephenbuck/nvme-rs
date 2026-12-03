@@ -16,9 +16,8 @@
 //! A Write or Zone Append completes when its blocks are programmed (write-through, the pages are issued together and go to different dies).  Reset
 //! trims the zone and makes the trims durable (`flush_meta`) before it completes.  A program failure turns the zone Read Only.
 
-// The zone table, the bounce page and the store are RefCells held across the flash awaits on purpose: every command that touches the flash holds
-// `Store::lock`, so no other task borrows them meanwhile.
-#![allow(clippy::await_holding_refcell_ref)]
+// The bounce page (and, briefly, the zone table) are RefCells held across flash awaits in the functions marked below, on purpose: every command
+// that touches the flash holds `Store::lock`, so no other task borrows them meanwhile.  The allow is per function so a new borrow elsewhere is caught.
 
 use alloc::boxed::Box;
 use core::cell::{Cell, RefCell};
@@ -82,6 +81,7 @@ impl Store {
 
 impl Ssd {
     /// Recover the zones from the flash (once).  Idempotent; concurrent callers wait for the first.
+    #[allow(clippy::await_holding_refcell_ref)] // bounce page / zone table borrowed across flash awaits: the caller or this function holds `Store::lock`
     pub(crate) async fn zns_mount(&self) {
         let zns = &self.nvme.zns;
         if zns.store.mounted.get() {
@@ -126,7 +126,7 @@ impl Ssd {
                         trimmed = true;
                     }
                 }
-                let (kind, wp) = (words[z] >> 16, (words[z] & 0xFFFF) as u64);
+                let (kind, wp) = (words[z] >> 16, u64::from(words[z] & 0xFFFF));
                 *zone = match kind {
                     K_OFFLINE => Zone { state: ZoneState::Offline, wp: 0, written: lead },
                     K_READ_ONLY => Zone { state: ZoneState::ReadOnly, wp: wp.min(ZNS_ZONE_CAP), written: lead },
@@ -147,6 +147,7 @@ impl Ssd {
     }
 
     /// Write the zone table if a sticky state differs from what is on the flash.  Returns when it is durable.
+    #[allow(clippy::await_holding_refcell_ref)] // bounce page / zone table borrowed across flash awaits: the caller or this function holds `Store::lock`
     pub(super) async fn zns_sync_table(&self, m: &mut AnyMedia) -> Result<(), FtlError> {
         let zns = &self.nvme.zns;
         let now: [u32; ZNS_ZONES] = {

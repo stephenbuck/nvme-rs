@@ -120,6 +120,7 @@ pub const UID_AUTH_SID: u64 = 0x0000_0009_0000_0006;
 pub const UID_AUTH_ADMIN1: u64 = 0x0000_0009_0001_0001;
 /// Physical Presence SID: the Admin SP authority whose only power is Revert (the PIN is printed on the drive label).
 pub const UID_AUTH_PSID: u64 = 0x0000_0009_0001_FF01;
+#[must_use]
 pub const fn uid_auth_user(n: usize) -> u64 {
     0x0000_0009_0003_0000 + n as u64
 }
@@ -127,11 +128,13 @@ pub const UID_CPIN_SID: u64 = 0x0000_000B_0000_0001;
 pub const UID_CPIN_MSID: u64 = 0x0000_000B_0000_8402;
 pub const UID_CPIN_PSID: u64 = 0x0000_000B_0001_FF01;
 pub const UID_CPIN_ADMIN1: u64 = 0x0000_000B_0001_0001;
+#[must_use]
 pub const fn uid_cpin_user(n: usize) -> u64 {
     0x0000_000B_0003_0000 + n as u64
 }
 pub const UID_LOCKING_INFO: u64 = 0x0000_0801_0000_0001;
 /// Locking table row: 0 = global range, 1..=8 the others.
+#[must_use]
 pub const fn uid_range(n: usize) -> u64 {
     if n == 0 {
         0x0000_0802_0000_0001
@@ -139,6 +142,7 @@ pub const fn uid_range(n: usize) -> u64 {
         0x0000_0802_0003_0000 + n as u64
     }
 }
+#[must_use]
 pub const fn uid_key(n: usize) -> u64 {
     if n == 0 {
         0x0000_0806_0000_0001
@@ -146,9 +150,11 @@ pub const fn uid_key(n: usize) -> u64 {
         0x0000_0806_0003_0000 + n as u64
     }
 }
+#[must_use]
 pub const fn uid_ace_rd(n: usize) -> u64 {
     0x0000_0008_0003_E000 + n as u64
 }
+#[must_use]
 pub const fn uid_ace_wr(n: usize) -> u64 {
     0x0000_0008_0003_E800 + n as u64
 }
@@ -187,6 +193,7 @@ pub enum V {
 }
 
 impl V {
+    #[must_use]
     pub fn int(&self) -> Option<u64> {
         if let V::Int(i) = self {
             Some(*i)
@@ -200,6 +207,7 @@ impl V {
             _ => None,
         }
     }
+    #[must_use]
     pub fn named(k: u64, v: V) -> V {
         V::Named(alloc::boxed::Box::new(V::Int(k)), alloc::boxed::Box::new(v))
     }
@@ -233,13 +241,16 @@ impl Wipe for Vec<V> {
 pub struct Enc(pub Vec<u8>);
 
 impl Enc {
+    #[must_use]
     pub fn new() -> Self {
         Enc(Vec::with_capacity(64)) // most method calls and replies fit: avoids the 4 -> 8 -> 16 -> 32 regrowth of an empty Vec
     }
+    #[must_use]
     pub fn tok(mut self, t: u8) -> Self {
         self.0.push(t);
         self
     }
+    #[must_use]
     pub fn int(mut self, v: u64) -> Self {
         if v < 64 {
             self.0.push(v as u8);
@@ -251,6 +262,7 @@ impl Enc {
         }
         self
     }
+    #[must_use]
     pub fn bytes(mut self, b: &[u8]) -> Self {
         if b.len() < 16 {
             self.0.push(0xA0 | b.len() as u8);
@@ -264,22 +276,28 @@ impl Enc {
         self.0.extend_from_slice(b);
         self
     }
+    #[must_use]
     pub fn uid(self, u: u64) -> Self {
         self.bytes(&u.to_be_bytes())
     }
+    #[must_use]
     pub fn start_list(self) -> Self {
         self.tok(T_START_LIST)
     }
+    #[must_use]
     pub fn end_list(self) -> Self {
         self.tok(T_END_LIST)
     }
     /// Named value with an integer name.
+    #[must_use]
     pub fn named_int(self, k: u64, v: u64) -> Self {
         self.tok(T_START_NAME).int(k).int(v).tok(T_END_NAME)
     }
+    #[must_use]
     pub fn named_bytes(self, k: u64, v: &[u8]) -> Self {
         self.tok(T_START_NAME).int(k).bytes(v).tok(T_END_NAME)
     }
+    #[must_use]
     pub fn v(mut self, v: &V) -> Self {
         match v {
             V::Int(i) => self = self.int(*i),
@@ -296,6 +314,7 @@ impl Enc {
         }
         self
     }
+    #[must_use]
     pub fn finish(mut self) -> Vec<u8> {
         core::mem::take(&mut self.0)
     }
@@ -316,11 +335,11 @@ fn parse_one(b: &[u8], pos: &mut usize) -> Option<V> {
         Some(if is_bytes || len > 8 {
             V::Bytes(s.to_vec())
         } else {
-            V::Int(s.iter().fold(0u64, |a, &x| a << 8 | x as u64))
+            V::Int(s.iter().fold(0u64, |a, &x| a << 8 | u64::from(x)))
         })
     };
     match t {
-        0x00..=0x7F => Some(V::Int((t & 0x3F) as u64)),
+        0x00..=0x7F => Some(V::Int(u64::from(t & 0x3F))),
         0x80..=0xBF => atom(b, pos, (t & 0x0F) as usize, t & 0x20 != 0),
         0xC0..=0xDF => {
             let len = ((t & 7) as usize) << 8 | *b.get(*pos)? as usize;
@@ -358,6 +377,7 @@ fn parse_one(b: &[u8], pos: &mut usize) -> Option<V> {
 }
 
 /// Decode a token stream (a packet payload) into its top level values.
+#[must_use]
 pub fn parse_tokens(b: &[u8]) -> Option<Vec<V>> {
     let mut pos = 0;
     let mut v = Vec::new();
@@ -373,6 +393,7 @@ pub fn parse_tokens(b: &[u8]) -> Option<Vec<V>> {
 // ---- ComPacket framing --------------------------------------------------------------------------------------
 
 /// Wrap `payload` in a ComPacket / Packet / SubPacket.
+#[must_use]
 pub fn wrap_compacket(comid: u16, tsn: u32, hsn: u32, payload: &[u8]) -> Vec<u8> {
     let pad = (4 - payload.len() % 4) % 4;
     let sub_len = payload.len();
@@ -391,11 +412,13 @@ pub fn wrap_compacket(comid: u16, tsn: u32, hsn: u32, payload: &[u8]) -> Vec<u8>
 }
 
 /// ComPacket parts: (ComID, TSN, HSN, payload).
+#[must_use]
 pub fn unwrap_compacket(b: &[u8]) -> Option<(u16, u32, u32, Vec<u8>)> {
     unwrap_compacket_ref(b).map(|(c, t, h, p)| (c, t, h, p.to_vec()))
 }
 
 /// [`unwrap_compacket`] without the copy: the payload is a view into `b`.
+#[must_use]
 pub fn unwrap_compacket_ref(b: &[u8]) -> Option<(u16, u32, u32, &[u8])> {
     if b.len() < 56 {
         return None;
@@ -459,7 +482,7 @@ impl Drop for Snap {
         self.sid_pin.wipe();
         self.admin1_a_pin.wipe();
         self.admin1_pin.wipe();
-        for u in self.users.iter_mut() {
+        for u in &mut self.users {
             u.pin.wipe();
         }
     }
@@ -555,7 +578,7 @@ impl Opal {
             self.admin1_a_pin = core::mem::take(&mut t.admin1_a_pin);
             self.active = t.active;
             self.admin1_pin = core::mem::take(&mut t.admin1_pin);
-            for u in self.users.iter_mut() {
+            for u in &mut self.users {
                 u.pin.wipe();
             }
             self.users = core::mem::take(&mut t.users);
@@ -608,6 +631,12 @@ pub struct OpalState {
     erase_q: RefCell<Vec<(u32, u64, u64)>>,
 }
 
+impl core::fmt::Debug for OpalState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("OpalState").finish_non_exhaustive()
+    }
+}
+
 impl OpalState {
     /// For the shell: (active, a session is open, namespace-bound range rows that are enabled or locked, enabled users).
     pub fn view(&self) -> (bool, bool, Vec<(usize, Range)>, usize) {
@@ -623,6 +652,7 @@ impl OpalState {
     pub fn txn_open(&self) -> bool {
         self.inner.borrow().txn.is_some()
     }
+    #[must_use]
     pub fn new() -> Self {
         OpalState { inner: RefCell::new(Opal::new()), gen: Cell::new(0), erase_q: RefCell::new(Vec::new()) }
     }
@@ -646,6 +676,12 @@ impl Default for OpalState {
 /// What a power cycle keeps of the TPer.
 pub struct OpalPersist(Opal);
 
+impl core::fmt::Debug for OpalPersist {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("OpalPersist").finish_non_exhaustive()
+    }
+}
+
 impl OpalState {
     /// SID authentication is blocked until the next power cycle.
     pub(crate) fn sid_blocked(&self) -> bool {
@@ -661,7 +697,7 @@ impl OpalState {
         o.response = None;
         o.tries.clear();
         o.block_sid = false; // the block lasts until a power cycle
-        for r in o.ranges.iter_mut() {
+        for r in &mut o.ranges {
             if r.lor {
                 r.rl = r.rle;
                 r.wl = r.wle;
@@ -741,7 +777,7 @@ struct Dur<'a> {
 }
 
 fn lock_bits(r: &Range) -> u8 {
-    r.rle as u8 | (r.wle as u8) << 1 | (r.rl as u8) << 2 | (r.wl as u8) << 3 | (r.lor as u8) << 4
+    u8::from(r.rle) | u8::from(r.wle) << 1 | u8::from(r.rl) << 2 | u8::from(r.wl) << 3 | u8::from(r.lor) << 4
 }
 
 impl Dur<'_> {
@@ -756,13 +792,13 @@ impl Dur<'_> {
         let msid: &[u8] = self.msid_hash;
         v.extend_from_slice(DUR_MAGIC);
         v.push(DUR_VERSION);
-        v.push(self.admin1_a_enabled as u8 | (self.active as u8) << 1);
+        v.push(u8::from(self.admin1_a_enabled) | u8::from(self.active) << 1);
         put_pin(v, self.sid_pin, msid);
         put_pin(v, self.admin1_a_pin, msid);
         put_pin(v, self.admin1_pin, &[]);
-        let en = self.users.iter().enumerate().fold(0u16, |a, (i, u)| a | (u.enabled as u16) << i);
+        let en = self.users.iter().enumerate().fold(0u16, |a, (i, u)| a | u16::from(u.enabled) << i);
         v.extend_from_slice(&en.to_le_bytes());
-        for u in self.users.iter() {
+        for u in self.users {
             put_pin(v, &u.pin, &[]);
         }
         let dflt = |n: usize, r: &Range| {
@@ -776,16 +812,16 @@ impl Dur<'_> {
             put_var(v, r.start);
             put_var(v, r.len);
             v.push(lock_bits(r));
-            put_var(v, r.key_gen as u64);
-            put_var(v, r.nsid as u64);
+            put_var(v, u64::from(r.key_gen));
+            put_var(v, u64::from(r.nsid));
         }
         let count = v.len();
         v.push(0);
         for n in (0..ROWS).filter(|&n| self.ace_rd[n] != 0 || self.ace_wr[n] != 0) {
             v[count] += 1;
             v.push(n as u8);
-            put_var(v, self.ace_rd[n] as u64);
-            put_var(v, self.ace_wr[n] as u64);
+            put_var(v, u64::from(self.ace_rd[n]));
+            put_var(v, u64::from(self.ace_wr[n]));
         }
     }
 }
@@ -908,6 +944,7 @@ pub struct Level0 {
     pub features: Vec<u16>,
 }
 
+#[must_use]
 pub fn parse_level0(b: &[u8]) -> Level0 {
     let mut l = Level0::default();
     if b.len() < 48 {
@@ -961,7 +998,7 @@ fn put_feature(w: &mut PageW<'_>, code: u16, len: usize, f: impl FnOnce(&mut [u8
 }
 
 fn tok_status(results: Enc, status: u8) -> Vec<u8> {
-    results.tok(T_END_DATA).start_list().int(status as u64).int(0).int(0).end_list().finish()
+    results.tok(T_END_DATA).start_list().int(u64::from(status)).int(0).int(0).end_list().finish()
 }
 
 // ---- the TPer ---------------------------------------------------------------------------------------------------
@@ -973,7 +1010,7 @@ impl Ssd {
         let locked = o.active && o.ranges.iter().any(|r| (r.rle && r.rl) || (r.wle && r.wl));
         w.skip(48); // header
         put_feature(w, 0x0001, 12, |d| d[0] = 0x11); // synchronous protocol, ComID management
-        put_feature(w, 0x0002, 12, |d| d[0] = 1 | (o.active as u8) << 1 | (locked as u8) << 2 | 1 << 3);
+        put_feature(w, 0x0002, 12, |d| d[0] = 1 | u8::from(o.active) << 1 | u8::from(locked) << 2 | 1 << 3);
         put_feature(w, 0x0003, 28, |d| {
             d[0] = 1; // alignment required
             d[8..12].copy_from_slice(&(PAGE_SIZE as u32).to_be_bytes());
@@ -990,7 +1027,7 @@ impl Ssd {
         });
         // Block SID Authentication: layout from memory, unchecked.  d[0]: bit 0 SID value state (the SID password is no longer MSID),
         // bit 1 SID authentication blocked
-        put_feature(w, 0x0402, 16, |d| d[0] = (o.sid_pin[..] != o.msid_hash[..]) as u8 | (o.block_sid as u8) << 1);
+        put_feature(w, 0x0402, 16, |d| d[0] = u8::from(o.sid_pin[..] != o.msid_hash[..]) | u8::from(o.block_sid) << 1);
         // Configurable Namespace Locking: layout from memory, unchecked
         put_feature(w, 0x0403, 16, |d| {
             d[0] = 1 << 7; // Range_C: ranges can be bound to namespaces
@@ -1097,7 +1134,7 @@ impl Ssd {
             }
             _ => return (NvmeStatus::INVALID_FIELD, 0),
         };
-        self.admin_page_send(&page, cmd.prp1, cmd.prp2, n.min(al)).await.map_or_else(|s| (s, 0), |_| (NvmeStatus::SUCCESS, 0))
+        self.admin_page_send(&page, cmd.prp1, cmd.prp2, n.min(al)).await.map_or_else(|s| (s, 0), |()| (NvmeStatus::SUCCESS, 0))
     }
 
     /// A controller reset aborts the session and drops a pending response.
@@ -1116,7 +1153,7 @@ impl Ssd {
         let top = Wiped(parse_tokens(payload)?);
         let mut sizes: NsSizes = Default::default();
         for nsid in core::iter::once(NSID).chain(NS_DYN_FIRST..NS_DYN_FIRST + NS_DYN_COUNT) {
-            sizes[ns_slot(nsid).unwrap()] = self.opal_ns_size(nsid); // the namespaces 2..=5 stay 0: no LBA ranges can be set on them
+            sizes[ns_slot(nsid).expect("NSID and the dynamic namespaces have slots")] = self.opal_ns_size(nsid); // the namespaces 2..=5 stay 0: no LBA ranges can be set on them
         }
         let mut erase: Erase = Erase::new();
         let (rtsn, rhsn, body) = {
@@ -1131,7 +1168,7 @@ impl Ssd {
                     UID_M_PROPERTIES => (0, 0, tok_status(Enc::new().start_list().start_list().tok(T_START_NAME).bytes(b"MaxComPacketSize").int(SEC_XFER_MAX as u64).tok(T_END_NAME).tok(T_START_NAME).bytes(b"MaxPacketSize").int(SEC_XFER_MAX as u64 - 20).tok(T_END_NAME).tok(T_START_NAME).bytes(b"MaxIndTokenSize").int(SEC_XFER_MAX as u64 - 56).tok(T_END_NAME).tok(T_START_NAME).bytes(b"MaxPackets").int(1).tok(T_END_NAME).tok(T_START_NAME).bytes(b"MaxSubpackets").int(1).tok(T_END_NAME).tok(T_START_NAME).bytes(b"MaxMethods").int(1).tok(T_END_NAME).end_list().end_list(), MS_OK)),
                     UID_M_START_SESSION => match start_session(&mut o, &args) {
                         Ok((ssn, host_sn)) => {
-                            let e = Enc::new().tok(T_CALL).uid(UID_SMUID).uid(UID_M_SYNC_SESSION).start_list().int(host_sn as u64).int(ssn as u64).end_list().tok(T_END_DATA).start_list().int(0).int(0).int(0).end_list();
+                            let e = Enc::new().tok(T_CALL).uid(UID_SMUID).uid(UID_M_SYNC_SESSION).start_list().int(u64::from(host_sn)).int(u64::from(ssn)).end_list().tok(T_END_DATA).start_list().int(0).int(0).int(0).end_list();
                             (0, 0, e.finish())
                         }
                         Err(s) => (0, 0, tok_status(Enc::new().start_list().end_list(), s)),
@@ -1279,7 +1316,7 @@ impl Ssd {
         if (NS_EXT_FIRST..=NS_EXT_LAST).contains(&nsid) {
             return ext_denied(&o, sqe.op, nsid);
         }
-        let nb = sqe.nblocks as u64;
+        let nb = u64::from(sqe.nblocks);
         let any = |read: bool, write: bool| o.ranges.iter().any(|r| r.nsid == nsid && ((read && r.rle && r.rl) || (write && r.wle && r.wl)));
         match sqe.op {
             Op::Read | Op::Compare | Op::Verify => range_locked(&o, nsid, sqe.lba, nb, true),
@@ -1395,17 +1432,15 @@ fn pin_ok(o: &Opal, sp: u64, auth: u64, pin: &[u8]) -> Option<bool> {
             UID_AUTH_ADMIN1 if o.admin1_a_enabled => &o.admin1_a_pin,
             _ => return None,
         }
+    } else if auth == UID_AUTH_ADMIN1 {
+        &o.admin1_pin
     } else {
-        if auth == UID_AUTH_ADMIN1 {
-            &o.admin1_pin
-        } else {
-            let n = (1..=USERS).find(|&n| uid_auth_user(n) == auth)?;
-            let u = &o.users[n - 1];
-            if !u.enabled {
-                return None;
-            }
-            &u.pin
+        let n = (1..=USERS).find(|&n| uid_auth_user(n) == auth)?;
+        let u = &o.users[n - 1];
+        if !u.enabled {
+            return None;
         }
+        &u.pin
     };
     Some(pin_matches(right, pin))
 }
@@ -1414,7 +1449,7 @@ fn pin_ok(o: &Opal, sp: u64, auth: u64, pin: &[u8]) -> Option<bool> {
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     let mut diff = (a.len() ^ b.len()) as u32;
     for i in 0..a.len().max(b.len()) {
-        diff |= (a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0)) as u32;
+        diff |= u32::from(a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0));
     }
     diff == 0
 }
@@ -1492,7 +1527,7 @@ fn user_n(uid: u64, f: fn(usize) -> u64) -> Option<usize> {
 
 /// Columns of one table row, `None` for no such row.
 fn row(o: &Opal, s: &Session, uid: u64) -> Option<Vec<(u64, V)>> {
-    let b = |x: bool| V::Int(x as u64);
+    let b = |x: bool| V::Int(u64::from(x));
     let u = |x: u64| V::Bytes(x.to_be_bytes().to_vec());
     if s.sp == UID_ADMIN_SP {
         return match uid {
@@ -1517,12 +1552,12 @@ fn row(o: &Opal, s: &Session, uid: u64) -> Option<Vec<(u64, V)>> {
             (8, b(r.wl)),
             (9, V::List(if r.lor { vec![V::Int(0)] } else { vec![] })),
             (10, u(uid_key(n))),
-            (COL_NSID, V::Int(r.nsid as u64)),
+            (COL_NSID, V::Int(u64::from(r.nsid))),
             (COL_NS_GLOBAL, b(row_global_ns(n).is_some())),
         ]);
     }
     if let Some(n) = (0..ROWS).find(|&n| uid_key(n) == uid) {
-        return Some(vec![(0, u(uid)), (0x80, V::Int(o.ranges[n].key_gen as u64))]);
+        return Some(vec![(0, u(uid)), (0x80, V::Int(u64::from(o.ranges[n].key_gen)))]);
     }
     let ace = |mask: u16| {
         let mut l = Vec::new();
@@ -1889,7 +1924,7 @@ fn method_call(o: &mut Opal, inv: u64, method: u64, args: &[V], sizes: &NsSizes,
 /// Cryptographic erase of every namespace the rows can belong to.
 fn erase_all(sizes: &NsSizes, erase: &mut Erase) {
     for nsid in core::iter::once(NSID).chain(NS_DYN_FIRST..NS_DYN_FIRST + NS_DYN_COUNT) {
-        let size = sizes[ns_slot(nsid).unwrap()];
+        let size = sizes[ns_slot(nsid).expect("NSID and the dynamic namespaces have slots")];
         if size > 0 {
             erase.push((nsid, 0, size));
         }
@@ -1917,7 +1952,7 @@ impl Ssd {
         let mut c = AdminCmd { opcode: OP_SECURITY_SEND, ..Default::default() };
         c.prp1 = buf;
         c.prp2 = if data.len() > PAGE_SIZE { buf + PAGE_SIZE as u64 } else { 0 }; // the admin buffer is two contiguous pages
-        c.cdw10 = (secp as u32) << 24 | (spsp as u32) << 8;
+        c.cdw10 = u32::from(secp) << 24 | u32::from(spsp) << 8;
         c.cdw11 = data.len() as u32;
         let st = self.admin(c).await.status;
         self.host_fill(buf, data.len(), 0); // the host's copy of the payload (it may carry passwords) is cleared too
@@ -1932,7 +1967,7 @@ impl Ssd {
         let mut c = AdminCmd { opcode: OP_SECURITY_RECEIVE, ..Default::default() };
         c.prp1 = buf;
         c.prp2 = if len > PAGE_SIZE { buf + PAGE_SIZE as u64 } else { 0 };
-        c.cdw10 = (secp as u32) << 24 | (spsp as u32) << 8;
+        c.cdw10 = u32::from(secp) << 24 | u32::from(spsp) << 8;
         c.cdw11 = len as u32;
         let r = self.admin(c).await;
         if !r.status.is_success() {
@@ -1993,7 +2028,7 @@ impl Ssd {
     /// StartSession on `sp` (write session), authenticating `auth` with `pin` when given.
     pub async fn opal_start_session(&self, sp: u64, write: bool, auth: Option<(u64, &[u8])>) -> Result<TcgSession, u8> {
         let hsn = 0x69;
-        let mut a = Enc::new().int(hsn).uid(sp).int(write as u64);
+        let mut a = Enc::new().int(hsn).uid(sp).int(u64::from(write));
         if let Some((id, pin)) = auth {
             a = a.named_bytes(0, pin).tok(T_START_NAME).int(3).uid(id).tok(T_END_NAME);
         }
@@ -2058,7 +2093,7 @@ impl Ssd {
     #[cfg(feature = "host")]
     /// End Transaction: `commit` keeps the changes, otherwise they are undone.
     pub async fn opal_end_transaction(&self, s: &TcgSession, commit: bool) -> Result<(), u8> {
-        let r = self.tcg_exchange(s.tsn, s.hsn, &[T_END_TRANSACTION, !commit as u8]).await.map_err(|_| MS_FAIL)?;
+        let r = self.tcg_exchange(s.tsn, s.hsn, &[T_END_TRANSACTION, u8::from(!commit)]).await.map_err(|_| MS_FAIL)?;
         match r.as_slice() {
             [T_END_TRANSACTION, 0] => Ok(()),
             [T_END_TRANSACTION, st] => Err(*st),
@@ -2131,7 +2166,7 @@ fn split_response(r: &[u8]) -> (Vec<V>, u8) {
                 _ => vec![],
             };
             let st = match top.get(2) {
-                Some(V::List(l)) => l.first().and_then(V::int).unwrap_or(MS_FAIL as u64) as u8,
+                Some(V::List(l)) => l.first().and_then(V::int).unwrap_or(u64::from(MS_FAIL)) as u8,
                 _ => MS_FAIL,
             };
             (res, st)

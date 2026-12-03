@@ -21,7 +21,7 @@ use crate::system::Ssd;
 
 /// A CDC-ACM data pipe as the console needs it.  Same shape as `embassy_usb::class::cdc_acm::CdcAcmClass` (`wait_connection`,
 /// `read_packet`, `write_packet`, `max_packet_size`).
-#[allow(async_fn_in_trait)]
+#[allow(async_fn_in_trait)] // no Send bound wanted: the firmware runs on one single-threaded executor
 pub trait UsbSerial {
     /// Bulk endpoint size: 64 at full speed, 512 at high speed.
     fn max_packet(&self) -> usize;
@@ -66,12 +66,14 @@ pub struct UsbStats {
     pub disconnects: u32,
 }
 
+#[derive(Debug)]
 pub struct UsbState {
     s: Cell<UsbStats>,
     connected: Cell<bool>,
 }
 
 impl UsbState {
+    #[must_use]
     pub fn new() -> Self {
         UsbState { s: Cell::new(UsbStats::default()), connected: Cell::new(false) }
     }
@@ -90,6 +92,7 @@ impl Default for UsbState {
 
 /// The console over a [`UsbSerial`].  `MAXP` is the buffer for one received packet and must be at least the pipe's `max_packet`
 /// (64 for full speed, 512 for high speed).
+#[derive(Debug)]
 pub struct UsbConsole<'a, T: UsbSerial, const MAXP: usize = 64> {
     ssd: &'a Ssd,
     dev: &'a mut T,
@@ -218,7 +221,14 @@ mod sim {
         wake: Rc<Signal<Rm, ()>>,
     }
 
+impl core::fmt::Debug for SimUsb {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SimUsb").finish_non_exhaustive()
+    }
+}
+
     impl SimUsb {
+        #[must_use]
         pub fn new(max_packet: usize) -> Self {
             SimUsb { inner: Rc::new(RefCell::new(Inner { maxp: max_packet, connected: false, to_dev: VecDeque::new(), from_dev: Vec::new() })), wake: Rc::new(Signal::new()) }
         }
@@ -235,6 +245,7 @@ mod sim {
             drop(i);
             self.wake.signal(());
         }
+        #[must_use]
         pub fn is_connected(&self) -> bool {
             self.inner.borrow().connected
         }

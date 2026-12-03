@@ -173,6 +173,8 @@ fn a_vfio_user_client_drives_the_controller() {
         let g = Guest::new();
         let mut c = Client::new(&p2).expect("connect");
         c.dma_map(0, GBASE, GSIZE as u64, g.fd).unwrap();
+        // a mapping that runs past the end of the guest file is refused (touching it would raise SIGBUS in the server)
+        assert!(c.dma_map(0, GBASE + 0x1000_0000, 2 * GSIZE as u64, g.fd).is_err(), "a mapping past the end of the file is refused");
         let irq = [eventfd(), eventfd()];
         c.set_irqs(VFIO_PCI_MSIX_IRQ_INDEX, VFIO_IRQ_SET_DATA_EVENTFD | VFIO_IRQ_SET_ACTION_TRIGGER, 0, 2, &irq).unwrap();
         let mut d = Drv { c, g, irq, sq_tail: [0; 2], cq_head: [0; 2], cid: 0 };

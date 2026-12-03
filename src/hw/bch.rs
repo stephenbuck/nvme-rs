@@ -22,6 +22,7 @@ const POLY: u32 = 0x201B; // x^13 + x^4 + x^3 + x + 1
 /// Most errors per codeword the register of `u128` allows (13 * 9 = 117 parity bits).
 pub const MAX_T: usize = 9;
 
+#[derive(Debug)]
 pub struct Bch {
     t: usize,
     r: usize,
@@ -40,6 +41,7 @@ pub enum Decoded {
 }
 
 impl Bch {
+    #[must_use]
     pub fn new(t: usize) -> Self {
         assert!((1..=MAX_T).contains(&t));
         let mut exp = vec![0u16; 2 * N + 2];
@@ -111,16 +113,19 @@ impl Bch {
     }
 
     /// Correctable errors per codeword.
+    #[must_use]
     pub fn t(&self) -> usize {
         self.t
     }
 
     /// Parity bits.
+    #[must_use]
     pub fn parity_bits(&self) -> usize {
         self.r
     }
 
     /// Bytes the parity takes (the last byte is padded with zero bits).
+    #[must_use]
     pub fn parity_bytes(&self) -> usize {
         self.r.div_ceil(8)
     }
@@ -156,7 +161,7 @@ impl Bch {
                 }
             }
         }
-        for p in parity[..self.parity_bytes()].iter_mut() {
+        for p in &mut parity[..self.parity_bytes()] {
             *p = 0;
         }
         for k in 0..r {

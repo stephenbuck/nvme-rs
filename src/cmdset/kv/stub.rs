@@ -5,8 +5,9 @@ use crate::types::*;
 /// No key-value command set in this build.
 pub const KV_BACKEND: &str = "none (feature kv off)";
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct KvState;
+#[derive(Debug)]
 pub struct KvPersist;
 impl KvState {
     pub fn new() -> Self {

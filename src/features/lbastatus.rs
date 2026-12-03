@@ -108,7 +108,7 @@ impl Ssd {
             }
             at += 16;
             for l in poison.iter_range(ns.base as u32, (ns.base + ns.nsze) as u32) {
-                let l = l as u64 - ns.base;
+                let l = u64::from(l) - ns.base;
                 match run {
                     Some((s, e)) if e == l => run = Some((s, e + 1)),
                     Some((s, e)) => {
@@ -171,9 +171,9 @@ impl Ssd {
         if atype != ATYPE_SCAN {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
-        let slba = cmd.cdw10 as u64 | (cmd.cdw11 as u64) << 32;
-        let rl = (cmd.cdw13 & 0xFFFF) as u64;
-        let cap = (((cmd.cdw12 as u64) + 1) * 4).min(LBA_STATUS_MAX_BYTES as u64) as usize;
+        let slba = u64::from(cmd.cdw10) | u64::from(cmd.cdw11) << 32;
+        let rl = u64::from(cmd.cdw13 & 0xFFFF);
+        let cap = ((u64::from(cmd.cdw12) + 1) * 4).min(LBA_STATUS_MAX_BYTES as u64) as usize;
         if cap < 16 {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
@@ -237,7 +237,7 @@ impl Ssd {
             let h = &mut m.dev[pg..pg + 16];
             h.fill(0);
             h[0..4].copy_from_slice(&(n as u32).to_le_bytes());
-            h[4] = more as u8;
+            h[4] = u8::from(more);
         }
         let r = self.dma.transfer(DMA_CH_D2H, &pl.descs_out(0, 16, dev)).await;
         drop(page);
@@ -270,7 +270,7 @@ impl Ssd {
             cdw10: slba as u32,
             cdw11: (slba >> 32) as u32,
             cdw12: max_dwords.saturating_sub(1),
-            cdw13: rl as u32 | (ATYPE_SCAN as u32) << 24,
+            cdw13: u32::from(rl) | u32::from(ATYPE_SCAN) << 24,
             ..Default::default()
         };
         let c = self.admin(cmd).await;

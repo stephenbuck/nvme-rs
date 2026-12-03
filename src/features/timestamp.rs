@@ -33,6 +33,7 @@ pub struct Timestamp {
     pub host_set: bool,
 }
 
+#[derive(Debug)]
 pub struct TsState {
     base_ms: Cell<u64>,
     set_at_ns: Cell<u64>,
@@ -40,6 +41,7 @@ pub struct TsState {
 }
 
 impl TsState {
+    #[must_use]
     pub fn new() -> Self {
         TsState { base_ms: Cell::new(0), set_at_ns: Cell::new(0), host_set: Cell::new(false) }
     }
@@ -92,7 +94,7 @@ impl Ssd {
         if cmd.cdw10 >> 31 != 0 {
             return (NvmeStatus::FEATURE_NOT_SAVEABLE, 0);
         }
-        let rd = |d: &[u8]| d[..6].iter().enumerate().fold(0u64, |v, (i, b)| v | (*b as u64) << (8 * i));
+        let rd = |d: &[u8]| d[..6].iter().enumerate().fold(0u64, |v, (i, b)| v | u64::from(*b) << (8 * i));
         match self.admin_data_in_with(cmd.prp1, cmd.prp2, 8, rd).await {
             Ok(v) => {
                 self.nvme.ts.set(v);
@@ -114,7 +116,7 @@ impl Ssd {
         for (i, b) in d[..6].iter_mut().enumerate() {
             *b = (ms >> (8 * i)) as u8;
         }
-        d[6] = (host as u8) << 1; // SYNCH = 0, TSORG
+        d[6] = u8::from(host) << 1; // SYNCH = 0, TSORG
         match self.admin_data_out(cmd.prp1, cmd.prp2, &d).await {
             Ok(()) => (NvmeStatus::SUCCESS, 0),
             Err(s) => (s, 0),
@@ -146,7 +148,7 @@ impl Ssd {
         let d = self.host_copy_out(buf, 8);
         let mut ms = 0u64;
         for (i, b) in d[..6].iter().enumerate() {
-            ms |= (*b as u64) << (8 * i);
+            ms |= u64::from(*b) << (8 * i);
         }
         Ok(Timestamp { ms, synch: d[6] & 1 != 0, host_set: (d[6] >> 1) & 7 == 1 })
     }

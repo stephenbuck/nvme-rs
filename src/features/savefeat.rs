@@ -51,17 +51,20 @@ struct SavedCmd {
     cdw15: u32,
 }
 
+#[derive(Debug)]
 pub struct SaveState {
     cmds: RefCell<Vec<SavedCmd>>,
 }
 
 /// What survives a power cycle.
+#[derive(Debug)]
 pub struct SavePersist {
     cmds: Vec<SavedCmd>,
     feat: FeatState,
 }
 
 impl SaveState {
+    #[must_use]
     pub fn new() -> Self {
         // reserved: the saved entries are bounded by the saveable features times the interrupt vectors, well under 64
         SaveState { cmds: RefCell::new(Vec::with_capacity(64)) }
@@ -132,7 +135,7 @@ impl Ssd {
     pub(crate) fn replay_saved_features(&self) {
         let cmds: Vec<SavedCmd> = self.nvme.sf.cmds.borrow().clone();
         for s in cmds {
-            let c = AdminCmd { opcode: OP_SET_FEATURES, cdw10: s.fid as u32, cdw11: s.cdw11, cdw12: s.cdw12, cdw13: s.cdw13, cdw14: s.cdw14, cdw15: s.cdw15, ..Default::default() };
+            let c = AdminCmd { opcode: OP_SET_FEATURES, cdw10: u32::from(s.fid), cdw11: s.cdw11, cdw12: s.cdw12, cdw13: s.cdw13, cdw14: s.cdw14, cdw15: s.cdw15, ..Default::default() };
             let _ = self.set_replayable(&c); // a vendor feature that is gone is skipped
         }
     }

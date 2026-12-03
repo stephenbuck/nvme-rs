@@ -66,6 +66,7 @@ const AER_UC_DEFAULT_SEVERITY: u32 = 0x0046_2030;
 
 /// An error the test host can inject.  `U*` are uncorrectable (AER bit), `C*` correctable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PcieError {
     DataLinkProtocol,
     SurpriseDown,
@@ -85,8 +86,18 @@ pub enum PcieError {
     ReplayTimeout,
 }
 
+impl core::fmt::Display for PcieError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "PCIe error: {self:?}")
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for PcieError {}
+
 impl PcieError {
     /// (is uncorrectable, AER status bit)
+    #[must_use]
     pub fn bit(self) -> (bool, u32) {
         use PcieError::*;
         match self {
@@ -124,6 +135,7 @@ pub struct PcieStats {
     pub errors: u64,
 }
 
+#[derive(Debug)]
 pub struct PcieState {
     cmd: Cell<u16>,
     bar_lo: Cell<u32>,
@@ -148,6 +160,7 @@ pub struct PcieState {
 }
 
 impl PcieState {
+    #[must_use]
     pub fn new() -> Self {
         PcieState {
             cmd: Cell::new(CMD_MSE | CMD_BME),
@@ -184,7 +197,7 @@ impl PcieState {
         128usize << ((self.devctl.get() >> 5) & 7)
     }
     fn bar_base(&self) -> u64 {
-        ((self.bar_hi.get() as u64) << 32 | self.bar_lo.get() as u64) & !(BAR0_SIZE - 1) & !0xF
+        (u64::from(self.bar_hi.get()) << 32 | u64::from(self.bar_lo.get())) & !(BAR0_SIZE - 1) & !0xF
     }
 }
 
@@ -195,6 +208,7 @@ impl Default for PcieState {
 }
 
 /// Usable host bandwidth in MB/s of a link.
+#[must_use]
 pub fn link_bandwidth_mbps(speed: u8, width: u8, mps: usize) -> u32 {
     let per_lane_x1000: u64 = match speed {
         1 => 250_000,
@@ -203,7 +217,7 @@ pub fn link_bandwidth_mbps(speed: u8, width: u8, mps: usize) -> u32 {
         4 => 1_969_200,
         _ => 3_938_400,
     };
-    (per_lane_x1000 * width as u64 * mps as u64 / (mps as u64 + 26) / 1000) as u32
+    (per_lane_x1000 * u64::from(width) * mps as u64 / (mps as u64 + 26) / 1000) as u32
 }
 
 impl Ssd {
@@ -219,8 +233,8 @@ impl Ssd {
         }
         let (vid, svid) = self.pcie_ids();
         match off {
-            0x00 => vid as u32 | (DEVICE_ID as u32) << 16,
-            0x04 => p.cmd.get() as u32 | 0x0010 << 16, // status: capability list
+            0x00 => u32::from(vid) | u32::from(DEVICE_ID) << 16,
+            0x04 => u32::from(p.cmd.get()) | 0x0010 << 16, // status: capability list
             0x08 => 1 | 0x01_08_02 << 8,
             0x0C => 0,
             0x10 => {
@@ -241,24 +255,24 @@ impl Ssd {
             0x18 | 0x1C => self.cmb_cfg_read(off),
             #[cfg(feature = "pmr")]
             0x20 | 0x24 => self.pmr_cfg_read(off),
-            0x2C => svid as u32 | (DEVICE_ID as u32) << 16,
-            0x34 => CAP_PM as u32,
-            0x3C => p.int_line.get() as u32 | 1 << 8,
-            o if o == CAP_PM => 0x01 | (CAP_MSIX as u32) << 8 | (3 | 1 << 3) << 16, // PMC: version 3, DSI no
-            o if o == CAP_PM + 4 => p.pmcsr.get() as u32 | 1 << 3, // NoSoftReset
+            0x2C => u32::from(svid) | u32::from(DEVICE_ID) << 16,
+            0x34 => u32::from(CAP_PM),
+            0x3C => u32::from(p.int_line.get()) | 1 << 8,
+            o if o == CAP_PM => 0x01 | u32::from(CAP_MSIX) << 8 | (3 | 1 << 3) << 16, // PMC: version 3, DSI no
+            o if o == CAP_PM + 4 => u32::from(p.pmcsr.get()) | 1 << 3, // NoSoftReset
             o if o == CAP_MSIX => {
                 let (en, mask, size) = self.msix_control();
-                0x11 | (CAP_PCIE as u32) << 8 | ((size as u32 - 1) | (mask as u32) << 14 | (en as u32) << 15) << 16
+                0x11 | u32::from(CAP_PCIE) << 8 | ((size as u32 - 1) | u32::from(mask) << 14 | u32::from(en) << 15) << 16
             }
             o if o == CAP_MSIX + 4 => MSIX_TABLE_OFFSET as u32, // BIR 0
             o if o == CAP_MSIX + 8 => MSIX_PBA_OFFSET as u32,
             o if o == CAP_PCIE => 0x10 | 2 << 16, // version 2, endpoint
-            o if o == CAP_PCIE + 4 => MPS_SUPPORTED as u32 | 1 << 28, // FLR capable
-            o if o == CAP_PCIE + 8 => p.devctl.get() as u32 | (p.devsta.get() as u32) << 16,
-            o if o == CAP_PCIE + 0xC => LINK_MAX_SPEED as u32 | (LINK_MAX_WIDTH as u32) << 4 | 3 << 10, // ASPM L0s and L1
+            o if o == CAP_PCIE + 4 => u32::from(MPS_SUPPORTED) | 1 << 28, // FLR capable
+            o if o == CAP_PCIE + 8 => u32::from(p.devctl.get()) | u32::from(p.devsta.get()) << 16,
+            o if o == CAP_PCIE + 0xC => u32::from(LINK_MAX_SPEED) | u32::from(LINK_MAX_WIDTH) << 4 | 3 << 10, // ASPM L0s and L1
             o if o == CAP_PCIE + 0x10 => {
                 let training = false; // retraining is instant
-                p.linkctl.get() as u32 | ((p.speed.get() as u32 | (p.width.get() as u32) << 4 | (training as u32) << 11 | 1 << 13) << 16)
+                u32::from(p.linkctl.get()) | ((u32::from(p.speed.get()) | u32::from(p.width.get()) << 4 | u32::from(training) << 11 | 1 << 13) << 16)
             }
             _ => 0,
         }
@@ -389,12 +403,12 @@ impl Ssd {
                 o if o < 0x1000 => self.reg_read32(o as u32),
                 o if o >= MSIX_TABLE_OFFSET && o < MSIX_TABLE_OFFSET + NVEC as u64 * 16 => {
                     let rel = o - MSIX_TABLE_OFFSET;
-                    let e = self.msix_table_read((rel / 16) as usize).unwrap();
+                    let e = self.msix_table_read((rel / 16) as usize).expect("the offset is inside the table: the vector is below NVEC");
                     match (rel % 16) / 4 {
                         0 => e.addr as u32,
                         1 => (e.addr >> 32) as u32,
                         2 => e.data,
-                        _ => e.masked as u32,
+                        _ => u32::from(e.masked),
                     }
                 }
                 o if (MSIX_PBA_OFFSET..MSIX_PBA_OFFSET + 8).contains(&o)
@@ -402,7 +416,7 @@ impl Ssd {
                 _ => 0, // doorbells (write only) and reserved space
             }
         };
-        let v = if len == 8 { dw(off) as u64 | (dw(off + 4) as u64) << 32 } else { (dw(off & !3) as u64) >> ((off % 4) * 8) };
+        let v = if len == 8 { u64::from(dw(off)) | u64::from(dw(off + 4)) << 32 } else { u64::from(dw(off & !3)) >> ((off % 4) * 8) };
         Some(if len == 8 { v } else { v & ((1u64 << (len * 8)) - 1) })
     }
 
@@ -438,10 +452,10 @@ impl Ssd {
             o if o >= MSIX_TABLE_OFFSET && o < MSIX_TABLE_OFFSET + NVEC as u64 * 16 => {
                 let rel = o - MSIX_TABLE_OFFSET;
                 let vec = (rel / 16) as usize;
-                let mut e = self.msix_table_read(vec).unwrap();
+                let mut e = self.msix_table_read(vec).expect("the offset is inside the table: the vector is below NVEC");
                 match (rel % 16) / 4 {
-                    0 => e.addr = e.addr & !0xFFFF_FFFF | v as u64,
-                    1 => e.addr = e.addr & 0xFFFF_FFFF | (v as u64) << 32,
+                    0 => e.addr = e.addr & !0xFFFF_FFFF | u64::from(v),
+                    1 => e.addr = e.addr & 0xFFFF_FFFF | u64::from(v) << 32,
                     2 => e.data = v,
                     _ => e.masked = v & 1 != 0,
                 }
@@ -520,7 +534,7 @@ impl Ssd {
             0x0C => p.uc_sev.get(),
             0x10 => p.ce_status.get(),
             0x14 => p.ce_mask.get(),
-            0x18 => p.first_err.get() as u32,
+            0x18 => u32::from(p.first_err.get()),
             _ => 0,
         }
     }

@@ -72,6 +72,7 @@ pub fn for_each_ext_lid(ver: NvmeVersion, f: &mut dyn FnMut(u8)) {
     }
 }
 
+#[must_use]
 pub fn is_ext_lid(lid: u8, ver: NvmeVersion) -> bool {
     let mut r = false;
     for_each_ext_lid(ver, &mut |l| r |= l == lid);
@@ -164,16 +165,16 @@ impl Ssd {
         o[5] = s.percentage_used;
         put_u16(o, 6, DOMAIN_ID);
         // lifetime: P/E cycles x user capacity, in units of 1000 x 512 bytes
-        put_u128(o, 32, PE_ENDURANCE as u128 * total as u128 / (512 * 1000));
-        put_u128(o, 48, s.data_units_read as u128);
-        put_u128(o, 64, s.data_units_written as u128);
-        put_u128(o, 80, (progs as u128 * PAGE_SIZE as u128 / 512).div_ceil(1000)); // media units written (flash programs)
-        put_u128(o, 96, s.host_read_cmds as u128);
-        put_u128(o, 112, s.host_write_cmds as u128);
-        put_u128(o, 128, s.media_errors as u128);
-        put_u128(o, 144, s.error_log_entries as u128);
-        put_u128(o, 160, total as u128);
-        put_u128(o, 176, (self.ns.free().0 * PAGE_SIZE as u64) as u128);
+        put_u128(o, 32, u128::from(PE_ENDURANCE) * u128::from(total) / (512 * 1000));
+        put_u128(o, 48, u128::from(s.data_units_read));
+        put_u128(o, 64, u128::from(s.data_units_written));
+        put_u128(o, 80, (u128::from(progs) * PAGE_SIZE as u128 / 512).div_ceil(1000)); // media units written (flash programs)
+        put_u128(o, 96, u128::from(s.host_read_cmds));
+        put_u128(o, 112, u128::from(s.host_write_cmds));
+        put_u128(o, 128, u128::from(s.media_errors));
+        put_u128(o, 144, u128::from(s.error_log_entries));
+        put_u128(o, 160, u128::from(total));
+        put_u128(o, 176, u128::from(self.ns.free().0 * PAGE_SIZE as u64));
         512
     }
 
@@ -203,13 +204,13 @@ impl Ssd {
         o[0] = 1; // number of configurations
         put_u16(o, 16, CAPACITY_CONFIG_ID);
         put_u16(o, 18, 1); // one endurance group descriptor
-        put_u128(o, 24, total as u128); // domain capacity covered
+        put_u128(o, 24, u128::from(total)); // domain capacity covered
         put_u16(o, 48, ENDURANCE_GROUP_ID);
         put_u16(o, 50, 1); // NVM sets in the group
-        put_u128(o, 64, total as u128); // endurance group capacity
-        put_u128(o, 80, spare as u128); // spare capacity
+        put_u128(o, 64, u128::from(total)); // endurance group capacity
+        put_u128(o, 80, u128::from(spare)); // spare capacity
         put_u16(o, 96, NVM_SET_ID);
-        put_u128(o, 112, total as u128); // NVM set capacity
+        put_u128(o, 112, u128::from(total)); // NVM set capacity
         128
     }
 
@@ -259,12 +260,12 @@ impl Ssd {
         o[1] = st.state;
         for (i, d) in crate::power::POWER_STATES.iter().enumerate() {
             let at = 16 + POWER_ENTRY * i;
-            let max_mw = d.mp_cw as u32 * 10;
+            let max_mw = u32::from(d.mp_cw) * 10;
             o[at] = i as u8;
-            o[at + 1] = (i as u8 == st.state) as u8;
+            o[at + 1] = u8::from(i as u8 == st.state);
             put_u32(o, at + 4, max_mw);
             put_u32(o, at + 8, if i as u8 == st.state && !busy { max_mw / 4 } else { max_mw });
-            put_u32(o, at + 12, (st.residency_ns[i] / 1_000_000).min(u32::MAX as u64) as u32);
+            put_u32(o, at + 12, (st.residency_ns[i] / 1_000_000).min(u64::from(u32::MAX)) as u32);
         }
         16 + POWER_ENTRY * crate::power::PS_COUNT
     }

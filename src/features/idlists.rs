@@ -49,6 +49,7 @@ const UUID_ENTRIES: usize = 128;
 const VECTORS: usize = 512;
 
 /// Does this CNS belong to these lists at version `ver`?
+#[must_use]
 pub fn is_idlist_cns(cns: u8, ver: NvmeVersion) -> bool {
     match cns {
         CNS_NS_GRANULARITY | CNS_UUID_LIST => true,
@@ -81,6 +82,7 @@ pub fn write_endurance_group_list(first: u16, b: &mut [u8]) {
 }
 
 /// Vector 0 of the I/O Command Set data structure: a bit per command set present in this build.
+#[must_use]
 pub fn command_set_bits() -> u64 {
     let mut v = 1u64 << CSI_NVM;
     if cfg!(feature = "kv") {
@@ -97,6 +99,7 @@ pub fn command_set_bits() -> u64 {
 
 /// The I/O command set combinations a host can choose with FID 19h, as vectors (index = combination index, no duplicates):
 /// 0 every command set of this build, then (when the build has computational sets) the same without them, then NVM alone.
+#[must_use]
 pub fn combinations() -> ([u64; 3], usize) {
     let all = command_set_bits();
     let no_cs = all & !(1 << CSI_SLM | 1 << CSI_COMPUTE);

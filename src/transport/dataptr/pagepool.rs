@@ -16,6 +16,7 @@ use crate::config::{DEV_DRAM_BASE, PAGE_SIZE};
 /// Tasks remembered while waiting (more are all woken at once, then they register again).
 const WAITERS: usize = 8;
 
+#[derive(Debug)]
 pub struct PagePool<const N: usize> {
     /// Byte offset of page 0 in controller DRAM.
     base: usize,
@@ -86,6 +87,7 @@ impl<const N: usize> PagePool<N> {
 }
 
 /// A run of adjacent pool pages on loan; returned to the pool when dropped.
+#[derive(Debug)]
 pub struct PageRun<'a, const N: usize> {
     pool: &'a PagePool<N>,
     first: usize,

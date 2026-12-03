@@ -66,7 +66,14 @@ pub struct ErrRecState {
     ranges: RefCell<[RangeSet; NS_SLOTS]>,
 }
 
+impl core::fmt::Debug for ErrRecState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ErrRecState").finish_non_exhaustive()
+    }
+}
+
 impl ErrRecState {
+    #[must_use]
     pub fn new() -> Self {
         ErrRecState { tler: Cell::new([0; NS_SLOTS]), dulbe: Cell::new(0), rrl: Cell::new(RRL_MAX), ranges: RefCell::new([RangeSet::default(); NS_SLOTS]) }
     }
@@ -137,7 +144,7 @@ impl Ssd {
             t[k] = tler;
             e.tler.set(t);
             let m = e.dulbe.get() & !(1 << k);
-            e.dulbe.set(m | (dulbe as u8) << k);
+            e.dulbe.set(m | u8::from(dulbe) << k);
         };
         if cmd.nsid == NSID_ALL {
             (0..NS_SLOTS).for_each(&mut apply);
@@ -164,7 +171,7 @@ impl Ssd {
             return (NvmeStatus::SUCCESS, 0);
         }
         let e = &self.nvme.err;
-        (NvmeStatus::SUCCESS, e.tler.get()[k] as u32 | ((e.dulbe.get() >> k & 1) as u32) << 16)
+        (NvmeStatus::SUCCESS, u32::from(e.tler.get()[k]) | u32::from(e.dulbe.get() >> k & 1) << 16)
     }
 
     // ---- 12h --------------------------------------------------------------------------------------------------
@@ -190,7 +197,7 @@ impl Ssd {
         if is_caps {
             return (NvmeStatus::SUCCESS, dw0 & !0b10); // changeable, not namespace specific
         }
-        (NvmeStatus::SUCCESS, level(sel) as u32)
+        (NvmeStatus::SUCCESS, u32::from(level(sel)))
     }
 
     // ---- 03h --------------------------------------------------------------------------------------------------
@@ -280,7 +287,7 @@ impl Ssd {
 
     #[cfg(feature = "host")]
     pub async fn set_error_recovery(&self, nsid: u32, tler: u16, dulbe: bool) -> NvmeStatus {
-        let cmd = AdminCmd { nsid, ..AdminCmd::set_features(FID_ERROR_RECOVERY, tler as u32 | (dulbe as u32) << 16, false) };
+        let cmd = AdminCmd { nsid, ..AdminCmd::set_features(FID_ERROR_RECOVERY, u32::from(tler) | u32::from(dulbe) << 16, false) };
         self.admin(cmd).await.status
     }
 
@@ -296,13 +303,13 @@ impl Ssd {
 
     #[cfg(feature = "host")]
     pub async fn set_read_recovery_level(&self, nvm_set: u16, level: u8) -> NvmeStatus {
-        let cmd = AdminCmd { cdw12: level as u32, ..AdminCmd::set_features(FID_READ_RECOVERY_LEVEL, nvm_set as u32, false) };
+        let cmd = AdminCmd { cdw12: u32::from(level), ..AdminCmd::set_features(FID_READ_RECOVERY_LEVEL, u32::from(nvm_set), false) };
         self.admin(cmd).await.status
     }
 
     #[cfg(feature = "host")]
     pub async fn get_read_recovery_level(&self, nvm_set: u16) -> Result<u8, NvmeStatus> {
-        let c = self.admin(AdminCmd { cdw11: nvm_set as u32, ..AdminCmd::get_features(FID_READ_RECOVERY_LEVEL, 0) }).await;
+        let c = self.admin(AdminCmd { cdw11: u32::from(nvm_set), ..AdminCmd::get_features(FID_READ_RECOVERY_LEVEL, 0) }).await;
         if !c.status.is_success() {
             return Err(c.status);
         }

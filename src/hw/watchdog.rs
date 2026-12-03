@@ -45,6 +45,7 @@ pub const WD_SLOTS: usize = SSD_NUM_CTX + 1;
 /// Slot of the admin task.
 pub const WD_ADMIN: usize = SSD_NUM_CTX;
 
+#[derive(Debug)]
 pub struct WatchdogState {
     /// Start time of the command in progress in each slot (0 = idle; time 0 is shifted to 1).
     since: [Cell<u64>; WD_SLOTS],
@@ -63,6 +64,7 @@ impl Default for WatchdogState {
 }
 
 impl WatchdogState {
+    #[must_use]
     pub fn new() -> Self {
         WatchdogState {
             since: [const { Cell::new(0) }; WD_SLOTS],
@@ -76,6 +78,7 @@ impl WatchdogState {
 }
 
 /// Marks a command in progress until dropped.
+#[derive(Debug)]
 pub struct WdGuard<'a> {
     cell: &'a Cell<u64>,
 }
@@ -198,8 +201,16 @@ struct SimInner {
 pub struct SimWatchdog(Rc<SimInner>);
 
 #[cfg(feature = "host")]
+impl core::fmt::Debug for SimWatchdog {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SimWatchdog").finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "host")]
 impl SimWatchdog {
     /// Started now: it expires `timeout_ns` after the last feed.
+    #[must_use]
     pub fn new(timeout_ns: u64) -> Self {
         SimWatchdog(Rc::new(SimInner { timeout_ns, last: Cell::new(now_ns()), feeds: Cell::new(0), expired_at: Cell::new(None) }))
     }
@@ -211,11 +222,13 @@ impl SimWatchdog {
         }
     }
 
+    #[must_use]
     pub fn feeds(&self) -> u32 {
         self.0.feeds.get()
     }
 
     /// Time at which it ran out (the chip would have reset then), if it has.  Sticky.
+    #[must_use]
     pub fn expired_at(&self) -> Option<u64> {
         self.update();
         self.0.expired_at.get()

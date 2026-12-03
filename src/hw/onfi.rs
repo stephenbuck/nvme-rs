@@ -118,15 +118,17 @@ pub const VENDOR_B: Profile = Profile {
 /// The profiles this firmware knows, picked by the manufacturer and device bytes of the read ID.
 pub const PROFILES: [&Profile; 2] = [&VENDOR_A, &VENDOR_B];
 
+#[must_use]
 pub fn profile_for_id(id: &[u8]) -> Option<&'static Profile> {
     PROFILES.iter().copied().find(|p| id.len() >= 2 && p.id[0] == id[0] && p.id[1] == id[1])
 }
 
 /// CRC-16 of the parameter page: polynomial 8005h, initial value 4F4Eh (from memory of ONFI).
+#[must_use]
 pub fn param_crc(b: &[u8]) -> u16 {
     let mut crc: u16 = 0x4F4E;
     for &byte in b {
-        crc ^= (byte as u16) << 8;
+        crc ^= u16::from(byte) << 8;
         for _ in 0..8 {
             crc = if crc & 0x8000 != 0 { (crc << 1) ^ 0x8005 } else { crc << 1 };
         }
@@ -135,13 +137,14 @@ pub fn param_crc(b: &[u8]) -> u16 {
 }
 
 /// The 256-byte parameter page a die of this geometry and profile reports (the first copy; the chip returns three).
+#[must_use]
 pub fn build_param_page(p: &Profile) -> [u8; 256] {
     let mut b = [0u8; 256];
     b[0..4].copy_from_slice(b"ONFI");
     b[4] = 0x20; // revision: 2.x (bit 5 of the 16-bit field)
     let features: u16 = (1 << 1) | (1 << 3) | if p.multi_plane { 1 << 4 } else { 0 }; // multiple LUN, interleaved, multi-plane
     b[6..8].copy_from_slice(&features.to_le_bytes());
-    let opt: u16 = (p.cache_ops as u16) | ((p.cache_ops as u16) << 1);
+    let opt: u16 = u16::from(p.cache_ops) | (u16::from(p.cache_ops) << 1);
     b[8..10].copy_from_slice(&opt.to_le_bytes());
     pad_str(&mut b[32..44], "SIMFLASH");
     pad_str(&mut b[44..64], p.name);
@@ -243,6 +246,12 @@ pub struct SimChip {
     pub stats: ChipStats,
 }
 
+impl core::fmt::Debug for SimChip {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SimChip").finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone, Copy, Default, Debug)]
 pub struct ChipStats {
     pub reads: u64,
@@ -254,6 +263,7 @@ pub struct ChipStats {
 }
 
 impl SimChip {
+    #[must_use]
     pub fn new(prof: Profile, seed: u32, factory_bad: &[usize]) -> Self {
         let blocks = BLOCKS_PER_DIE;
         let pages = blocks * PAGES_PER_BLOCK;
@@ -263,7 +273,7 @@ impl SimChip {
             spare: vec![0; pages * SPARE_SIZE],
             blk: vec![BlkState::default(); blocks],
             injected: vec![0; pages],
-            rng: if seed != 0 { seed as u64 } else { 1 },
+            rng: if seed != 0 { u64::from(seed) } else { 1 },
             endurance: PE_ENDURANCE,
             creg: [vec![0xFF; PAGE_REG], vec![0xFF; PAGE_REG]],
             preg: [vec![0xFF; PAGE_REG], vec![0xFF; PAGE_REG]],
@@ -295,6 +305,7 @@ impl SimChip {
         c
     }
 
+    #[must_use]
     pub fn profile(&self) -> &Profile {
         &self.prof
     }
@@ -389,7 +400,7 @@ impl SimChip {
                     }
                     if self.addr_n == 5 {
                         self.cur_col = (self.addr_buf[0] as usize) | ((self.addr_buf[1] as usize) << 8);
-                        self.cur_row = (self.addr_buf[2] as u32) | ((self.addr_buf[3] as u32) << 8) | ((self.addr_buf[4] as u32) << 16);
+                        self.cur_row = u32::from(self.addr_buf[2]) | (u32::from(self.addr_buf[3]) << 8) | (u32::from(self.addr_buf[4]) << 16);
                         if self.mode == Mode::ColAddrMp {
                             self.out_plane = (self.cur_row >> ROW_PAGE_BITS) as usize & 1;
                             self.col = self.cur_col;
@@ -414,7 +425,7 @@ impl SimChip {
                         self.addr_n += 1;
                     }
                     if self.addr_n == 3 {
-                        let row = (self.addr_buf[0] as u32) | ((self.addr_buf[1] as u32) << 8) | ((self.addr_buf[2] as u32) << 16);
+                        let row = u32::from(self.addr_buf[0]) | (u32::from(self.addr_buf[1]) << 8) | (u32::from(self.addr_buf[2]) << 16);
                         self.rows[self.nrows.min(PLANES - 1)] = row;
                         self.nrows = (self.nrows + 1).min(PLANES);
                         self.mode = Mode::Idle;
@@ -508,6 +519,7 @@ impl SimChip {
     }
 
     /// The status byte: always ready (operations complete at once), the fail bit of the last program / erase.
+    #[must_use]
     pub fn status(&self) -> u8 {
         let mut s = ST_WP | ST_RDY | ST_ARDY;
         if self.fail {
@@ -527,9 +539,9 @@ impl SimChip {
         let pe = self.blk[blk].pe;
         let mean = self.prof.rber_base_milli + self.prof.rber_slope_milli * pe;
         let base = mean / 1000 + u32::from(self.rnd() % 1000 < mean % 1000);
-        let best = (pe / self.prof.pe_per_level.max(1)).min(self.prof.retry_table.len() as u32 - 1).max(self.blk[blk].best_level as u32);
-        let dist = (self.level as i32 - best as i32).unsigned_abs();
-        (base + self.injected[ppn] as u32) * (1 + self.prof.level_penalty * dist)
+        let best = (pe / self.prof.pe_per_level.max(1)).min(self.prof.retry_table.len() as u32 - 1).max(u32::from(self.blk[blk].best_level));
+        let dist = (i32::from(self.level) - best as i32).unsigned_abs();
+        (base + u32::from(self.injected[ppn])) * (1 + self.prof.level_penalty * dist)
     }
 
     fn load_register(&mut self, plane: usize, blk: usize, page: usize) {
@@ -548,7 +560,7 @@ impl SimChip {
                 let bit = self.rnd() as usize % (PAGE_REG * 8);
                 self.preg[plane][bit / 8] ^= 1 << (bit % 8);
             }
-            self.stats.raw_bits_flipped += n as u64;
+            self.stats.raw_bits_flipped += u64::from(n);
         }
     }
 
@@ -644,7 +656,7 @@ impl SimChip {
                 CutAct::Undo => self.undo.push(Undo::Program { blk, page }),
             }
         }
-        for r in self.creg.iter_mut() {
+        for r in &mut self.creg {
             r.fill(0xFF);
         }
         self.fail = failed;
@@ -784,14 +796,17 @@ impl SimChip {
         }
     }
 
+    #[must_use]
     pub fn next_page(&self, blk: usize) -> usize {
         self.blk[blk].next_page as usize
     }
 
+    #[must_use]
     pub fn pe_cycles(&self, blk: usize) -> u32 {
         self.blk[blk].pe
     }
 
+    #[must_use]
     pub fn is_bad(&self, blk: usize) -> bool {
         self.blk[blk].bad
     }
@@ -815,6 +830,7 @@ impl SimChip {
     }
 
     /// The read level the die is currently set to.
+    #[must_use]
     pub fn level(&self) -> u8 {
         self.level
     }

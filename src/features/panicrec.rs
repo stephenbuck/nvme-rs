@@ -59,6 +59,7 @@ pub trait PanicFlash {
 
 /// Adapter: a [`NorFlash`] whose futures complete without waiting on a timer or an interrupt (a polling driver) used as a [`PanicFlash`].  The simulated
 /// chip waits on the simulated clock and cannot be used this way: tests use [`persist_async`] inside `sim::run`.
+#[derive(Debug)]
 pub struct BlockOn<F: NorFlash>(pub F);
 
 impl<F: NorFlash> PanicFlash for BlockOn<F> {
@@ -79,6 +80,7 @@ impl<F: NorFlash> PanicFlash for BlockOn<F> {
 }
 
 /// Where the record lives: the last erase sector, if the flash is big enough to leave it to the panic record.
+#[must_use]
 pub fn region(capacity: usize, erase_size: usize, used_below: usize) -> Option<u32> {
     let off = capacity.checked_sub(erase_size)?;
     (off >= used_below && erase_size >= 64).then_some(off as u32)
@@ -103,7 +105,7 @@ impl Write for Cut<'_> {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct PanicRecord {
     buf: [u8; PANIC_REC_MAX],
     len: usize,
@@ -111,6 +113,7 @@ pub struct PanicRecord {
 
 impl PanicRecord {
     /// Build a record: `file:line`, a message and (with `log-text`) the newest lines of the text log ring.  No allocation.
+    #[must_use]
     pub fn build(uptime_ms: u64, file: &str, line: u32, msg: fmt::Arguments<'_>) -> Self {
         let mut r = PanicRecord { buf: [0; PANIC_REC_MAX], len: HDR };
         let mut at = HDR;
@@ -157,12 +160,14 @@ impl PanicRecord {
     }
 
     /// From a `PanicInfo` (the text is its `Display`: location and message).
+    #[must_use]
     pub fn from_info(info: &core::panic::PanicInfo<'_>, uptime_ms: u64) -> Self {
         let (file, line) = info.location().map_or(("?", 0), |l| (l.file(), l.line()));
-        Self::build(uptime_ms, file, line, format_args!("{}", info))
+        Self::build(uptime_ms, file, line, format_args!("{info}"))
     }
 
     /// Read a record back; `None` for a blank sector, a torn write or anything that fails its CRC.
+    #[must_use]
     pub fn parse(b: &[u8]) -> Option<Self> {
         if b.len() < HDR || le32(b, 0) != MAGIC || b[6] != VERSION || b[7] != 0 {
             return None;
@@ -183,25 +188,31 @@ impl PanicRecord {
         Some(r)
     }
 
+    #[must_use]
     pub fn bytes(&self) -> &[u8] {
         &self.buf[..self.len]
     }
+    #[must_use]
     pub fn uptime_ms(&self) -> u64 {
         crate::util::bytes::get_u64(&self.buf, 12)
     }
+    #[must_use]
     pub fn line(&self) -> u32 {
         le32(&self.buf, 20)
     }
     fn text(&self, from: usize, n: usize) -> &str {
         core::str::from_utf8(&self.buf[from..from + n]).unwrap_or("?")
     }
+    #[must_use]
     pub fn file(&self) -> &str {
         self.text(HDR, self.buf[24] as usize)
     }
+    #[must_use]
     pub fn message(&self) -> &str {
         self.text(HDR + self.buf[24] as usize, le16(&self.buf, 26) as usize)
     }
     /// The newest lines of the text log ring at the time of the panic (empty without `log-text`).
+    #[must_use]
     pub fn log(&self) -> &str {
         let at = HDR + self.buf[24] as usize + le16(&self.buf, 26) as usize;
         self.text(at, le16(&self.buf, 28) as usize)
@@ -256,7 +267,7 @@ pub fn load<F: PanicFlash>(flash: &mut F) -> Option<PanicRecord> {
 }
 
 /// What the firmware keeps about the panic record (in `NorState`).
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct PanicState {
     pub(crate) last: core::cell::RefCell<Option<PanicRecord>>,
     /// A record waiting to be written by the NOR flush service.

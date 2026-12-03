@@ -73,6 +73,7 @@ pub struct Tracked {
     pub ranges: Vec<(u32, u64, u32)>,
 }
 
+#[derive(Debug)]
 pub struct MigState {
     suspended: Cell<bool>,
     tracking: Cell<bool>,
@@ -85,6 +86,7 @@ pub struct MigState {
 }
 
 impl MigState {
+    #[must_use]
     pub fn new() -> Self {
         MigState {
             suspended: Cell::new(false),
@@ -202,20 +204,20 @@ fn parse(b: &[u8], vs: u32) -> Option<Parsed> {
     let kato_ms = r.u32()?;
     let apste = r.u8()? != 0;
     let mut apst = [crate::power::ApstEntry::default(); crate::power::APST_ENTRIES];
-    for e in apst.iter_mut() {
+    for e in &mut apst {
         *e = crate::power::ApstEntry { itps: r.u8()?, itpt_ms: r.u32()? };
     }
     let op_ps = r.u8()?;
     let (ts_ms, ts_host) = (r.u64()?, r.u8()? != 0);
     let mut cqs = SmallVec::new();
     for _ in 0..r.u8()? {
-        if !cqs.push((r.u8()? as u16, r.u16()?, r.u8()? != 0, r.u16()?)) {
+        if !cqs.push((u16::from(r.u8()?), r.u16()?, r.u8()? != 0, r.u16()?)) {
             return None;
         }
     }
     let mut sqs = SmallVec::new();
     for _ in 0..r.u8()? {
-        if !sqs.push((r.u8()? as u16, r.u16()?, r.u16()?, r.u8()?)) {
+        if !sqs.push((u16::from(r.u8()?), r.u16()?, r.u16()?, r.u8()?)) {
             return None;
         }
     }
@@ -233,7 +235,7 @@ fn parse(b: &[u8], vs: u32) -> Option<Parsed> {
 
 impl Ssd {
     fn attached_namespaces(&self) -> impl Iterator<Item = (u32, u64)> + '_ {
-        (1..=NS_DYN_FIRST + NS_DYN_COUNT - 1).filter_map(|n| self.ns_io(n).map(|e| (e.nsid, e.nsze)))
+        (1..(NS_DYN_FIRST + NS_DYN_COUNT)).filter_map(|n| self.ns_io(n).map(|e| (e.nsid, e.nsze)))
     }
 
     /// The migration state blob (header + body), built in place in the output page: no heap.
@@ -244,29 +246,29 @@ impl Ssd {
         w.u32(f.power_state);
         f.temp_over.iter().for_each(|v| w.u16(*v));
         f.temp_under.iter().for_each(|v| w.u16(*v));
-        w.u8(f.vwc as u8);
+        w.u8(u8::from(f.vwc));
         w.u16(f.nsq);
         w.u16(f.ncq);
         w.u32(f.irq_coalescing);
         w.u32(f.async_event_config);
-        w.u8(f.write_atomicity_dn as u8);
+        w.u8(u8::from(f.write_atomicity_dn));
         let (kato, apste, table, op_ps) = self.keepalive_and_power_snapshot();
         w.u32(kato);
-        w.u8(apste as u8);
+        w.u8(u8::from(apste));
         for e in &table {
             w.u8(e.itps);
             w.u32(e.itpt_ms);
         }
         w.u8(op_ps);
         w.u64(self.nvme.ts.now_ms());
-        w.u8(self.nvme.ts.host_set() as u8);
+        w.u8(u8::from(self.nvme.ts.host_set()));
         let cqs = self.nvme.cqs.borrow();
         let sqs = self.nvme.sqs.borrow();
         w.u8(cqs.iter().skip(1).filter(|c| c.exists).count() as u8);
         for (i, c) in cqs.iter().enumerate().skip(1).filter(|(_, c)| c.exists) {
             w.u8(i as u8);
             w.u16(c.size);
-            w.u8(c.ien as u8);
+            w.u8(u8::from(c.ien));
             w.u16(c.iv);
         }
         w.u8(sqs.iter().skip(1).filter(|s| s.exists).count() as u8);
@@ -276,9 +278,9 @@ impl Ssd {
             w.u16(s.cqid);
             w.u8(s.prio);
         }
-        let nn = (1..=NS_DYN_FIRST + NS_DYN_COUNT - 1).filter(|&n| self.ns_io(n).is_some()).count();
+        let nn = (1..(NS_DYN_FIRST + NS_DYN_COUNT)).filter(|&n| self.ns_io(n).is_some()).count();
         w.u8(nn as u8);
-        for n in 1..=NS_DYN_FIRST + NS_DYN_COUNT - 1 {
+        for n in 1..(NS_DYN_FIRST + NS_DYN_COUNT) {
             if let Some(e) = self.ns_io(n) {
                 w.u32(e.nsid);
                 w.u64(e.nsze);
@@ -449,7 +451,7 @@ impl Ssd {
         let page = self.admin_page_begin().await;
         let n = self.admin_page_with(&page, |w| {
             w.u32(give as u32);
-            let flags = (m.overflow.get() as u32) | ((m.full.get() as u32) << 1);
+            let flags = u32::from(m.overflow.get()) | (u32::from(m.full.get()) << 1);
             w.u32(flags);
             for ((ns, s), e) in m.dirty.borrow().iter().take(give) {
                 w.u32(*ns);
@@ -490,17 +492,17 @@ impl Ssd {
 
     #[cfg_attr(not(feature = "host"), allow(dead_code))]
     fn mig_cmd(opcode: u8, cdw10: u32, cdw11: u32, cdw12: u32, prp1: u64) -> AdminCmd {
-        AdminCmd { opcode, cdw10, cdw11, cdw12, prp1, ..Default::default() }
+        AdminCmd { opcode, prp1, cdw10, cdw11, cdw12, ..Default::default() }
     }
 
     #[cfg(feature = "host")]
     pub async fn migration_suspend(&self) -> NvmeStatus {
-        self.admin(Self::mig_cmd(OP_MIGRATION_SEND, SEL_SUSPEND as u32, 0, 0, 0)).await.status
+        self.admin(Self::mig_cmd(OP_MIGRATION_SEND, u32::from(SEL_SUSPEND), 0, 0, 0)).await.status
     }
 
     #[cfg(feature = "host")]
     pub async fn migration_resume(&self) -> NvmeStatus {
-        self.admin(Self::mig_cmd(OP_MIGRATION_SEND, SEL_RESUME as u32, 0, 0, 0)).await.status
+        self.admin(Self::mig_cmd(OP_MIGRATION_SEND, u32::from(SEL_RESUME), 0, 0, 0)).await.status
     }
 
     pub fn is_suspended(&self) -> bool {
@@ -510,7 +512,7 @@ impl Ssd {
     #[cfg(feature = "host")]
     pub async fn migration_get_state(&self) -> Result<Vec<u8>, NvmeStatus> {
         let buf = self.admin_buf();
-        let c = self.admin(Self::mig_cmd(OP_MIGRATION_RECEIVE, SEL_GET_STATE as u32, crate::config::ADMIN_BUF_SIZE as u32, 0, buf)).await;
+        let c = self.admin(Self::mig_cmd(OP_MIGRATION_RECEIVE, u32::from(SEL_GET_STATE), crate::config::ADMIN_BUF_SIZE as u32, 0, buf)).await;
         if !c.status.is_success() {
             return Err(c.status);
         }
@@ -521,17 +523,17 @@ impl Ssd {
     pub async fn migration_set_state(&self, state: &[u8]) -> NvmeStatus {
         let buf = self.admin_buf();
         self.host_copy_in(buf, state);
-        self.admin(Self::mig_cmd(OP_MIGRATION_SEND, SEL_SET_STATE as u32, state.len() as u32, 0, buf)).await.status
+        self.admin(Self::mig_cmd(OP_MIGRATION_SEND, u32::from(SEL_SET_STATE), state.len() as u32, 0, buf)).await.status
     }
 
     #[cfg(feature = "host")]
     pub async fn track_start(&self) -> NvmeStatus {
-        self.admin(Self::mig_cmd(OP_TRACK_SEND, SEL_LOG_CHANGES as u32, 0, 0, 0)).await.status
+        self.admin(Self::mig_cmd(OP_TRACK_SEND, u32::from(SEL_LOG_CHANGES), 0, 0, 0)).await.status
     }
 
     #[cfg(feature = "host")]
     pub async fn track_stop(&self) -> NvmeStatus {
-        self.admin(Self::mig_cmd(OP_TRACK_SEND, SEL_LOG_CHANGES as u32, 1, 0, 0)).await.status
+        self.admin(Self::mig_cmd(OP_TRACK_SEND, u32::from(SEL_LOG_CHANGES), 1, 0, 0)).await.status
     }
 
     #[cfg(feature = "host")]
@@ -540,7 +542,7 @@ impl Ssd {
         let buf = self.admin_buf();
         let size = crate::config::ADMIN_BUF_SIZE;
         self.host_fill(buf, size, 0);
-        let c = self.admin(Self::mig_cmd(OP_TRACK_RECEIVE, SEL_LOG_CHANGES as u32, size as u32, keep as u32, buf)).await;
+        let c = self.admin(Self::mig_cmd(OP_TRACK_RECEIVE, u32::from(SEL_LOG_CHANGES), size as u32, u32::from(keep), buf)).await;
         if !c.status.is_success() {
             return Err(c.status);
         }

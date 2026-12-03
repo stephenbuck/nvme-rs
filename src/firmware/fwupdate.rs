@@ -52,6 +52,7 @@ pub use crate::util::crc::crc32;
 
 /// Build a firmware image with revision string `rev` (at most 8 characters).
 #[cfg(feature = "host")]
+#[must_use]
 pub fn build_fw_image(rev: &str, flags: u32, payload: &[u8]) -> Vec<u8> {
     let mut b = vec![0u8; IMG_HEADER_LEN];
     b[0..8].copy_from_slice(IMG_MAGIC);
@@ -73,6 +74,7 @@ pub struct SlotImage {
 }
 
 /// Validate the image at the start of `bytes` (which may be longer: padding is ignored).
+#[must_use]
 pub fn parse_fw_image(bytes: &[u8]) -> Option<SlotImage> {
     if bytes.len() < IMG_HEADER_LEN || &bytes[0..8] != IMG_MAGIC {
         return None;
@@ -113,6 +115,7 @@ fn trim(rev: &[u8; 8]) -> FwRev {
 
 /// AFI: active slot in bits 2:0, slot to be activated at the next reset in bits 6:4; FRS1..7 at 8, 16, ...
 #[cfg(feature = "host")]
+#[must_use]
 pub fn build_fw_slot_log_for(active: u8, next: u8, slots: &[Option<SlotImage>]) -> Vec<u8> {
     let mut b = vec![0u8; 512];
     write_fw_slot_log_for(active, next, slots, &mut b);
@@ -143,6 +146,7 @@ pub struct FwSlotLog {
 }
 
 #[cfg(feature = "host")]
+#[must_use]
 pub fn parse_fw_slot_log(b: &[u8]) -> FwSlotLog {
     FwSlotLog {
         active: b[0] & 7,
@@ -154,6 +158,7 @@ pub fn parse_fw_slot_log(b: &[u8]) -> FwSlotLog {
 // ---- controller state ---------------------------------------------------------------------------------
 
 /// What survives a power cycle.
+#[derive(Debug)]
 pub struct FwPersist {
     slots: [Option<SlotImage>; FW_SLOTS],
     active: u8,
@@ -170,6 +175,7 @@ impl FwPersist {
     }
 }
 
+#[derive(Debug)]
 pub struct FwUpdState {
     slots: RefCell<[Option<SlotImage>; FW_SLOTS]>,
     active: Cell<u8>, // 1-based
@@ -189,6 +195,7 @@ impl Default for FwUpdState {
 
 impl FwUpdState {
     /// Factory state: slot 1 holds the factory image and is active.
+    #[must_use]
     pub fn new() -> Self {
         let mut rev = [b' '; 8];
         rev[..FIRMWARE.len()].copy_from_slice(FIRMWARE);
@@ -332,8 +339,8 @@ const FWUG_BYTES: usize = FW_FWUG as usize * 4096;
 impl Ssd {
     /// Firmware Image Download.
     pub(crate) async fn admin_fw_download(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {
-        let len = (cmd.cdw10 as u64 + 1) * 4;
-        let off = cmd.cdw11 as u64 * 4;
+        let len = (u64::from(cmd.cdw10) + 1) * 4;
+        let off = u64::from(cmd.cdw11) * 4;
         if len > ADMIN_BUF_SIZE as u64 || off % FWUG_BYTES as u64 != 0 || off + len > FW_IMAGE_MAX as u64 {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
@@ -540,7 +547,7 @@ impl Ssd {
 
     /// Firmware Commit with slot `fs` (0 = controller's choice) and commit action `ca`; returns the status.
     pub async fn fw_commit(&self, fs: u8, ca: u8) -> NvmeStatus {
-        self.admin(AdminCmd { opcode: OP_FW_COMMIT, cdw10: (fs as u32 & 7) | ((ca as u32 & 7) << 3), ..Default::default() })
+        self.admin(AdminCmd { opcode: OP_FW_COMMIT, cdw10: (u32::from(fs) & 7) | ((u32::from(ca) & 7) << 3), ..Default::default() })
             .await
             .status
     }

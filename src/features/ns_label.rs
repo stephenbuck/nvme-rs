@@ -13,9 +13,11 @@ pub const FID_NS_ADMIN_LABEL: u8 = 0x1F;
 pub const LABEL_LEN: usize = 64;
 
 /// The label of every namespace slot.
+#[derive(Debug)]
 pub struct NsLabels(RefCell<[[u8; LABEL_LEN]; NS_SLOTS]>);
 
 impl NsLabels {
+    #[must_use]
     pub fn new() -> Self {
         NsLabels(RefCell::new([[0; LABEL_LEN]; NS_SLOTS]))
     }

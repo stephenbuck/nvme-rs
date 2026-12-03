@@ -47,6 +47,7 @@ pub const GROWN: u8 = 2;
 pub const RESERVED: u8 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BbtError {
     /// A die has too few good blocks left.
     TooManyBad { die: usize, good: usize },
@@ -55,6 +56,19 @@ pub enum BbtError {
     /// The flash failed while writing the table.
     Io,
 }
+
+impl core::fmt::Display for BbtError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            BbtError::TooManyBad { die, good } => write!(f, "die {die} has only {good} good blocks left"),
+            BbtError::NoTableBlocks => f.write_str("no two good blocks for the bad block table"),
+            BbtError::Io => f.write_str("flash failed while writing the bad block table"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for BbtError {}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BbtStats {
@@ -74,6 +88,7 @@ pub struct BbtStats {
     pub erases_refused: u32,
 }
 
+#[derive(Debug)]
 pub struct BbtNand<N: NandDriver> {
     pub inner: N,
     tab: Vec<u8>,
@@ -138,7 +153,7 @@ impl<N: NandDriver> BbtNand<N> {
         self.version = v;
         // append to the block holding the newest version, after its last page
         let at = cands.iter().copied().find(|&gb| self.newest_in(gb) == Some(v)).unwrap_or(res[0]);
-        let idx = (at == self.blocks[1]) as usize;
+        let idx = usize::from(at == self.blocks[1]);
         self.cur = (idx, self.inner.next_page(at));
         true
     }
@@ -203,7 +218,7 @@ impl<N: NandDriver> BbtNand<N> {
                 self.cur = (other, 0);
             }
             let gb = self.blocks[self.cur.0];
-            let st = self.inner.program(ppn(gb, self.cur.1), &page, BBT_LBA, self.version as u64).await;
+            let st = self.inner.program(ppn(gb, self.cur.1), &page, BBT_LBA, u64::from(self.version)).await;
             self.cur.1 += 1;
             if st == NandStatus::Ok {
                 self.bbt.table_writes += 1;

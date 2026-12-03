@@ -65,7 +65,7 @@ impl DmaDesc {
 
 /// A chain of descriptors in fixed storage: the channel's descriptor memory, and what the page-list code builds chains in.
 /// No heap: it holds [`DMA_CHAIN_MAX`] descriptors, and pushing more sets a flag that makes the transfer fail instead.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct DescChain {
     d: [DmaDesc; DMA_CHAIN_MAX],
     n: usize,
@@ -79,10 +79,12 @@ impl Default for DescChain {
 }
 
 impl DescChain {
+    #[must_use]
     pub const fn new() -> Self {
         DescChain { d: [DmaDesc::IDLE; DMA_CHAIN_MAX], n: 0, overflow: false }
     }
     /// A chain of one descriptor.
+    #[must_use]
     pub fn one(d: DmaDesc) -> Self {
         let mut c = Self::new();
         c.push(d);
@@ -101,6 +103,7 @@ impl DescChain {
         self.overflow = false;
     }
     /// More descriptors were pushed than fit (the extra ones were dropped).
+    #[must_use]
     pub fn overflowed(&self) -> bool {
         self.overflow
     }
@@ -130,6 +133,7 @@ impl FromIterator<DmaDesc> for DescChain {
 }
 
 /// By-value iterator over a chain.
+#[derive(Debug)]
 pub struct DescChainIter {
     c: DescChain,
     i: usize,
@@ -176,6 +180,7 @@ pub trait DmaCopy {
 /// The CPU moves the bytes: the simulator, and the default until a board installs its DMA channel ([`DmaSystem::set_copier`]).
 ///
 /// [`DmaSystem::set_copier`]: crate::dma_drv::DmaSystem::set_copier
+#[derive(Debug)]
 pub struct CpuCopy;
 
 impl DmaCopy for CpuCopy {
@@ -189,6 +194,7 @@ impl DmaCopy for CpuCopy {
 
 /// The two bus windows the DMA engine can reach: host system memory and
 /// controller DRAM (per-command staging buffers).
+#[derive(Debug)]
 pub struct BusMemory {
     /// The host is a real one behind an external bus (feature `pciem`): queue and data addresses are not checked against
     /// the simulated host window.
@@ -215,6 +221,7 @@ impl Default for BusMemory {
 }
 
 impl BusMemory {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             ext_host: false,
@@ -247,11 +254,13 @@ impl BusMemory {
     }
 
     /// Does the range lie in the (mapped) controller memory buffer?
+    #[must_use]
     pub fn in_cmb(&self, addr: u64, len: usize) -> bool {
         matches!(self.locate(addr, len), Some((Region::Cmb, _)))
     }
 
     /// Is the whole range inside a mapped window?
+    #[must_use]
     pub fn is_mapped(&self, addr: u64, len: usize) -> bool {
         self.ext_host || self.locate(addr, len).is_some()
     }
@@ -338,6 +347,7 @@ pub struct ChanRegs {
 /// The DMA controller registers and engine datapath.
 ///
 /// Data is copied when the chain starts; the engine task then reports completion.  Channels are independent (full duplex).
+#[derive(Debug)]
 pub struct DmaHw {
     pub global_ctrl: u32,
     pub global_status: u32,
@@ -359,6 +369,7 @@ impl Default for DmaHw {
 }
 
 impl DmaHw {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             global_ctrl: 0,
@@ -411,7 +422,7 @@ impl DmaHw {
     /// Run the chain: copy the data now.
     pub fn engine_run(&mut self, ch: usize, chain: &mut [DmaDesc], mem: &mut BusMemory, dma: &mut dyn DmaCopy) {
         self.chain_result[ch] = ST_DONE;
-        let in_host = |a: u64, n: u32| a >= HOST_MEM_BASE && a < HOST_MEM_BASE + mem.host.len() as u64 + n as u64;
+        let in_host = |a: u64, n: u32| a >= HOST_MEM_BASE && a < HOST_MEM_BASE + mem.host.len() as u64 + u64::from(n);
         let touches_host = chain.iter().any(|d| in_host(d.src, d.len) || in_host(d.dst, d.len));
         let mut forced_fail = false;
         if touches_host {
@@ -429,7 +440,7 @@ impl DmaHw {
                 break;
             }
             d.status = DescStatus::Done;
-            self.ch[ch].bytes_moved += d.len as u64;
+            self.ch[ch].bytes_moved += u64::from(d.len);
         }
     }
 

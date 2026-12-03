@@ -44,9 +44,27 @@ pub struct DmaStats {
 #[derive(Debug, PartialEq, Eq)]
 pub struct DmaError;
 
+impl core::fmt::Display for DmaError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("DMA transfer failed with a bus error")
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for DmaError {}
+
 /// The controller never reached `GLOBAL_STATUS.READY` after reset.
 #[derive(Debug)]
 pub struct DmaInitError;
+
+impl core::fmt::Display for DmaInitError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("DMA controller did not become ready after reset")
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for DmaInitError {}
 
 pub struct DmaSystem {
     /// Controller registers (public for inspection in tests).
@@ -60,6 +78,12 @@ pub struct DmaSystem {
     pub stats: RefCell<DmaStats>,
 }
 
+impl core::fmt::Debug for DmaSystem {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("DmaSystem").finish_non_exhaustive()
+    }
+}
+
 impl Default for DmaSystem {
     fn default() -> Self {
         Self::new()
@@ -67,6 +91,7 @@ impl Default for DmaSystem {
 }
 
 impl DmaSystem {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             hw: RefCell::new(DmaHw::new()),
@@ -148,7 +173,7 @@ impl DmaSystem {
             v
         };
         let err = irq & IRQ_ERR != 0;
-        let bytes: u64 = self.chain[ch].borrow().iter().map(|d| d.len as u64).sum();
+        let bytes: u64 = self.chain[ch].borrow().iter().map(|d| u64::from(d.len)).sum();
         let mut st = self.stats.borrow_mut();
         st.xfers += 1;
         if err {

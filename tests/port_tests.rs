@@ -4,6 +4,7 @@
 
 use std::future::Future;
 
+use nvme_rs::nvmetcp::Digests;
 use nvme_rs::config::*;
 use nvme_rs::fabrics::sqe_nvm;
 use nvme_rs::nvme::*;
@@ -28,9 +29,9 @@ fn pat(n: usize, seed: u8) -> Vec<u8> {
 #[cfg(feature = "tcp")]
 async fn admin(p: &FabricsPort<'_>, n: u8) -> Result<(u16, u16), u16> {
     let (nqn, id) = host(n);
-    let c = p.tcp_accept();
-    p.tcp_init(c, false, false, 3).await.unwrap();
-    let r = p.tcp_connect(c, 0, 0xFFFF, 7, 0, &nqn, id, false, false).await.unwrap();
+    let c = p.tcp_accept().expect("a free connection slot");
+    p.tcp_init(c, Digests::NONE, 3).await.unwrap();
+    let r = p.tcp_connect(c, 0, 0xFFFF, 7, 0, &nqn, id, Digests::NONE).await.unwrap();
     if r.status != 0 {
         return Err(r.status);
     }
@@ -40,9 +41,9 @@ async fn admin(p: &FabricsPort<'_>, n: u8) -> Result<(u16, u16), u16> {
 #[cfg(feature = "tcp")]
 async fn io(p: &FabricsPort<'_>, n: u8, qid: u16, cntlid: u16) -> Result<u16, u16> {
     let (nqn, id) = host(n);
-    let c = p.tcp_accept();
-    p.tcp_init(c, false, false, 3).await.unwrap();
-    let r = p.tcp_connect(c, qid, cntlid, 15, 0, &nqn, id, false, false).await.unwrap();
+    let c = p.tcp_accept().expect("a free connection slot");
+    p.tcp_init(c, Digests::NONE, 3).await.unwrap();
+    let r = p.tcp_connect(c, qid, cntlid, 15, 0, &nqn, id, Digests::NONE).await.unwrap();
     if r.status != 0 {
         return Err(r.status);
     }
@@ -118,7 +119,7 @@ fn a_controller_ends_with_its_association_and_its_id_is_reused() {
         assert_eq!(p.dynamic_count(), 2);
         let (ctrl, l) = p.tcp_handle(a).unwrap();
         let sqe = nvme_rs::fabrics::sqe_prop_set(9, REG_CC, 0);
-        let r = ctrl.tcp_exec(l, &sqe, &[], false, false).await.unwrap();
+        let r = ctrl.tcp_exec(l, &sqe, &[], Digests::NONE).await.unwrap();
         assert_eq!(r.status, 0);
         drop(ctrl);
         p.reap();
@@ -143,15 +144,15 @@ fn two_hosts_share_a_namespace_through_their_own_controllers() {
         let q1 = io(&p, 2, 1, id1).await.unwrap();
         let d = pat(PAGE_SIZE, 3);
         let (c0, l0) = p.tcp_handle(q0).unwrap();
-        let r = c0.tcp_exec(l0, &sqe_nvm(0x01, 1, n, 4, 0, d.len() as u32, true), &d, false, false).await.unwrap();
+        let r = c0.tcp_exec(l0, &sqe_nvm(0x01, 1, n, 4, 0, d.len() as u32, true), &d, Digests::NONE).await.unwrap();
         assert_eq!(r.status, 0);
         let (c1, l1) = p.tcp_handle(q1).unwrap();
-        let r = c1.tcp_exec(l1, &sqe_nvm(0x02, 2, n, 4, 0, d.len() as u32, false), &[], false, false).await.unwrap();
+        let r = c1.tcp_exec(l1, &sqe_nvm(0x02, 2, n, 4, 0, d.len() as u32, false), &[], Digests::NONE).await.unwrap();
         assert_eq!((r.status, r.data), (0, d.clone()), "host 2 reads host 1's write");
         // a namespace attached to the primary only is not there for the other controller
         let m = ssd.ns_create(32).await.unwrap();
         ssd.ns_attach(m).await.unwrap();
-        let r = c1.tcp_exec(l1, &sqe_nvm(0x02, 3, m, 0, 0, PAGE_SIZE as u32, false), &[], false, false).await.unwrap();
+        let r = c1.tcp_exec(l1, &sqe_nvm(0x02, 3, m, 0, 0, PAGE_SIZE as u32, false), &[], Digests::NONE).await.unwrap();
         assert_ne!(r.status, 0);
         // identify controller reports each controller's own identifier
         let _ = (a0, a1);
@@ -192,9 +193,9 @@ fn an_expired_keep_alive_timer_ends_the_controller() {
     run(&p, async {
         let _ = admin(&p, 1).await.unwrap();
         let (nqn, id) = host(2);
-        let c = p.tcp_accept();
-        p.tcp_init(c, false, false, 3).await.unwrap();
-        let r = p.tcp_connect(c, 0, 0xFFFF, 7, 200, &nqn, id, false, false).await.unwrap();
+        let c = p.tcp_accept().expect("a free connection slot");
+        p.tcp_init(c, Digests::NONE, 3).await.unwrap();
+        let r = p.tcp_connect(c, 0, 0xFFFF, 7, 200, &nqn, id, Digests::NONE).await.unwrap();
         assert_eq!((r.status, r.dw0), (0, 8));
         assert_eq!(p.dynamic_count(), 1);
         // the host goes silent: the controller's own timer (KATO 200 ms) runs out and the association is gone
@@ -202,5 +203,23 @@ fn an_expired_keep_alive_timer_ends_the_controller() {
         assert_eq!(p.dynamic_count(), 0);
         assert!(p.tcp_is_closed(c));
         assert_eq!(p.controller_ids(), vec![0]);
+    });
+}
+
+#[cfg(feature = "tcp")]
+#[test]
+fn port_connection_slots_are_reused_once_closed_and_bounded() {
+    let ssd = Ssd::new();
+    let p = FabricsPort::new(&ssd);
+    run(&p, async {
+        let a = p.tcp_accept().expect("a free connection slot");
+        p.tcp_close(a).await.unwrap();
+        assert_eq!(p.tcp_accept(), Some(a), "the closed slot is reused");
+        // hosts that connect and close, over and over, never run the port (or the primary) out of slots
+        for i in 0..3 * MAX_FABRIC_CONNS {
+            let c = p.tcp_accept().unwrap_or_else(|| panic!("connection {i} refused"));
+            assert!(usize::from(c) < MAX_FABRIC_CONNS);
+            p.tcp_close(c).await.unwrap();
+        }
     });
 }

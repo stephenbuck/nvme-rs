@@ -76,6 +76,7 @@ pub const RUHA_HOST_SPECIFIED: u8 = 1;
 pub const RUHA_CTRL_SPECIFIED: u8 = 2;
 
 /// One FDP configuration.
+#[derive(Debug)]
 pub struct FdpConfig {
     pub nrg: u32,
     pub nruh: u16,
@@ -91,18 +92,21 @@ pub const CONFIGS: [FdpConfig; 2] = [
 const _: () = assert!(CONFIGS[0].nruh as usize <= MAX_RUH && NUM_DIES % NUM_CHANNELS == 0);
 
 impl FdpConfig {
+    #[must_use]
     pub const fn dies_per_rg(&self) -> usize {
         NUM_DIES / self.nrg as usize
     }
     /// Reclaim unit nominal size in logical blocks.
+    #[must_use]
     pub const fn ru_blocks(&self) -> u64 {
         (self.dies_per_rg() * PAGES_PER_BLOCK) as u64
     }
+    #[must_use]
     pub const fn ruht(&self) -> u8 {
         if self.persistent { RUHT_PERSISTENTLY_ISOLATED } else { RUHT_INITIALLY_ISOLATED }
     }
     fn pid(&self, rg: usize, ph: usize) -> u16 {
-        ((rg as u16) << (16 - self.rgif as u32)) | ph as u16
+        ((rg as u16) << (16 - u32::from(self.rgif))) | ph as u16
     }
 }
 
@@ -134,6 +138,12 @@ pub struct FdpState {
     pub invalid_pids: Cell<u64>,
 }
 
+impl core::fmt::Debug for FdpState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("FdpState").finish_non_exhaustive()
+    }
+}
+
 impl Default for FdpState {
     fn default() -> Self {
         Self::new()
@@ -141,6 +151,7 @@ impl Default for FdpState {
 }
 
 impl FdpState {
+    #[must_use]
     pub fn new() -> Self {
         FdpState {
             enabled: Cell::new(false),
@@ -226,11 +237,11 @@ impl Ssd {
             return Some(whole);
         }
         let pid = (sqe.cdw[13] >> 16) as u16;
-        let rgbits = 16 - cfg.rgif as u32;
-        let (rg, ph) = ((pid as u32 >> rgbits) as usize, (pid as u32 & ((1u32 << rgbits) - 1)) as usize);
+        let rgbits = 16 - u32::from(cfg.rgif);
+        let (rg, ph) = ((u32::from(pid) >> rgbits) as usize, (u32::from(pid) & ((1u32 << rgbits) - 1)) as usize);
         if rg >= cfg.nrg as usize || ph >= nph {
             f.invalid_pids.set(f.invalid_pids.get() + 1);
-            if f.ev_en.borrow()[k][0] & ev_bit(EV_INVALID_PID).unwrap() != 0 {
+            if f.ev_en.borrow()[k][0] & ev_bit(EV_INVALID_PID).expect("a defined event type") != 0 {
                 f.push(FdpEvent { ty: EV_INVALID_PID, flags: 0b011, pid, ts: now_ts(), nsid: sqe.nsid, rg: 0, ruh: 0 });
             }
             return Some(whole);
@@ -276,7 +287,7 @@ impl Ssd {
         }
         let f = &self.nvme.fdp;
         (NvmeStatus::SUCCESS, match sel {
-            0 => f.enabled.get() as u32 | (f.idx.get() as u32) << 8,
+            0 => u32::from(f.enabled.get()) | u32::from(f.idx.get()) << 8,
             3 => 0b100,
             _ => 0,
         })
@@ -336,7 +347,7 @@ impl Ssd {
         let r = self
             .admin_page_out(cmd.prp1, cmd.prp2, |w| {
                 for &t in &EVENT_TYPES[..n] {
-                    w.bytes(&[t, (en & ev_bit(t).unwrap() != 0) as u8, 0, 0]);
+                    w.bytes(&[t, u8::from(en & ev_bit(t).expect("t is from EVENT_TYPES") != 0), 0, 0]);
                 }
                 Ok(())
             })
@@ -400,7 +411,7 @@ impl Ssd {
         Ok(match lid {
             LID_FDP_CONFIGS => {
                 let mut p = 16;
-                for c in CONFIGS.iter() {
+                for c in &CONFIGS {
                     let sz = 64 + 4 * c.nruh as usize;
                     put_u16(o, p, sz as u16);
                     o[p + 2] = c.rgif | 1 << 4 | 1 << 7; // FDPA: RGIF, volatile write cache present, configuration valid (bit positions assumed)
@@ -437,9 +448,9 @@ impl Ssd {
             }
             LID_FDP_STATS => {
                 let s = self.ftl.summary();
-                let hbmw = s.host_writes as u128 * PAGE_SIZE as u128;
-                let mbmw = self.nand_page_progs() as u128 * PAGE_SIZE as u128;
-                let mbe = s.block_erases as u128 * (PAGES_PER_BLOCK * PAGE_SIZE) as u128;
+                let hbmw = u128::from(s.host_writes) * PAGE_SIZE as u128;
+                let mbmw = u128::from(self.nand_page_progs()) * PAGE_SIZE as u128;
+                let mbe = u128::from(s.block_erases) * (PAGES_PER_BLOCK * PAGE_SIZE) as u128;
                 o[0..16].copy_from_slice(&hbmw.to_le_bytes());
                 o[16..32].copy_from_slice(&mbmw.to_le_bytes());
                 o[32..48].copy_from_slice(&mbe.to_le_bytes());
@@ -491,7 +502,7 @@ impl Ssd {
         }
         let (mo, mos) = (sqe.cdw[10] & 0xFF, (sqe.cdw[10] >> 16) as usize);
         let cfg = f.config();
-        let k = ns_slot(sqe.nsid).unwrap();
+        let k = ns_slot(sqe.nsid).expect("ns_io accepted it: an I/O namespace has a slot");
         let (nph, ruh_of) = (f.nph.borrow()[k].max(1) as usize, f.ruh_of.borrow()[k]);
         if sqe.op == Op::IoMgmtRecv {
             if mo != MO_RUH_STATUS {
@@ -515,7 +526,7 @@ impl Ssd {
                     for rg in 0..cfg.nrg as usize {
                         let p = 16 + 32 * i;
                         put_u16(b, p, cfg.pid(rg, ph));
-                        put_u16(b, p + 2, ruh as u16);
+                        put_u16(b, p + 2, u16::from(ruh));
                         put_u32(b, p + 4, 0); // EARUTR: no time limit
                         put_u64(b, p + 8, ftl.ruh_available(ruh as usize, rg * cfg.dies_per_rg(), cfg.dies_per_rg()));
                         i += 1;
@@ -546,13 +557,13 @@ impl Ssd {
         if self.dma.transfer(DMA_CH_H2D, &pages.descs_in(0, count * 2, self.buf_dev(id))).await.is_err() {
             return (Status::DmaError, now);
         }
-        let rgbits = 16 - cfg.rgif as u32;
+        let rgbits = 16 - u32::from(cfg.rgif);
         let mut targets = [(0usize, 0usize); 64];
         {
             let m = self.mem.borrow();
             let d = &m.dev[self.buf_off(id)..self.buf_off(id) + count * 2];
             for (i, c) in d.chunks_exact(2).enumerate() {
-                let pid = u16::from_le_bytes([c[0], c[1]]) as u32;
+                let pid = u32::from(u16::from_le_bytes([c[0], c[1]]));
                 let (rg, ph) = ((pid >> rgbits) as usize, (pid & ((1 << rgbits) - 1)) as usize);
                 if rg >= cfg.nrg as usize || ph >= nph || i >= targets.len() {
                     return bad(NvmeStatus::INVALID_FIELD);
@@ -563,7 +574,7 @@ impl Ssd {
         let en = f.ev_en.borrow()[k];
         for &(rg, ruh) in &targets[..count] {
             let partial = self.ftl.lock().await.ruh_update(ruh, rg * cfg.dies_per_rg(), cfg.dies_per_rg());
-            if partial && en.iter().any(|m| m & ev_bit(EV_RU_NOT_WRITTEN).unwrap() != 0) {
+            if partial && en.iter().any(|m| m & ev_bit(EV_RU_NOT_WRITTEN).expect("a defined event type") != 0) {
                 f.push(FdpEvent { ty: EV_RU_NOT_WRITTEN, flags: 0b110, pid: cfg.pid(rg, 0), ts: now_ts(), nsid: sqe.nsid, rg: rg as u16, ruh: ruh as u8 });
             }
         }
@@ -604,6 +615,7 @@ pub struct FdpStats {
 
 /// Build the Namespace Management create data of `blocks` blocks with a placement handle list (empty = all handles).
 #[cfg(feature = "host")]
+#[must_use]
 pub fn build_ns_create_data_fdp(blocks: u64, handles: &[u16]) -> Vec<u8> {
     let mut d = crate::ns::build_ns_create_data(blocks, blocks);
     put_u16(&mut d, 102, crate::idlists::ENDURANCE_GROUP_ID);
@@ -631,14 +643,14 @@ impl Ssd {
     #[cfg(feature = "host")]
     /// Set Features FDP.
     pub async fn fdp_set(&self, enable: bool, config_index: u8) -> NvmeStatus {
-        let c = AdminCmd { opcode: OP_SET_FEATURES, cdw10: FID_FDP as u32, cdw11: enable as u32 | (config_index as u32) << 8 | (crate::idlists::ENDURANCE_GROUP_ID as u32) << 16, ..Default::default() };
+        let c = AdminCmd { opcode: OP_SET_FEATURES, cdw10: u32::from(FID_FDP), cdw11: u32::from(enable) | u32::from(config_index) << 8 | u32::from(crate::idlists::ENDURANCE_GROUP_ID) << 16, ..Default::default() };
         self.admin(c).await.status
     }
 
     #[cfg(feature = "host")]
     /// Get Features FDP: (enabled, configuration index).
     pub async fn fdp_get(&self) -> Result<(bool, u8), NvmeStatus> {
-        let c = AdminCmd { opcode: OP_GET_FEATURES, cdw10: FID_FDP as u32, cdw11: (crate::idlists::ENDURANCE_GROUP_ID as u32) << 16, ..Default::default() };
+        let c = AdminCmd { opcode: OP_GET_FEATURES, cdw10: u32::from(FID_FDP), cdw11: u32::from(crate::idlists::ENDURANCE_GROUP_ID) << 16, ..Default::default() };
         let r = self.admin(c).await;
         if r.status.is_success() { Ok((r.dw0 & 1 != 0, (r.dw0 >> 8) as u8)) } else { Err(r.status) }
     }
@@ -648,7 +660,7 @@ impl Ssd {
     pub async fn fdp_set_events(&self, nsid: u32, phndl: u16, types: &[u8], enable: bool) -> NvmeStatus {
         let buf = self.admin_buf();
         self.host_copy_in(buf, types);
-        let c = AdminCmd { opcode: OP_SET_FEATURES, nsid, prp1: buf, cdw10: FID_FDP_EVENTS as u32, cdw11: phndl as u32 | (types.len() as u32) << 16, cdw12: enable as u32, ..Default::default() };
+        let c = AdminCmd { opcode: OP_SET_FEATURES, nsid, prp1: buf, cdw10: u32::from(FID_FDP_EVENTS), cdw11: u32::from(phndl) | (types.len() as u32) << 16, cdw12: u32::from(enable), ..Default::default() };
         self.admin(c).await.status
     }
 
@@ -656,7 +668,7 @@ impl Ssd {
     /// Get Features FDP Events: (type, enabled) for each supported type.
     pub async fn fdp_get_events(&self, nsid: u32, phndl: u16) -> Result<Vec<(u8, bool)>, NvmeStatus> {
         let buf = self.admin_buf();
-        let c = AdminCmd { opcode: OP_GET_FEATURES, nsid, prp1: buf, cdw10: FID_FDP_EVENTS as u32, cdw11: phndl as u32 | 255 << 16, ..Default::default() };
+        let c = AdminCmd { opcode: OP_GET_FEATURES, nsid, prp1: buf, cdw10: u32::from(FID_FDP_EVENTS), cdw11: u32::from(phndl) | 255 << 16, ..Default::default() };
         let r = self.admin(c).await;
         if !r.status.is_success() {
             return Err(r.status);
@@ -668,7 +680,7 @@ impl Ssd {
     async fn fdp_log(&self, lid: u8, lsp: u8, len: usize) -> Result<Vec<u8>, NvmeStatus> {
         let buf = self.admin_buf();
         let numd = (len / 4 - 1) as u32;
-        let c = AdminCmd { opcode: OP_GET_LOG_PAGE, nsid: 0, prp1: buf, cdw10: lid as u32 | (lsp as u32) << 8 | (numd & 0xFFFF) << 16, cdw11: (numd >> 16) | (crate::idlists::ENDURANCE_GROUP_ID as u32) << 16, ..Default::default() };
+        let c = AdminCmd { opcode: OP_GET_LOG_PAGE, nsid: 0, prp1: buf, cdw10: u32::from(lid) | u32::from(lsp) << 8 | (numd & 0xFFFF) << 16, cdw11: (numd >> 16) | u32::from(crate::idlists::ENDURANCE_GROUP_ID) << 16, ..Default::default() };
         let r = self.admin(c).await;
         if r.status.is_success() { Ok(self.host_copy_out(buf, len)) } else { Err(r.status) }
     }
@@ -703,7 +715,7 @@ impl Ssd {
 
     /// FDP Events log (`host`: host events, else controller events).
     pub async fn fdp_events(&self, host: bool) -> Result<Vec<FdpEventInfo>, NvmeStatus> {
-        let b = self.fdp_log(LID_FDP_EVENTS, host as u8, 4096).await?;
+        let b = self.fdp_log(LID_FDP_EVENTS, u8::from(host), 4096).await?;
         let n = get_u32(&b, 0) as usize;
         Ok((0..n.min(EVENTS_KEPT)).map(|i| {
             let o = 64 + 64 * i;
@@ -760,6 +772,7 @@ impl Ssd {
 }
 
 /// Is `fid` one of this module's feature identifiers?
+#[must_use]
 pub const fn is_fdp_fid(fid: u8) -> bool {
     fid == FID_FDP || fid == FID_FDP_EVENTS
 }

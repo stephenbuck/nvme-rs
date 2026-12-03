@@ -107,7 +107,14 @@ pub struct TelState {
     trace: RefCell<TraceRing>,
 }
 
+impl core::fmt::Debug for TelState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TelState").finish_non_exhaustive()
+    }
+}
+
 impl TelState {
+    #[must_use]
     pub fn new() -> Self {
         TelState {
             host: RefCell::new(None),
@@ -239,7 +246,7 @@ impl Ssd {
         let b = &mut out[..TEL_BLOCK];
         b[0] = lid;
         b[382] = self.tel.host_gen.get();
-        b[383] = self.tel.ctrl_avail.get() as u8;
+        b[383] = u8::from(self.tel.ctrl_avail.get());
         b[384] = self.tel.ctrl_gen.get();
         let mut total = TEL_BLOCK;
         if let Some(s) = snap.as_ref() {

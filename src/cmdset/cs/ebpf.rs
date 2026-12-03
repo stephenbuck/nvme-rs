@@ -63,6 +63,7 @@ pub struct Insn {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum VerifyError {
     /// Empty, not a multiple of 8 bytes, or more than `MAX_INSNS`.
     BadLength,
@@ -76,6 +77,25 @@ pub enum VerifyError {
     FallsOffEnd,
     BadLdImm64(usize),
 }
+
+impl core::fmt::Display for VerifyError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            VerifyError::BadLength => f.write_str("program is empty, not a multiple of 8 bytes, or too long"),
+            VerifyError::BadOpcode(pc) => write!(f, "bad opcode at instruction {pc}"),
+            VerifyError::BadRegister(pc) => write!(f, "bad register at instruction {pc}"),
+            VerifyError::WriteToFramePointer(pc) => write!(f, "write to the frame pointer at instruction {pc}"),
+            VerifyError::BadJump(pc) => write!(f, "jump out of the program at instruction {pc}"),
+            VerifyError::BadHelper(pc) => write!(f, "unknown helper at instruction {pc}"),
+            VerifyError::BadShift(pc) => write!(f, "shift out of range at instruction {pc}"),
+            VerifyError::FallsOffEnd => f.write_str("control can run off the end of the program"),
+            VerifyError::BadLdImm64(pc) => write!(f, "malformed 64 bit load at instruction {pc}"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for VerifyError {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
@@ -203,7 +223,7 @@ fn verify(code: &[Insn]) -> Result<(), VerifyError> {
                     _ => return Err(bad),
                 }
                 if !matches!(op, 0x80 | 0x90) {
-                    let target = pc as i64 + 1 + ins.off as i64;
+                    let target = pc as i64 + 1 + i64::from(ins.off);
                     if target < 0 || target >= n as i64 || second[target as usize] {
                         return Err(VerifyError::BadJump(pc));
                     }
@@ -216,7 +236,7 @@ fn verify(code: &[Insn]) -> Result<(), VerifyError> {
             return Err(VerifyError::WriteToFramePointer(pc));
         }
     }
-    let last = code.last().unwrap();
+    let last = code.last().expect("an empty image was rejected above (BadLength)");
     if !(last.op == 0x95 || last.op == 0x05) {
         return Err(VerifyError::FallsOffEnd);
     }
@@ -266,7 +286,7 @@ impl Machine<'_> {
                 Win::Data(o) => self.pdata[o + k as usize],
                 Win::Stack(o) => self.stack[o + k as usize],
             };
-            v |= (b as u64) << (8 * k);
+            v |= u64::from(b) << (8 * k);
         }
         Some(v)
     }
@@ -333,24 +353,24 @@ pub fn run(code: &[Insn], mem: &mut dyn Mem, pdata: &[u8], p1: u64, p2: u64, tim
         match cls {
             LD => {
                 // LD_IMM64
-                let hi = code[pc + 1].imm as u32 as u64;
-                r[d] = (ins.imm as u32 as u64) | (hi << 32);
+                let hi = u64::from(code[pc + 1].imm as u32);
+                r[d] = u64::from(ins.imm as u32) | (hi << 32);
                 next = pc + 2;
             }
             LDX => {
-                let a = r[s].wrapping_add(ins.off as i64 as u64);
+                let a = r[s].wrapping_add(i64::from(ins.off) as u64);
                 match m.load(a, size_of(ins.op)) {
                     Some(v) => r[d] = v,
                     None => fail!(Fault::OutOfBounds),
                 }
             }
             ST | STX => {
-                let a = r[d].wrapping_add(ins.off as i64 as u64);
+                let a = r[d].wrapping_add(i64::from(ins.off) as u64);
                 let sz = size_of(ins.op);
                 if cls == STX && ins.op & 0xE0 == 0xC0 {
                     // atomic add (imm 0) / fetch add (imm 1)
                     let Some(old) = m.load(a, sz) else { fail!(Fault::OutOfBounds) };
-                    let sum = if sz == 4 { (old as u32).wrapping_add(r[s] as u32) as u64 } else { old.wrapping_add(r[s]) };
+                    let sum = if sz == 4 { u64::from((old as u32).wrapping_add(r[s] as u32)) } else { old.wrapping_add(r[s]) };
                     if !m.store(a, sz, sum) {
                         fail!(Fault::OutOfBounds);
                     }
@@ -358,7 +378,7 @@ pub fn run(code: &[Insn], mem: &mut dyn Mem, pdata: &[u8], p1: u64, p2: u64, tim
                         r[s] = old;
                     }
                 } else {
-                    let v = if cls == ST { ins.imm as i64 as u64 } else { r[s] };
+                    let v = if cls == ST { i64::from(ins.imm) as u64 } else { r[s] };
                     if !m.store(a, sz, v) {
                         fail!(Fault::OutOfBounds);
                     }
@@ -367,8 +387,8 @@ pub fn run(code: &[Insn], mem: &mut dyn Mem, pdata: &[u8], p1: u64, p2: u64, tim
             ALU | ALU64 => {
                 let wide = cls == ALU64;
                 let x = ins.op & 0x08 != 0;
-                let src = if x { r[s] } else { ins.imm as i64 as u64 };
-                let (a, b) = if wide { (r[d], src) } else { (r[d] as u32 as u64, src as u32 as u64) };
+                let src = if x { r[s] } else { i64::from(ins.imm) as u64 };
+                let (a, b) = if wide { (r[d], src) } else { (u64::from(r[d] as u32), u64::from(src as u32)) };
                 let bits = if wide { 63 } else { 31 };
                 let v = match ins.op & 0xF0 {
                     0x00 => a.wrapping_add(b),
@@ -387,7 +407,7 @@ pub fn run(code: &[Insn], mem: &mut dyn Mem, pdata: &[u8], p1: u64, p2: u64, tim
                         if wide {
                             ((a as i64) >> (b & 63)) as u64
                         } else {
-                            ((a as u32 as i32) >> (b & 31)) as u32 as u64
+                            u64::from(((a as u32 as i32) >> (b & 31)) as u32)
                         }
                     }
                     _ => {
@@ -399,13 +419,13 @@ pub fn run(code: &[Insn], mem: &mut dyn Mem, pdata: &[u8], p1: u64, p2: u64, tim
                             (16, false) => v & 0xFFFF,
                             (32, false) => v & 0xFFFF_FFFF,
                             (64, false) => v,
-                            (16, true) => (v as u16).swap_bytes() as u64,
-                            (32, true) => (v as u32).swap_bytes() as u64,
+                            (16, true) => u64::from((v as u16).swap_bytes()),
+                            (32, true) => u64::from((v as u32).swap_bytes()),
                             _ => v.swap_bytes(),
                         }
                     }
                 };
-                r[d] = if wide || ins.op & 0xF0 == 0xD0 { v } else { v as u32 as u64 };
+                r[d] = if wide || ins.op & 0xF0 == 0xD0 { v } else { u64::from(v as u32) };
             }
             JMP | JMP32 => {
                 let wide = cls == JMP;
@@ -420,7 +440,7 @@ pub fn run(code: &[Insn], mem: &mut dyn Mem, pdata: &[u8], p1: u64, p2: u64, tim
                         HELPER_CRC32C => match m.read_bytes(a1, a2) {
                             Some(b) if a2 <= 65_536 => {
                                 steps += a2 / 8;
-                                crc32c(a3 as u32, &b) as u64
+                                u64::from(crc32c(a3 as u32, &b))
                             }
                             _ => fail!(Fault::BadHelperArg),
                         },
@@ -431,7 +451,7 @@ pub fn run(code: &[Insn], mem: &mut dyn Mem, pdata: &[u8], p1: u64, p2: u64, tim
                             let Some(b) = m.read_bytes(a2, a3) else { fail!(Fault::BadHelperArg) };
                             steps += a3 / 8;
                             for (k, v) in b.iter().enumerate() {
-                                if !m.store(a1 + k as u64, 1, *v as u64) {
+                                if !m.store(a1 + k as u64, 1, u64::from(*v)) {
                                     fail!(Fault::BadHelperArg);
                                 }
                             }
@@ -464,9 +484,9 @@ pub fn run(code: &[Insn], mem: &mut dyn Mem, pdata: &[u8], p1: u64, p2: u64, tim
                     let take = if op == 0x00 {
                         true
                     } else {
-                        let src = if ins.op & 0x08 != 0 { r[s] } else { ins.imm as i64 as u64 };
-                        let (a, b) = if wide { (r[d], src) } else { (r[d] as u32 as u64, src as u32 as u64) };
-                        let (sa, sb) = if wide { (a as i64, b as i64) } else { (a as u32 as i32 as i64, b as u32 as i32 as i64) };
+                        let src = if ins.op & 0x08 != 0 { r[s] } else { i64::from(ins.imm) as u64 };
+                        let (a, b) = if wide { (r[d], src) } else { (u64::from(r[d] as u32), u64::from(src as u32)) };
+                        let (sa, sb) = if wide { (a as i64, b as i64) } else { (i64::from(a as u32 as i32), i64::from(b as u32 as i32)) };
                         match op {
                             0x10 => a == b,
                             0x20 => a > b,
@@ -482,7 +502,7 @@ pub fn run(code: &[Insn], mem: &mut dyn Mem, pdata: &[u8], p1: u64, p2: u64, tim
                         }
                     };
                     if take {
-                        next = (pc as i64 + 1 + ins.off as i64) as usize;
+                        next = (pc as i64 + 1 + i64::from(ins.off)) as usize;
                     }
                 }
             }
@@ -496,6 +516,7 @@ pub fn run(code: &[Insn], mem: &mut dyn Mem, pdata: &[u8], p1: u64, p2: u64, tim
 pub mod asm {
     /// The sample program (the shell's `compute prog load <n> sumbytes` and selftest): the sum of every byte of the memory ranges.
     /// 5 instructions per byte.
+    #[must_use]
     pub const fn sum_bytes() -> [Insn; 10] {
         [
             ldx(DW, 2, 1, 0),       // r2 = memory pointer
@@ -540,77 +561,101 @@ pub mod asm {
     pub const W: u8 = 0x00;
     pub const DW: u8 = 0x18;
 
+    #[must_use]
     pub const fn i(op: u8, dst: u8, src: u8, off: i16, imm: i32) -> Insn {
         Insn { op, dst, src, off, imm }
     }
+    #[must_use]
     pub const fn mov64_imm(dst: u8, imm: i32) -> Insn {
         i(0xB7, dst, 0, 0, imm)
     }
+    #[must_use]
     pub const fn mov64_reg(dst: u8, src: u8) -> Insn {
         i(0xBF, dst, src, 0, 0)
     }
+    #[must_use]
     pub const fn mov32_imm(dst: u8, imm: i32) -> Insn {
         i(0xB4, dst, 0, 0, imm)
     }
+    #[must_use]
     pub const fn alu64_imm(op: u8, dst: u8, imm: i32) -> Insn {
         i(0x07 | op, dst, 0, 0, imm)
     }
+    #[must_use]
     pub const fn alu64_reg(op: u8, dst: u8, src: u8) -> Insn {
         i(0x0F | op, dst, src, 0, 0)
     }
+    #[must_use]
     pub const fn alu32_imm(op: u8, dst: u8, imm: i32) -> Insn {
         i(0x04 | op, dst, 0, 0, imm)
     }
+    #[must_use]
     pub const fn alu32_reg(op: u8, dst: u8, src: u8) -> Insn {
         i(0x0C | op, dst, src, 0, 0)
     }
+    #[must_use]
     pub const fn neg64(dst: u8) -> Insn {
         i(0x87, dst, 0, 0, 0)
     }
     /// Convert to big endian (`bits` 16 / 32 / 64).
+    #[must_use]
     pub const fn be(dst: u8, bits: i32) -> Insn {
         i(0xDC, dst, 0, 0, bits)
     }
+    #[must_use]
     pub const fn le(dst: u8, bits: i32) -> Insn {
         i(0xD4, dst, 0, 0, bits)
     }
+    #[must_use]
     pub const fn ldx(size: u8, dst: u8, src: u8, off: i16) -> Insn {
         i(0x61 | size, dst, src, off, 0)
     }
+    #[must_use]
     pub const fn stx(size: u8, dst: u8, off: i16, src: u8) -> Insn {
         i(0x63 | size, dst, src, off, 0)
     }
+    #[must_use]
     pub const fn st_imm(size: u8, dst: u8, off: i16, imm: i32) -> Insn {
         i(0x62 | size, dst, 0, off, imm)
     }
+    #[must_use]
     pub const fn xadd(size: u8, dst: u8, off: i16, src: u8, fetch: bool) -> Insn {
         i(0xC3 | size, dst, src, off, fetch as i32)
     }
+    #[must_use]
     pub const fn jmp_imm(op: u8, dst: u8, imm: i32, off: i16) -> Insn {
         i(0x05 | op, dst, 0, off, imm)
     }
+    #[must_use]
     pub const fn jmp_reg(op: u8, dst: u8, src: u8, off: i16) -> Insn {
         i(0x0D | op, dst, src, off, 0)
     }
+    #[must_use]
     pub const fn jmp32_imm(op: u8, dst: u8, imm: i32, off: i16) -> Insn {
         i(0x06 | op, dst, 0, off, imm)
     }
+    #[must_use]
     pub const fn jmp32_reg(op: u8, dst: u8, src: u8, off: i16) -> Insn {
         i(0x0E | op, dst, src, off, 0)
     }
+    #[must_use]
     pub const fn ja(off: i16) -> Insn {
         i(0x05, 0, 0, off, 0)
     }
+    #[must_use]
     pub const fn call(helper: i32) -> Insn {
         i(0x85, 0, 0, 0, helper)
     }
+    #[must_use]
     pub const fn exit() -> Insn {
         i(0x95, 0, 0, 0, 0)
     }
+    #[must_use]
     pub const fn ld_imm64(dst: u8, v: u64) -> [Insn; 2] {
         [i(0x18, dst, 0, 0, v as u32 as i32), i(0, 0, 0, 0, (v >> 32) as u32 as i32)]
     }
     /// Pointer to a window address in a register.
+    #[must_use]
     pub fn encode(code: &[Insn]) -> Vec<u8> {
         let mut b = Vec::with_capacity(code.len() * 8);
         for x in code {

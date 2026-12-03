@@ -2,8 +2,9 @@
 use crate::system::Ssd;
 use crate::types::*;
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct ZnsState;
+#[derive(Debug)]
 pub struct ZnsPersist;
 impl ZnsState {
     pub fn new() -> Self {

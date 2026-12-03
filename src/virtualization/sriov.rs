@@ -53,6 +53,7 @@ const NEXT_EXT_CAP: u32 = crate::pcie::AER_OFFSET as u32;
 const NEXT_EXT_CAP: u32 = 0;
 const END: u16 = SRIOV_CAP_OFFSET + 0x3C;
 
+#[derive(Debug)]
 pub struct SrIovState {
     ctrl: Cell<u16>,
     num_vfs: Cell<u16>,
@@ -64,6 +65,7 @@ pub struct SrIovState {
 }
 
 impl SrIovState {
+    #[must_use]
     pub fn new() -> Self {
         SrIovState { ctrl: Cell::new(0), num_vfs: Cell::new(0), sys_page: Cell::new(0), bar_lo: Cell::new(0), bar_hi: Cell::new(0), sizing: Cell::new((false, false)) }
     }
@@ -90,13 +92,13 @@ impl Ssd {
             return 0;
         }
         match off - SRIOV_CAP_OFFSET {
-            0x00 => SRIOV_CAP_ID as u32 | 1 << 16 | NEXT_EXT_CAP << 20,
+            0x00 => u32::from(SRIOV_CAP_ID) | 1 << 16 | NEXT_EXT_CAP << 20,
             0x04 => 0,
-            0x08 => s.ctrl.get() as u32, // status 0
-            0x0C => NSEC as u32 | (NSEC as u32) << 16,
-            0x10 => s.num_vfs.get() as u32, // function dependency link 0
-            0x14 => FIRST_VF_OFFSET as u32 | (VF_STRIDE as u32) << 16,
-            0x18 => (VF_DEVICE_ID as u32) << 16,
+            0x08 => u32::from(s.ctrl.get()), // status 0
+            0x0C => u32::from(NSEC) | u32::from(NSEC) << 16,
+            0x10 => u32::from(s.num_vfs.get()), // function dependency link 0
+            0x14 => u32::from(FIRST_VF_OFFSET) | u32::from(VF_STRIDE) << 16,
+            0x18 => u32::from(VF_DEVICE_ID) << 16,
             0x1C => 1,
             0x20 => s.sys_page.get(),
             0x24 => {
@@ -174,8 +176,8 @@ impl Ssd {
     /// Where VF `n`'s BAR0 is decoded (`None`: the VF does not exist, VF MSE is off, or no address was programmed).
     pub fn sriov_vf_bar_address(&self, n: u16) -> Option<u64> {
         let s = &self.nvme.sriov;
-        let base = (s.bar_hi.get() as u64) << 32 | s.bar_lo.get() as u64;
-        (s.vf_present(n) && s.ctrl.get() & CTRL_VF_MSE != 0 && base != 0).then(|| base + (n as u64 - 1) * VF_BAR_SIZE)
+        let base = u64::from(s.bar_hi.get()) << 32 | u64::from(s.bar_lo.get());
+        (s.vf_present(n) && s.ctrl.get() & CTRL_VF_MSE != 0 && base != 0).then(|| base + (u64::from(n) - 1) * VF_BAR_SIZE)
     }
 
     /// PCIe routing ID of VF `n` for a physical function at `pf_rid` (`None` if the VF does not exist).
@@ -185,9 +187,9 @@ impl Ssd {
 
     /// Convenience for hosts and tests: set NumVFs, the system page size and VF Enable + VF MSE; returns whether VFs exist.
     pub fn sriov_enable(&self, num_vfs: u16) -> bool {
-        self.pci_ext_write(SRIOV_CAP_OFFSET + 0x10, num_vfs as u32);
+        self.pci_ext_write(SRIOV_CAP_OFFSET + 0x10, u32::from(num_vfs));
         self.pci_ext_write(SRIOV_CAP_OFFSET + 0x20, 1);
-        self.pci_ext_write(SRIOV_CAP_OFFSET + 0x08, (CTRL_VF_ENABLE | CTRL_VF_MSE) as u32);
+        self.pci_ext_write(SRIOV_CAP_OFFSET + 0x08, u32::from(CTRL_VF_ENABLE | CTRL_VF_MSE));
         self.nvme.sriov.enabled()
     }
 

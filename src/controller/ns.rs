@@ -53,6 +53,7 @@ pub struct NsEntry {
 
 impl NsEntry {
     /// Attached to the controller with index `ix` (0 = primary)?
+    #[must_use]
     pub fn on(&self, ix: usize) -> bool {
         if ix == 0 { self.attached } else { self.extra >> (ix - 1) & 1 != 0 }
     }
@@ -68,8 +69,9 @@ impl NsEntry {
     }
 
     /// Controllers it is attached to.
+    #[must_use]
     pub fn attach_count(&self) -> u32 {
-        self.attached as u32 + self.extra.count_ones()
+        u32::from(self.attached) + self.extra.count_ones()
     }
 }
 
@@ -88,7 +90,7 @@ impl KvExt {
 }
 
 /// NGUID text of a namespace (stand-in for a real unique identifier): at most 28 bytes, on the stack.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct NsName {
     buf: [u8; 28],
     len: u8,
@@ -114,6 +116,7 @@ impl NsName {
         self.push(&t[i..]);
     }
 
+    #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.buf[..self.len as usize]
     }
@@ -127,6 +130,7 @@ impl core::ops::Deref for NsName {
 }
 
 /// `SSDEMU-NS<n>` for the original namespaces, `SSDEMU-<nsid>.<gen>` otherwise (no heap).
+#[must_use]
 pub fn ns_name(nsid: u32, gen: u32) -> NsName {
     let mut n = NsName { buf: [0; 28], len: 0 };
     if gen == 0 && nsid <= 5 {
@@ -142,6 +146,7 @@ pub fn ns_name(nsid: u32, gen: u32) -> NsName {
 }
 
 /// May namespace management create / delete / attach this NSID?
+#[must_use]
 pub fn ns_managed(nsid: u32) -> bool {
     nsid == NSID || (NS_DYN_FIRST..NS_DYN_FIRST + NS_DYN_COUNT).contains(&nsid)
 }
@@ -175,10 +180,12 @@ pub struct NsTable {
 }
 
 impl NsTable {
+    #[must_use]
     pub const fn empty() -> Self {
         NsTable { s: [None; NS_SLOTS], kv: None, kv_gen: 0 }
     }
     /// A table of `es` (managed NSIDs only; a later entry replaces an earlier one with the same NSID).
+    #[must_use]
     pub fn from_slice(es: &[NsEntry]) -> Self {
         let mut t = Self::empty();
         for e in es {
@@ -190,12 +197,15 @@ impl NsTable {
     pub fn iter(&self) -> impl Iterator<Item = NsEntry> + '_ {
         self.s.iter().flatten().copied()
     }
+    #[must_use]
     pub fn len(&self) -> usize {
         self.s.iter().flatten().count()
     }
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+    #[must_use]
     pub fn get(&self, nsid: u32) -> Option<NsEntry> {
         if ns_managed(nsid) { self.s[gen_idx(nsid)] } else { None }
     }
@@ -212,6 +222,7 @@ impl NsTable {
 }
 
 /// The namespace table.  Nothing here allocates.
+#[derive(Debug)]
 pub struct NsState {
     t: RefCell<NsTable>,
     /// NSIDs reported by the Changed Namespace List log, one bit per slot.
@@ -228,6 +239,7 @@ impl Default for NsState {
 }
 
 impl NsState {
+    #[must_use]
     pub fn new() -> Self {
         let mut t = NsTable::empty();
         t.put(NsEntry { nsid: NSID, base: 0, nsze: LOGICAL_BLOCKS as u64, ncap: LOGICAL_BLOCKS as u64, attached: true, extra: 0, shared: false, gen: 0 });
@@ -341,12 +353,12 @@ impl NsState {
             out[o + 4..o + 12].copy_from_slice(&e.base.to_le_bytes());
             out[o + 12..o + 20].copy_from_slice(&e.nsze.to_le_bytes());
             out[o + 20..o + 28].copy_from_slice(&e.ncap.to_le_bytes());
-            out[o + 28] = e.attached as u8 | (e.shared as u8) << 1;
+            out[o + 28] = u8::from(e.attached) | u8::from(e.shared) << 1;
             out[o + 29] = e.extra;
             out[o + 30..o + 34].copy_from_slice(&e.gen.to_le_bytes());
             o += 34;
         }
-        out[o] = t.kv.is_some() as u8;
+        out[o] = u8::from(t.kv.is_some());
         out[o + 1..o + 9].copy_from_slice(&t.kv.map_or(0, |k| k.cap).to_le_bytes());
         out[o + 9..o + 13].copy_from_slice(&t.kv_gen.to_le_bytes());
         o + 1 + KvExt::LEN
@@ -358,6 +370,7 @@ impl NsState {
         a[..n].to_vec()
     }
     /// `None` = malformed or inconsistent (overlap, out of range, duplicate or unmanaged NSID).
+    #[must_use]
     pub fn from_bytes(b: &[u8]) -> Option<(NsTable, [u32; NS_SLOTS])> {
         let gl = 4 * NS_SLOTS;
         let n = *b.first()? as usize;
@@ -407,6 +420,7 @@ impl NsState {
 }
 
 /// Controller list (Identify CNS 12h / 13h, and the Attach data): count then ascending identifiers.
+#[must_use]
 pub fn build_ctrl_list(ids: &[u16]) -> Vec<u8> {
     let mut b = alloc::vec![0u8; 4096];
     write_ctrl_list(ids, &mut b);
@@ -419,6 +433,7 @@ pub fn write_ctrl_list(ids: &[u16], b: &mut [u8]) {
         put_u16(b, 2 + i * 2, *id);
     }
 }
+#[must_use]
 pub fn parse_ctrl_list(b: &[u8]) -> Vec<u16> {
     let n = (get_u16(b, 0) as usize).min((b.len() - 2) / 2);
     b[2..2 + n * 2].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect()
@@ -430,6 +445,7 @@ fn nsid_list(b: &[u8]) -> Vec<u32> {
 
 /// Create data for a namespace that may be attached to several controllers (NMIC bit 0).
 #[cfg(feature = "host")]
+#[must_use]
 pub fn build_ns_create_data_shared(nsze: u64, ncap: u64) -> Vec<u8> {
     let mut b = build_ns_create_data(nsze, ncap);
     b[30] = 1;
@@ -437,6 +453,7 @@ pub fn build_ns_create_data_shared(nsze: u64, ncap: u64) -> Vec<u8> {
 }
 
 /// Namespace Management Create data (4096 bytes): the fields the host specifies.
+#[must_use]
 pub fn build_ns_create_data(nsze: u64, ncap: u64) -> Vec<u8> {
     let mut b = alloc::vec![0u8; 4096];
     put_u64(&mut b, 0, nsze);
@@ -446,16 +463,19 @@ pub fn build_ns_create_data(nsze: u64, ncap: u64) -> Vec<u8> {
 
 impl AdminCmd {
     /// Namespace Management, Create (SEL 0) with the data at `prp1`.
+    #[must_use]
     pub fn ns_create(prp1: u64) -> AdminCmd {
         AdminCmd { opcode: OP_NS_MGMT, prp1, cdw10: 0, ..Default::default() }
     }
     /// Namespace Management, Delete (SEL 1); `NSID_ALL` deletes every managed namespace.
+    #[must_use]
     pub fn ns_delete(nsid: u32) -> AdminCmd {
         AdminCmd { opcode: OP_NS_MGMT, nsid, cdw10: 1, ..Default::default() }
     }
     /// Namespace Attachment: SEL 0 attach, 1 detach; the controller list is at `prp1`.
+    #[must_use]
     pub fn ns_attachment(nsid: u32, attach: bool, prp1: u64) -> AdminCmd {
-        AdminCmd { opcode: OP_NS_ATTACH, nsid, prp1, cdw10: if attach { 0 } else { 1 }, ..Default::default() }
+        AdminCmd { opcode: OP_NS_ATTACH, nsid, prp1, cdw10: u32::from(!attach), ..Default::default() }
     }
 }
 
@@ -648,7 +668,7 @@ impl Ssd {
 
     /// Make the table durable (no-op without NOR).  `Err` = the flash failed.
     async fn ns_persist(&self) -> Result<(), NvmeStatus> {
-        self.nor_sync().await.map_err(|_| NvmeStatus::INTERNAL_ERROR)
+        self.nor_sync().await.map_err(|()| NvmeStatus::INTERNAL_ERROR)
     }
 
     pub(crate) async fn admin_ns_mgmt(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {
@@ -962,7 +982,7 @@ impl Ssd {
         let buf = self.admin_buf();
         self.host_copy_in(buf, data);
         let mut cmd = AdminCmd::ns_create(buf);
-        cmd.cdw11 = (csi as u32) << 24;
+        cmd.cdw11 = u32::from(csi) << 24;
         let c = self.admin(cmd).await;
         if c.status.is_success() { Ok(c.dw0) } else { Err(c.status) }
     }
@@ -1025,7 +1045,7 @@ impl Ssd {
     pub async fn identify_controller_list(&self, start: u16) -> Result<Vec<u16>, NvmeStatus> {
         let buf = self.admin_buf();
         let mut cmd = AdminCmd::identify(CNS_CTRL_LIST, 0, buf);
-        cmd.cdw10 |= (start as u32) << 16;
+        cmd.cdw10 |= u32::from(start) << 16;
         let c = self.admin(cmd).await;
         if !c.status.is_success() {
             return Err(c.status);
@@ -1091,7 +1111,7 @@ impl Ssd {
             let _ = writeln!(w, "nsid {NSID_KV}  key-value, {} bytes ({})  gen {}", k.cap, crate::kv::KV_BACKEND, self.ns.kv_gen());
         }
         let (free, hole) = self.ns.free();
-        let _ = writeln!(w, "free {} blocks, largest hole {}", free, hole);
+        let _ = writeln!(w, "free {free} blocks, largest hole {hole}");
     }
 
     /// [`ns_summary_to`](Self::ns_summary_to) as a `String`.

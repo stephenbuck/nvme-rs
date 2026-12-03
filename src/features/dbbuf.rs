@@ -51,6 +51,12 @@ pub struct DbBuf {
     stats: Cell<DbBufStats>,
 }
 
+impl core::fmt::Debug for DbBuf {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("DbBuf").finish_non_exhaustive()
+    }
+}
+
 /// Commands in flight at once: every slot of every I/O queue and of the admin queue.
 const CID_SLOTS: usize = QUEUE_DEPTH * MAX_IO_QUEUES + ADMIN_QUEUE_DEPTH;
 
@@ -82,6 +88,7 @@ impl CidMap {
 }
 
 impl DbBuf {
+    #[must_use]
     pub fn new() -> Self {
         DbBuf {
             shadow: Cell::new(0),
@@ -115,6 +122,7 @@ impl Default for DbBuf {
 }
 
 /// Linux's `nvme_dbbuf_need_event`.
+#[must_use]
 pub fn need_event(event_idx: u16, new_idx: u16, old: u16) -> bool {
     new_idx.wrapping_sub(event_idx).wrapping_sub(1) < new_idx.wrapping_sub(old)
 }
@@ -134,7 +142,7 @@ impl Ssd {
         u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as u16
     }
     fn db_wr(&self, base: u64, off: usize, v: u16) {
-        self.host_copy_in(base + off as u64, &(v as u32).to_le_bytes());
+        self.host_copy_in(base + off as u64, &u32::from(v).to_le_bytes());
     }
     fn cq_of(&self, q: usize) -> usize {
         if q == 0 {

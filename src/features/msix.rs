@@ -47,6 +47,7 @@ pub struct MsixMessage {
     pub at_ns: u64,
 }
 
+#[derive(Debug)]
 pub struct MsixState {
     enabled: Cell<bool>,
     fmask: Cell<bool>,
@@ -58,6 +59,7 @@ pub struct MsixState {
 }
 
 impl MsixState {
+    #[must_use]
     pub fn new() -> Self {
         MsixState {
             enabled: Cell::new(false),
@@ -176,7 +178,7 @@ impl Ssd {
 
     /// The pending bit array as a bit mask (bit `v` = vector `v`).
     pub fn msix_pba(&self) -> u32 {
-        self.nvme.msix.pba.borrow().iter().enumerate().fold(0, |a, (v, p)| a | ((*p as u32) << v))
+        self.nvme.msix.pba.borrow().iter().enumerate().fold(0, |a, (v, p)| a | (u32::from(*p) << v))
     }
 
     /// Messages sent since the last call.
@@ -231,13 +233,13 @@ impl Ssd {
     #[cfg(feature = "host")]
     /// Interrupt Vector Configuration of vector `iv`: is coalescing disabled?
     pub async fn get_irq_vector_config(&self, iv: u16) -> Result<bool, NvmeStatus> {
-        let c = self.admin(AdminCmd { cdw11: iv as u32, ..AdminCmd::get_features(FID_IRQ_VECTOR_CONFIG, 0) }).await;
+        let c = self.admin(AdminCmd { cdw11: u32::from(iv), ..AdminCmd::get_features(FID_IRQ_VECTOR_CONFIG, 0) }).await;
         if c.status.is_success() { Ok(c.dw0 >> 16 & 1 != 0) } else { Err(c.status) }
     }
 
     #[cfg(feature = "host")]
     pub async fn set_irq_vector_config(&self, iv: u16, coalescing_disabled: bool) -> NvmeStatus {
-        let cmd = AdminCmd { cdw11: iv as u32 | (coalescing_disabled as u32) << 16, ..AdminCmd::set_features(FID_IRQ_VECTOR_CONFIG, 0, false) };
+        let cmd = AdminCmd { cdw11: u32::from(iv) | u32::from(coalescing_disabled) << 16, ..AdminCmd::set_features(FID_IRQ_VECTOR_CONFIG, 0, false) };
         self.admin(cmd).await.status
     }
 }

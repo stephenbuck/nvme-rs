@@ -77,6 +77,7 @@ pub const NSID_KV: u32 = 4;
 pub const NSID_ZNS: u32 = 5;
 
 /// Command set of namespace `nsid` at revision `ver` (`None` = no such namespace).
+#[must_use]
 pub fn ns_csi(ver: NvmeVersion, nsid: u32) -> Option<u8> {
     match nsid {
         1 => Some(CSI_NVM),
@@ -94,6 +95,7 @@ pub const NS_DYN_FIRST: u32 = 6;
 pub const NS_DYN_COUNT: u32 = 3;
 
 /// Number of namespaces (Identify Controller NN).
+#[must_use]
 pub fn num_namespaces(ver: NvmeVersion) -> u32 {
     if ver >= NvmeVersion::V2_0 { 5 + NS_DYN_COUNT } else { 1 }
 }
@@ -125,6 +127,7 @@ impl NvmeVersion {
 
     /// Value of the VS register / Identify Controller VER field:
     /// major (31:16), minor (15:8), tertiary (7:0).
+    #[must_use]
     pub const fn vs(self) -> u32 {
         match self {
             NvmeVersion::V1_4 => 0x0001_0400,
@@ -136,10 +139,12 @@ impl NvmeVersion {
         }
     }
 
+    #[must_use]
     pub fn from_vs(vs: u32) -> Option<Self> {
         Self::ALL.into_iter().find(|v| v.vs() == vs)
     }
 
+    #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             NvmeVersion::V1_4 => "1.4",
@@ -219,6 +224,7 @@ pub const LID_HOST_ADDRESSABLE_NS: u8 = 0x85;
 /// Log pages this controller supports at revision `ver` (reported by LID 00h).
 /// The Supported Log Pages log itself exists from 2.0 on.
 #[cfg(feature = "host")]
+#[must_use]
 pub fn supported_lids(ver: NvmeVersion) -> Vec<u8> {
     let mut v = Vec::new();
     for_each_supported_lid(ver, &mut |l| v.push(l));
@@ -484,28 +490,33 @@ impl NvmeStatus {
     pub const WRITE_FAULT: Self = Self::fail(2, 0x80);
     pub const UNRECOVERED_READ: Self = Self::fail(2, 0x81);
 
+    #[must_use]
     pub fn is_success(&self) -> bool {
         self.sct == 0 && self.sc == 0
     }
 
     /// The 15-bit status field as stored in a CQE / error log (phase bit excluded):
     /// bit 15 DNR, bits 11:9 SCT, bits 8:1 SC.
+    #[must_use]
     pub fn field(&self) -> u16 {
-        ((self.dnr as u16) << 15) | (((self.sct & 7) as u16) << 9) | ((self.sc as u16) << 1)
+        (u16::from(self.dnr) << 15) | (u16::from(self.sct & 7) << 9) | (u16::from(self.sc) << 1)
     }
 
     /// The inverse of [`field`](Self::field): a status field from a CQE or the error log (the phase bit is ignored).
+    #[must_use]
     pub const fn from_field(f: u16) -> Self {
         Self { sct: ((f >> 9) & 7) as u8, sc: (f >> 1) as u8, dnr: f & 0x8000 != 0 }
     }
 
     /// The spec name of this status, when the code has a single meaning here.  A command specific code (SCT 1, SC 80h and
     /// up) that two command sets use is named only by [`name_in`](Self::name_in) with the set.
+    #[must_use]
     pub fn name(&self) -> Option<&'static str> {
         self.name_in(StatusSet::Any)
     }
 
     /// The name of this status for a command of `set`; `StatusSet::Any` names it only if the code has one meaning.
+    #[must_use]
     pub fn name_in(&self, set: StatusSet) -> Option<&'static str> {
         let mut it = status_names(*self, set);
         let first = it.next()?;
@@ -514,11 +525,13 @@ impl NvmeStatus {
 
     /// Text for people: the name, then the code, e.g. `Invalid Namespace or Format (SCT 0, SC 0Bh, DNR)`.  Also what
     /// `Display` prints.  A code that two command sets share shows both names; [`text_in`](Self::text_in) picks one.
+    #[must_use]
     pub fn text(self) -> StatusText {
         StatusText(self, StatusSet::Any)
     }
 
     /// [`text`](Self::text) for a command of `set`.
+    #[must_use]
     pub fn text_in(self, set: StatusSet) -> StatusText {
         StatusText(self, set)
     }
@@ -541,7 +554,7 @@ pub enum StatusSet {
 }
 
 /// [`NvmeStatus::text`]: a status as name and code.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct StatusText(NvmeStatus, StatusSet);
 
 impl core::fmt::Display for StatusText {
@@ -704,6 +717,7 @@ const STATUS_NAMES: &[(u8, u8, StatusSet, &str)] = {
 
 impl Status {
     /// How an I/O command status is reported on the wire.
+    #[must_use]
     pub fn to_nvme(self) -> NvmeStatus {
         match self {
             Status::Success => NvmeStatus::SUCCESS,
@@ -757,31 +771,36 @@ impl AdminCmd {
     }
 
     /// Keep Alive.
+    #[must_use]
     pub fn keep_alive() -> Self {
         Self::new(OP_KEEP_ALIVE)
     }
 
     /// Device Self-test: `stc` 1 short, 2 extended, Fh abort.
+    #[must_use]
     pub fn device_self_test(nsid: u32, stc: u8) -> Self {
-        AdminCmd { nsid, cdw10: stc as u32 & 0xF, ..Self::new(OP_DEVICE_SELF_TEST) }
+        AdminCmd { nsid, cdw10: u32::from(stc) & 0xF, ..Self::new(OP_DEVICE_SELF_TEST) }
     }
 
+    #[must_use]
     pub fn identify(cns: u8, nsid: u32, prp1: u64) -> Self {
-        AdminCmd { nsid, prp1, cdw10: cns as u32, ..Self::new(OP_IDENTIFY) }
+        AdminCmd { nsid, prp1, cdw10: u32::from(cns), ..Self::new(OP_IDENTIFY) }
     }
 
     /// Identify with a Command Set Identifier (CDW11 bits 31:24); 0 = NVM command set.
+    #[must_use]
     pub fn identify_csi(cns: u8, nsid: u32, prp1: u64, csi: u8) -> Self {
-        AdminCmd { cdw11: (csi as u32) << 24, ..Self::identify(cns, nsid, prp1) }
+        AdminCmd { cdw11: u32::from(csi) << 24, ..Self::identify(cns, nsid, prp1) }
     }
 
     /// `len_bytes` must be a multiple of 4.  `rae` = Retain Asynchronous Event.
+    #[must_use]
     pub fn get_log_page(lid: u8, nsid: u32, prp1: u64, len_bytes: u32, rae: bool, offset: u64) -> Self {
         let numd = (len_bytes / 4).saturating_sub(1);
         AdminCmd {
             nsid,
             prp1,
-            cdw10: lid as u32 | ((rae as u32) << 15) | ((numd & 0xFFFF) << 16),
+            cdw10: u32::from(lid) | (u32::from(rae) << 15) | ((numd & 0xFFFF) << 16),
             cdw11: numd >> 16,
             cdw12: offset as u32,
             cdw13: (offset >> 32) as u32,
@@ -789,54 +808,64 @@ impl AdminCmd {
         }
     }
 
+    #[must_use]
     pub fn set_features(fid: u8, value: u32, save: bool) -> Self {
-        AdminCmd { cdw10: fid as u32 | ((save as u32) << 31), cdw11: value, ..Self::new(OP_SET_FEATURES) }
+        AdminCmd { cdw10: u32::from(fid) | (u32::from(save) << 31), cdw11: value, ..Self::new(OP_SET_FEATURES) }
     }
 
     /// `sel`: 0 = current, 1 = default.
+    #[must_use]
     pub fn get_features(fid: u8, sel: u8) -> Self {
-        AdminCmd { cdw10: fid as u32 | ((sel as u32 & 7) << 8), ..Self::new(OP_GET_FEATURES) }
+        AdminCmd { cdw10: u32::from(fid) | ((u32::from(sel) & 7) << 8), ..Self::new(OP_GET_FEATURES) }
     }
 
+    #[must_use]
     pub fn create_io_cq(qid: u16, entries: u16, prp1: u64, ien: bool, iv: u16) -> Self {
         AdminCmd {
             prp1,
-            cdw10: qid as u32 | (((entries - 1) as u32) << 16),
-            cdw11: 1 | ((ien as u32) << 1) | ((iv as u32) << 16),
+            cdw10: u32::from(qid) | (u32::from(entries - 1) << 16),
+            cdw11: 1 | (u32::from(ien) << 1) | (u32::from(iv) << 16),
             ..Self::new(OP_CREATE_IOCQ)
         }
     }
 
+    #[must_use]
     pub fn create_io_sq(qid: u16, entries: u16, prp1: u64, cqid: u16, prio: u8) -> Self {
         AdminCmd {
             prp1,
-            cdw10: qid as u32 | (((entries - 1) as u32) << 16),
-            cdw11: 1 | (((prio & 3) as u32) << 1) | ((cqid as u32) << 16),
+            cdw10: u32::from(qid) | (u32::from(entries - 1) << 16),
+            cdw11: 1 | (u32::from(prio & 3) << 1) | (u32::from(cqid) << 16),
             ..Self::new(OP_CREATE_IOSQ)
         }
     }
 
+    #[must_use]
     pub fn delete_io_sq(qid: u16) -> Self {
-        AdminCmd { cdw10: qid as u32, ..Self::new(OP_DELETE_IOSQ) }
+        AdminCmd { cdw10: u32::from(qid), ..Self::new(OP_DELETE_IOSQ) }
     }
+    #[must_use]
     pub fn delete_io_cq(qid: u16) -> Self {
-        AdminCmd { cdw10: qid as u32, ..Self::new(OP_DELETE_IOCQ) }
+        AdminCmd { cdw10: u32::from(qid), ..Self::new(OP_DELETE_IOCQ) }
     }
+    #[must_use]
     pub fn async_event_request() -> Self {
         Self::new(OP_ASYNC_EVENT_REQUEST)
     }
+    #[must_use]
     pub fn abort(sqid: u16, cid: u16) -> Self {
-        AdminCmd { cdw10: sqid as u32 | ((cid as u32) << 16), ..Self::new(OP_ABORT) }
+        AdminCmd { cdw10: u32::from(sqid) | (u32::from(cid) << 16), ..Self::new(OP_ABORT) }
     }
     /// `ses`: 0 = no secure erase (unmap), 1 = user data erase, 2 = cryptographic erase.
+    #[must_use]
     pub fn format_nvm(nsid: u32, lbaf: u8, ses: u8) -> Self {
-        AdminCmd { nsid, cdw10: (lbaf & 0xF) as u32 | (((ses & 7) as u32) << 9), ..Self::new(OP_FORMAT_NVM) }
+        AdminCmd { nsid, cdw10: u32::from(lbaf & 0xF) | (u32::from(ses & 7) << 9), ..Self::new(OP_FORMAT_NVM) }
     }
     /// `sanact`: `SANACT_*`; `ause` = allow unrestricted sanitize exit; `ndas` = no
     /// deallocate after sanitize.
+    #[must_use]
     pub fn sanitize(sanact: u8, ause: bool, ndas: bool) -> Self {
         AdminCmd {
-            cdw10: (sanact & 7) as u32 | ((ause as u32) << 3) | ((ndas as u32) << 9),
+            cdw10: u32::from(sanact & 7) | (u32::from(ause) << 3) | (u32::from(ndas) << 9),
             ..Self::new(OP_SANITIZE)
         }
     }
@@ -850,12 +879,14 @@ pub(crate) use crate::util::bytes::get_str;
 
 /// Identify Controller data structure (CNS 01h), 4096 bytes.
 #[cfg(feature = "host")]
+#[must_use]
 pub fn build_identify_controller(ver: NvmeVersion) -> Vec<u8> {
     build_identify_controller_fw(ver, FIRMWARE)
 }
 
 /// Identify Controller reporting `fr` as the running firmware revision.
 #[cfg(feature = "host")]
+#[must_use]
 pub fn build_identify_controller_fw(ver: NvmeVersion, fr: &[u8]) -> Vec<u8> {
     let mut v = alloc::vec![0u8; 4096];
     write_identify_controller_fw(ver, fr, &mut v);
@@ -941,7 +972,7 @@ pub fn write_identify_controller_fw(ver: NvmeVersion, fr: &[u8], out: &mut [u8])
     }
     b[262] = ELPE; // ELPE
     b[263] = crate::power::NPSS; // NPSS
-    b[265] = cfg!(feature = "apst") as u8; // APSTA: autonomous power state transitions
+    b[265] = u8::from(cfg!(feature = "apst")); // APSTA: autonomous power state transitions
     crate::power::write_power_state_descriptors(&mut b[2048..2048 + 32 * crate::power::PS_COUNT]);
     put_u16(b, 266, TEMP_WARN_K); // WCTEMP
     put_u16(b, 268, TEMP_CRIT_K); // CCTEMP
@@ -985,7 +1016,7 @@ pub fn write_identify_ns(nsze: u64, ncap: u64, nuse: u64, nguid: &[u8], thin: bo
     put_u64(b, 0, nsze); // NSZE
     put_u64(b, 8, ncap); // NCAP
     put_u64(b, 16, nuse); // NUSE
-    b[24] = thin as u8 | 0x02 | if cfg!(feature = "errrec") { 0x04 } else { 0 }; // NSFEAT: thin provisioning, NAWUN / NAWUPF / NACWU are valid, DULBE (Error Recovery feature)
+    b[24] = u8::from(thin) | 0x02 | if cfg!(feature = "errrec") { 0x04 } else { 0 }; // NSFEAT: thin provisioning, NAWUN / NAWUPF / NACWU are valid, DULBE (Error Recovery feature)
     put_u16(b, 40, (AWUN_BLOCKS - 1) as u16); // NAWUN
     put_u16(b, 42, (AWUPF_BLOCKS - 1) as u16); // NAWUPF
     if cfg!(all(feature = "fused", feature = "compare")) {
@@ -1008,6 +1039,7 @@ pub fn write_identify_ns(nsze: u64, ncap: u64, nuse: u64, nguid: &[u8], thin: bo
 /// Active Namespace ID list (CNS 02h) of the default configuration (fixed namespaces, NSID 1 attached):
 /// NSIDs greater than `after`.  The controller builds the live list from its namespace table.
 #[cfg(feature = "host")]
+#[must_use]
 pub fn build_ns_list(ver: NvmeVersion, after: u32) -> Vec<u8> {
     let mut v = alloc::vec![0u8; 4096];
     write_ns_list(ver, after, &mut v);
@@ -1030,6 +1062,7 @@ pub fn write_ns_list(ver: NvmeVersion, after: u32, out: &mut [u8]) {
 /// I/O Command Set specific active NSID list (CNS 07h): NSIDs above `after`
 /// that use command set `csi`.
 #[cfg(feature = "host")]
+#[must_use]
 pub fn build_io_ns_list(ver: NvmeVersion, after: u32, csi: u8) -> Vec<u8> {
     let mut b = vec![0u8; 4096];
     let mut k = 0;
@@ -1095,6 +1128,7 @@ pub struct IdCtrl {
 }
 
 #[cfg(feature = "host")]
+#[must_use]
 pub fn parse_identify_controller(b: &[u8]) -> IdCtrl {
     IdCtrl {
         cntlid: get_u16(b, 78),
@@ -1192,6 +1226,7 @@ impl core::ops::Deref for LbafList {
     }
 }
 
+#[must_use]
 pub fn parse_identify_namespace(b: &[u8]) -> IdNs {
     IdNs {
         nmic: b[30],
@@ -1215,6 +1250,7 @@ pub fn parse_identify_namespace(b: &[u8]) -> IdNs {
 }
 
 #[cfg(feature = "host")]
+#[must_use]
 pub fn parse_ns_list(b: &[u8]) -> Vec<u32> {
     (0..1024).map(|i| get_u32(b, i * 4)).take_while(|&id| id != 0).collect()
 }
@@ -1251,6 +1287,7 @@ pub struct SmartInfo {
 }
 
 #[cfg(feature = "host")]
+#[must_use]
 pub fn build_smart_log(s: &SmartInfo) -> Vec<u8> {
     let mut b = vec![0u8; SMART_LOG_LEN];
     write_smart_log(s, &mut b);
@@ -1269,16 +1306,16 @@ pub fn write_smart_log(s: &SmartInfo, b: &mut [u8]) {
     w.available_spare = s.available_spare;
     w.available_spare_threshold = s.spare_threshold;
     w.percentage_used = s.percentage_used;
-    w.data_units_read = (s.data_units_read as u128).into();
-    w.data_units_written = (s.data_units_written as u128).into();
-    w.host_read_commands = (s.host_read_cmds as u128).into();
-    w.host_write_commands = (s.host_write_cmds as u128).into();
-    w.controller_busy_time = (s.controller_busy_min as u128).into();
-    w.power_cycles = (s.power_cycles as u128).into();
-    w.power_on_hours = (s.power_on_hours as u128).into();
-    w.unsafe_shutdowns = (s.unsafe_shutdowns as u128).into();
-    w.media_errors = (s.media_errors as u128).into();
-    w.error_log_entries = (s.error_log_entries as u128).into();
+    w.data_units_read = u128::from(s.data_units_read).into();
+    w.data_units_written = u128::from(s.data_units_written).into();
+    w.host_read_commands = u128::from(s.host_read_cmds).into();
+    w.host_write_commands = u128::from(s.host_write_cmds).into();
+    w.controller_busy_time = u128::from(s.controller_busy_min).into();
+    w.power_cycles = u128::from(s.power_cycles).into();
+    w.power_on_hours = u128::from(s.power_on_hours).into();
+    w.unsafe_shutdowns = u128::from(s.unsafe_shutdowns).into();
+    w.media_errors = u128::from(s.media_errors).into();
+    w.error_log_entries = u128::from(s.error_log_entries).into();
     w.warning_temp_time = s.warn_temp_min.into();
     w.critical_temp_time = s.crit_temp_min.into();
     w.temp_sensor[0] = s.temperature_k.into();
@@ -1290,6 +1327,7 @@ pub fn write_smart_log(s: &SmartInfo, b: &mut [u8]) {
 }
 
 /// The counters are 128-bit on the wire; `SmartInfo` keeps the low 64 bits.
+#[must_use]
 pub fn parse_smart_log(b: &[u8]) -> SmartInfo {
     use zerocopy::FromBytes;
     let w = crate::wire::SmartLog::ref_from_prefix(b).expect("a SMART log is 512 bytes").0;
@@ -1335,6 +1373,7 @@ pub struct ErrorLogEntry {
 /// `entries` must be ordered newest first; the page is padded with empty
 /// entries up to `ELPE + 1`.
 #[cfg(feature = "host")]
+#[must_use]
 pub fn build_error_log(entries: &[ErrorLogEntry]) -> Vec<u8> {
     let mut b = vec![0u8; (ELPE as usize + 1) * 64];
     write_error_log(entries.iter().copied(), &mut b);
@@ -1384,6 +1423,7 @@ pub fn parse_error_log_each(b: &[u8], mut f: impl FnMut(ErrorLogEntry)) {
 
 /// [`parse_error_log_each`] collected.
 #[cfg(feature = "host")]
+#[must_use]
 pub fn parse_error_log(b: &[u8]) -> Vec<ErrorLogEntry> {
     let mut v = Vec::new();
     parse_error_log_each(b, |e| v.push(e));
@@ -1395,6 +1435,7 @@ pub fn parse_error_log(b: &[u8]) -> Vec<ErrorLogEntry> {
 // One dword per log page identifier: bit 0 LSUPP, bit 1 IOS (index offset supported).
 
 #[cfg(feature = "host")]
+#[must_use]
 pub fn build_supported_log_pages(ver: NvmeVersion) -> Vec<u8> {
     let mut b = vec![0u8; 1024];
     write_supported_log_pages(ver, &mut b);
@@ -1410,6 +1451,7 @@ pub fn write_supported_log_pages(ver: NvmeVersion, out: &mut [u8]) -> usize {
 
 /// LIDs with LSUPP set.
 #[cfg(feature = "host")]
+#[must_use]
 pub fn parse_supported_log_pages(b: &[u8]) -> Vec<u8> {
     (0..256usize).filter(|&i| get_u32(b, i * 4) & 1 != 0).map(|i| i as u8).collect()
 }
@@ -1425,6 +1467,7 @@ pub const CE_NIC: u32 = 1 << 3; // namespace inventory change
 pub const CE_CCC: u32 = 1 << 4; // controller capability change
 /// Command submission and execution (bits 18:16): `1` = no other command for the
 /// namespace while executing, `2` = none for any namespace / the controller.
+#[must_use]
 pub const fn ce_cse(v: u32) -> u32 {
     (v & 7) << 16
 }
@@ -1528,6 +1571,7 @@ pub const SLM_IO_EFFECTS: [(u8, u32); 4] = [
 /// same for all, the I/O part is that of the command set.  `None` = the
 /// command set is not supported.
 #[cfg(feature = "host")]
+#[must_use]
 pub fn build_cmd_effects_csi(ver: NvmeVersion, csi: u8) -> Option<Vec<u8>> {
     let mut b = vec![0u8; 4096];
     write_cmd_effects_csi(ver, csi, &mut b)?;
@@ -1591,6 +1635,7 @@ pub fn write_cmd_effects_csi(ver: NvmeVersion, csi: u8, out: &mut [u8]) -> Optio
 /// Features this controller implements itself and the effects of setting each (none of them changes a
 /// capability, an inventory or depends on a UUID).  Vendor features (C0h-FFh) are added at run time.
 #[cfg(feature = "host")]
+#[must_use]
 pub fn builtin_feature_effects(ver: NvmeVersion) -> Vec<(u8, u32)> {
     let mut v = Vec::new();
     for_each_builtin_feature(ver, &mut |f, e| v.push((f, e)));
@@ -1639,6 +1684,7 @@ fn for_each_feature_unfiltered(ver: NvmeVersion, f: &mut dyn FnMut(u8, u32)) {
 
 /// Feature Identifiers Supported and Effects log page (LID 12h): dword `n` of the first 1 KiB describes FID `n`.
 #[cfg(feature = "host")]
+#[must_use]
 pub fn build_feature_effects(ver: NvmeVersion) -> Vec<u8> {
     let mut b = vec![0u8; 4096];
     write_feature_effects(ver, &mut b);
@@ -1654,12 +1700,14 @@ pub fn write_feature_effects(ver: NvmeVersion, out: &mut [u8]) -> usize {
 
 /// FIDs with FSUPP set and their entries.
 #[cfg(feature = "host")]
+#[must_use]
 pub fn parse_feature_effects(b: &[u8]) -> Vec<(u8, u32)> {
     (0..256usize).filter_map(|f| { let e = get_u32(b, f * 4); (e & FE_FSUPP != 0).then_some((f as u8, e)) }).collect()
 }
 
 /// Effects of the NVM command set at the default (latest) revision.
 #[cfg(feature = "host")]
+#[must_use]
 pub fn build_cmd_effects() -> Vec<u8> {
     // the NVM command set always has a table; the empty page is only a fallback
     build_cmd_effects_csi(NvmeVersion::default(), CSI_NVM).unwrap_or_else(|| alloc::vec![0u8; 4096])
@@ -1671,6 +1719,7 @@ pub type CmdEffectList = Vec<(u8, u32)>;
 
 /// `(admin, io)` lists of `(opcode, effects)` for every command with CSUPP set.
 #[cfg(feature = "host")]
+#[must_use]
 pub fn parse_cmd_effects(b: &[u8]) -> (CmdEffectList, CmdEffectList) {
     let scan = |base: usize| -> Vec<(u8, u32)> {
         (0..256usize)
@@ -1712,15 +1761,18 @@ pub struct SanitizeLog {
 
 impl SanitizeLog {
     /// Status code (SSTAT bits 2:0).
+    #[must_use]
     pub fn status(&self) -> u16 {
         self.sstat & 7
     }
+    #[must_use]
     pub fn global_data_erased(&self) -> bool {
         self.sstat & SSTAT_GDE != 0
     }
 }
 
 #[cfg(feature = "host")]
+#[must_use]
 pub fn build_sanitize_log(l: &SanitizeLog) -> Vec<u8> {
     let mut b = vec![0u8; 512];
     write_sanitize_log(l, &mut b);
@@ -1742,6 +1794,7 @@ pub fn write_sanitize_log(l: &SanitizeLog, out: &mut [u8]) -> usize {
     512
 }
 
+#[must_use]
 pub fn parse_sanitize_log(b: &[u8]) -> SanitizeLog {
     SanitizeLog {
         sprog: get_u16(b, 0),
@@ -1763,6 +1816,7 @@ pub fn parse_sanitize_log(b: &[u8]) -> SanitizeLog {
 // descriptor is mandatory.
 
 #[cfg(feature = "host")]
+#[must_use]
 pub fn build_ns_descriptors(ver: NvmeVersion, nsid: u32, gen: u32) -> Vec<u8> {
     let mut v = alloc::vec![0u8; 4096];
     write_ns_descriptors(ver, nsid, gen, &mut v);
@@ -1788,6 +1842,7 @@ pub fn write_ns_descriptors(ver: NvmeVersion, nsid: u32, gen: u32, out: &mut [u8
 
 /// `(NIDT, NID bytes)` of every descriptor in a list.
 #[cfg(feature = "host")]
+#[must_use]
 pub fn parse_ns_descriptors(b: &[u8]) -> Vec<(u8, Vec<u8>)> {
     let mut v = Vec::new();
     let mut o = 0;
@@ -1808,12 +1863,14 @@ pub fn parse_ns_descriptors(b: &[u8]) -> Vec<(u8, Vec<u8>)> {
 
 /// NVM Command Set Identify Namespace (CNS 05h).
 #[cfg(feature = "host")]
+#[must_use]
 pub fn build_identify_nvm_namespace() -> Vec<u8> {
     vec![0u8; 4096]
 }
 
 /// NVM Command Set Identify Controller (CNS 06h): VSL/WZSL/WUSL/DMRL/DMRSL/DMSL all 0.
 #[cfg(feature = "host")]
+#[must_use]
 pub fn build_identify_nvm_controller() -> Vec<u8> {
     vec![0u8; 4096]
 }
@@ -1821,6 +1878,7 @@ pub fn build_identify_nvm_controller() -> Vec<u8> {
 /// I/O Command Set Independent Identify Namespace (CNS 08h): private namespace,
 /// no reservations, no ANA group, no NVM set / endurance group.
 #[cfg(feature = "host")]
+#[must_use]
 pub fn build_identify_ns_independent() -> Vec<u8> {
     vec![0u8; 4096]
 }
