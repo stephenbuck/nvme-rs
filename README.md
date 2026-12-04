@@ -133,7 +133,7 @@ counters. See **`docs/ADC.md`** (SMART offsets and Get Features layout from memo
 - **MCTP / NVMe-MI** (`docs/MCTP.md`): packets, control commands, MI commands, admin passthrough that works with the controller disabled.
 - **Keep Alive** (`docs/KEEPALIVE.md`): command 18h and the KATO feature, with a fatal status on a missed keep alive.
 - **File-backed media** (`docs/FILEMEDIA.md`, feature `file-media`): `FileNand`, the drive's flash in a host file, under the FTL via `Cached`; survives restarts. `ssd-dump` prints the flash, NOR, OTP and PMR files as JSON (and extracts firmware images from the NOR file); `ssd-sign` makes and checks signed firmware images (`docs/OTP_ROT.md`).
-- **NAND controller** (`docs/NANDCTL.md`): command-level channel driver over a simulated ONFI die, BCH ECC, read retry, erase suspend, multi-plane and cache operations, vendor profiles.  Simulator only; no LDPC.
+- **NAND controller** (`docs/NANDCTL.md`): command-level channel driver over a simulated ONFI die, BCH ECC (LDPC with `ecc-ldpc`), read retry, erase suspend, multi-plane and cache operations, vendor profiles.  Simulator only; no LDPC.
 - **Bad blocks** (`docs/BBT.md`): `BbtNand` wrapper with a bad-block table on flash (factory marker scan, grown-bad records, erase refusal).  Simulator only; not wired into `Ssd` by default.
 - **Power safety** (`docs/POWER_SAFETY.md`): torn program / erase model, checkpointed L2P with TRIM journal, bounded mount, atomic write groups, power-fail protection (`powerfail` shell command).  Simulator only.
 - **APST** (`docs/POWER.md`): four power states, Autonomous Power State Transition, wake-up latency, residency.

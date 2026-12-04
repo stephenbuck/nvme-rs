@@ -5,7 +5,8 @@
 //! * **Channel driver.**  Every operation is the real command sequence (`00h`..`30h`, `80h`..`10h`, `60h`..`D0h`, status, set features), with its
 //!   command / address cycles and data transfers.  There is no timing: an operation is done when its sequence is.
 //! * **ECC.**  Each page is eight 512-byte BCH codewords (`bch.rs`, `t` from the chip's parameter page); the 32-byte out-of-band record rides in the
-//!   first codeword, so a bit error in it is corrected like any other.  The parity lives in the spare area.
+//!   first codeword, so a bit error in it is corrected like any other.  The parity lives in the spare area.  With the feature `ecc-ldpc` the
+//!   codewords are LDPC (`ldpc.rs`) instead, and the record is a ninth, shortened codeword of its own.  The backends are in `ecc.rs`.
 //! * **Read retry.**  When a page does not decode, the read is repeated at the next read level of the vendor's table (set through the vendor's
 //!   feature), and the level that worked is remembered per block until the block is erased.
 //! * **Multi-plane and cache operations.**  `program_multi`, `erase_multi`, `read_multi` (two planes at once), `program_stream` (cache program),
@@ -15,25 +16,23 @@
 //! * **Bad blocks.**  The factory marker is read at attach.  Persistence of blocks that go bad later is `BbtNand`'s job (`bbt.rs`), which can sit on top.
 //!
 //! **Only a simulated chip stands behind it** (`onfi::SimChip`), and the chip is the author's idea of one: command codes from memory of ONFI, the vendor
-//! parts invented.  No LDPC: see `docs/NANDCTL.md`.
+//! parts invented.  LDPC is hard-decision only: see `docs/NANDCTL.md`.
 
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::bch::{Bch, Decoded};
+use crate::ecc::{EccBackend, PageEcc};
 use crate::config::*;
 use crate::nand::{NandStats, NandStatus, Oob, PowerCutReport, ReadResult};
 use crate::nand_driver::NandDriver;
 use crate::onfi::*;
 
-/// Codewords per page and data bytes in each.
+/// Codewords per page (an erased page's stuck zeros are reported per codeword).
 const CW: usize = 8;
-const CW_DATA: usize = PAGE_SIZE / CW;
-/// The out-of-band record: bytes, and where its parity starts in the spare area.
-const REC: usize = 32;
+/// The out-of-band record's bytes.
+const REC: usize = crate::ecc::RECORD;
 const MAGIC_REC: u32 = 0x4F4F_4231; // "OOB1"
-/// Bytes the controller moves per page: data, record, parity of every codeword (parity bytes are known once the engine is).
-const SPARE_USED_MAX: usize = REC + CW * 16;
+
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -84,8 +83,7 @@ pub struct PageOp<'a> {
 pub struct NandCtl<C: NandChip> {
     chips: Vec<C>,
     prof: Profile,
-    bch: Bch,
-    pb: usize, // parity bytes per codeword
+    ecc: EccBackend,
     oob: Vec<Oob>,
     nextp: Vec<u16>,
     pe: Vec<u32>,
@@ -190,21 +188,17 @@ impl<C: NandChip> NandCtl<C> {
             if ps != PAGE_SIZE || sp != SPARE_SIZE || ppb != PAGES_PER_BLOCK || bpl != BLOCKS_PER_DIE || pp[100] != 1 {
                 return Err(CtlError::ParameterPage);
             }
-            let ecc = pp[112] as usize;
-            if ecc == 0 || ecc > crate::bch::MAX_T {
+            if EccBackend::for_chip(pp[112]).is_none() {
                 return Err(CtlError::ParameterPage); // the chip wants more correction than the engine has
             }
         }
         let prof = prof.ok_or(CtlError::UnknownPart)?;
-        let bch = Bch::new(prof.ecc_bits as usize);
-        let pb = bch.parity_bytes();
-        assert!(REC + CW * pb <= SPARE_SIZE);
-        let _ = SPARE_USED_MAX;
+        let ecc = EccBackend::for_chip(prof.ecc_bits).ok_or(CtlError::ParameterPage)?;
+        assert!(REC + ecc.parity_len() < MARKER_OFF, "the ECC parity does not fit the spare area");
         let mut s = NandCtl {
             chips,
             prof,
-            bch,
-            pb,
+            ecc,
             oob: vec![Oob::default(); TOTAL_PAGES],
             nextp: vec![0; TOTAL_BLOCKS],
             pe: vec![0; TOTAL_BLOCKS],
@@ -244,6 +238,11 @@ impl<C: NandChip> NandCtl<C> {
     #[must_use]
     pub fn profile(&self) -> &Profile {
         &self.prof
+    }
+
+    /// The ECC backend in use (`ecc.rs`).
+    pub fn ecc(&self) -> &EccBackend {
+        &self.ecc
     }
 
     pub fn chip_mut(&mut self, die: usize) -> &mut C {
@@ -287,7 +286,7 @@ impl<C: NandChip> NandCtl<C> {
 
     /// Bytes of a page image on the bus: data, record, parity.
     fn img_len(&self) -> usize {
-        PAGE_SIZE + REC + CW * self.pb
+        PAGE_SIZE + REC + self.ecc.parity_len()
     }
 
     // ---- mirror of the spare areas ----
@@ -305,7 +304,7 @@ impl<C: NandChip> NandCtl<C> {
                     return false;
                 }
                 let ppn = gb * PAGES_PER_BLOCK + page;
-                let used = REC + CW * self.pb;
+                let used = REC + self.ecc.parity_len();
                 if spare[..used].iter().all(|&b| b == 0xFF) {
                     self.oob[ppn] = Oob::default();
                     next = next.min(page);
@@ -325,9 +324,8 @@ impl<C: NandChip> NandCtl<C> {
     // ---- ECC ----
 
     /// Decode the raw page image in `rb` in place.  `Some((worst codeword's corrected bits, total corrected bits, page was erased))`, or `None` if it does not decode.
-    fn decode(&self, rb: &mut [u8]) -> Option<(u32, u32, bool)> {
-        let pb = self.pb;
-        let used = REC + CW * pb;
+    fn decode(&mut self, rb: &mut [u8]) -> Option<(u32, u32, bool)> {
+        let used = REC + self.ecc.parity_len();
         if rb[PAGE_SIZE..PAGE_SIZE + used].iter().all(|&b| b == 0xFF) {
             // an erased page: no parity.  A few stuck zeros are tolerated (they are what an erased page's own errors look like).
             let zeros: u32 = rb[..PAGE_SIZE].iter().map(|b| b.count_zeros()).sum();
@@ -337,32 +335,7 @@ impl<C: NandChip> NandCtl<C> {
             }
             return None;
         }
-        let mut worst = 0u32;
-        let mut total = 0u32;
-        for k in 0..CW {
-            let po = PAGE_SIZE + REC + k * pb;
-            let mut par = [0u8; 16];
-            par[..pb].copy_from_slice(&rb[po..po + pb]);
-            let r = if k == 0 {
-                let mut tmp = [0u8; CW_DATA + REC];
-                tmp[..CW_DATA].copy_from_slice(&rb[..CW_DATA]);
-                tmp[CW_DATA..].copy_from_slice(&rb[PAGE_SIZE..PAGE_SIZE + REC]);
-                let r = self.bch.decode(&mut tmp, &mut par);
-                rb[..CW_DATA].copy_from_slice(&tmp[..CW_DATA]);
-                rb[PAGE_SIZE..PAGE_SIZE + REC].copy_from_slice(&tmp[CW_DATA..]);
-                r
-            } else {
-                self.bch.decode(&mut rb[k * CW_DATA..(k + 1) * CW_DATA], &mut par)
-            };
-            match r {
-                Decoded::Corrected(n) => {
-                    worst = worst.max(n);
-                    total += n;
-                }
-                Decoded::Uncorrectable => return None,
-            }
-            rb[po..po + pb].copy_from_slice(&par[..pb]);
-        }
+        let (worst, total) = self.ecc.decode(&mut rb[..PAGE_SIZE + used])?;
         Some((worst, total, false))
     }
 
@@ -370,22 +343,9 @@ impl<C: NandChip> NandCtl<C> {
     fn build_image(&self, img: &mut [u8], data: &[u8], oob: &Oob) {
         img.fill(0xFF);
         img[..PAGE_SIZE].copy_from_slice(&data[..PAGE_SIZE]);
-        let rec = build_record(oob);
-        img[PAGE_SIZE..PAGE_SIZE + REC].copy_from_slice(&rec);
-        let pb = self.pb;
-        for k in 0..CW {
-            let po = PAGE_SIZE + REC + k * pb;
-            let mut par = [0u8; 16];
-            if k == 0 {
-                let mut tmp = [0u8; CW_DATA + REC];
-                tmp[..CW_DATA].copy_from_slice(&data[..CW_DATA]);
-                tmp[CW_DATA..].copy_from_slice(&rec);
-                self.bch.encode(&tmp, &mut par);
-            } else {
-                self.bch.encode(&data[k * CW_DATA..(k + 1) * CW_DATA], &mut par);
-            }
-            img[po..po + pb].copy_from_slice(&par[..pb]);
-        }
+        img[PAGE_SIZE..PAGE_SIZE + REC].copy_from_slice(&build_record(oob));
+        let used = PAGE_SIZE + REC + self.ecc.parity_len();
+        self.ecc.encode(&mut img[..used]);
     }
 
     // ---- read ----

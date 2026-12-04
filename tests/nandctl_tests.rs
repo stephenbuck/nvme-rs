@@ -13,6 +13,10 @@ use nvme_rs::onfi::*;
 mod common;
 use common::bo;
 
+/// Raw bit errors are injected in units of `ERR`: 1 for BCH (`t` = 8 per 512 bytes), 20 for LDPC (feature `ecc-ldpc`, about ten times as
+/// strong), so a count that one engine corrects (or needs a read retry for, or cannot correct) does the same with the other.
+const ERR: u16 = if cfg!(feature = "ecc-ldpc") { 20 } else { 1 };
+
 fn chips(p: Profile, seed: u32, bad: &[usize]) -> Vec<SimChip> {
     (0..NUM_DIES)
         .map(|d| {
@@ -123,7 +127,7 @@ fn an_erased_page_reads_as_ones() {
 fn bit_errors_up_to_the_engine_strength_are_corrected() {
     let mut c = ctl();
     prog(&mut c, 6, 0, 1);
-    c.inject_read_errors(ppn(6, 0), 10); // ten raw errors at the best level, spread over eight codewords
+    c.inject_read_errors(ppn(6, 0), 10 * ERR); // ten raw errors at the best level, spread over eight codewords
     let (b, r) = read(&mut c, 6, 0);
     assert_eq!(r.status, NandStatus::Ok);
     assert_eq!(b, page(1));
@@ -135,7 +139,7 @@ fn bit_errors_up_to_the_engine_strength_are_corrected() {
 fn too_many_errors_are_reported_and_the_buffer_is_zeroed() {
     let mut c = ctl();
     prog(&mut c, 6, 0, 1);
-    c.inject_read_errors(ppn(6, 0), 400);
+    c.inject_read_errors(ppn(6, 0), 400 * ERR);
     let (b, r) = read(&mut c, 6, 0);
     assert_eq!(r.status, NandStatus::Uncorrectable);
     assert!(b.iter().all(|&x| x == 0));
@@ -149,8 +153,8 @@ fn read_retry_finds_the_level_and_remembers_it() {
     prog(&mut c, gb, 0, 5);
     prog(&mut c, gb, 1, 6);
     c.chip_mut(0).set_best_level(gb, 3); // the cells have drifted: level 3 is the one that reads best
-    c.inject_read_errors(ppn(gb, 0), 5);
-    c.inject_read_errors(ppn(gb, 1), 5);
+    c.inject_read_errors(ppn(gb, 0), 5 * ERR);
+    c.inject_read_errors(ppn(gb, 1), 5 * ERR);
     let (b, r) = read(&mut c, gb, 0);
     assert_eq!(r.status, NandStatus::Ok, "retry recovered the page");
     assert_eq!(b, page(5));
@@ -171,7 +175,7 @@ fn a_worn_block_needs_retry_by_itself() {
     c.chip_mut(0).set_pe(gb, 1500); // best level moves with wear: 1500 / 500 = 3
     bo(c.erase(gb));
     prog(&mut c, gb, 0, 9);
-    c.inject_read_errors(ppn(gb, 0), 6);
+    c.inject_read_errors(ppn(gb, 0), 6 * ERR);
     let (b, r) = read(&mut c, gb, 0);
     assert_eq!((r.status, b), (NandStatus::Ok, page(9)));
     assert!(c.ctl_stats().retry_success == 1 || c.stats().read_retries == 0, "either it needed a retry or the default level was close enough");
@@ -185,7 +189,7 @@ fn the_wrong_vendor_table_does_not_help() {
     let mut c = NandCtl::attach(chips(p, 3, &[])).unwrap();
     prog(&mut c, 8, 0, 5);
     c.chip_mut(0).set_best_level(8, 3);
-    c.inject_read_errors(ppn(8, 0), 5);
+    c.inject_read_errors(ppn(8, 0), 5 * ERR);
     // swap the chip's idea of its table by building a chip whose profile differs only in the table (the controller keeps VENDOR_A's)
     p.retry_table = &OTHER;
     let mut ch = chips(p, 3, &[]);
@@ -196,7 +200,7 @@ fn the_wrong_vendor_table_does_not_help() {
     // c2 reads the same ID, takes VENDOR_A's profile from the table of known parts, and its table bytes do not match the chip's
     prog(&mut c2, 8, 0, 5);
     c2.chip_mut(0).set_best_level(8, 3);
-    c2.inject_read_errors(ppn(8, 0), 5);
+    c2.inject_read_errors(ppn(8, 0), 5 * ERR);
     let (_, r2) = read(&mut c2, 8, 0);
     let (_, r1) = read(&mut c, 8, 0);
     assert_eq!(r1.status, NandStatus::Ok);
@@ -332,7 +336,7 @@ fn the_toggle_vendor_works_end_to_end() {
     let mut c = NandCtl::attach(chips(VENDOR_B, 5, &[])).unwrap();
     assert_eq!(bo(c.program(ppn(8, 0), &page(7), 7, 77)), NandStatus::Ok);
     c.chip_mut(0).set_best_level(8, 2);
-    c.inject_read_errors(ppn(8, 0), 5);
+    c.inject_read_errors(ppn(8, 0), 5 * ERR);
     let mut b = vec![0u8; PAGE_SIZE];
     let r = bo(c.read(ppn(8, 0), &mut b));
     assert_eq!((r.status, b), (NandStatus::Ok, page(7)));
@@ -360,7 +364,7 @@ fn an_ftl_runs_on_the_controller_with_errors_and_remounts_after_a_power_cut() {
                 // a read of an earlier page, with a few raw errors on it
                 let l = (x >> 20) as u32 % n as u32;
                 if let Some(p) = ftl.lookup(l) {
-                    ftl.nand.inject_read_errors(p, 6);
+                    ftl.nand.inject_read_errors(p, 6 * ERR);
                 }
                 let mut b = vec![0u8; PAGE_SIZE];
                 assert!(ftl.read(l, &mut b).await.is_ok());

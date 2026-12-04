@@ -67,6 +67,11 @@ sed_bare := "sim,shell,otp,encryption,crypto-erase,nsmgmt,format,sanitize"
 
 # the self-encrypting drive (docs/ENCRYPTION.md) in its three shapes: with Opal (keys per locking range), without (keys per namespace),
 # and on the null cipher
+# the NAND controller with each ECC backend (docs/NANDCTL.md): BCH, then LDPC (labrador-ldpc)
+test-ecc:
+    cargo test --release --features sim --test ecc_tests --test bch_tests --test nandctl_tests
+    cargo test --release --features sim,ecc-ldpc --test ecc_tests --test ldpc_tests --test nandctl_tests
+
 test-sed:
     cargo test --release --features sim --test encryption_tests
     cargo test --release --features sim --lib -- crypto::

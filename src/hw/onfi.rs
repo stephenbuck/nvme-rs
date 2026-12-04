@@ -25,8 +25,9 @@ use alloc::vec::Vec;
 use crate::config::*;
 use crate::nand::CutAct;
 
-/// Spare bytes per page.
-pub const SPARE_SIZE: usize = 160;
+/// Spare bytes per page: room for the out-of-band record and the ECC parity (BCH: 13 bytes per 512; LDPC, feature `ecc-ldpc`: 128 per 512
+/// and 32 for the record), with the bad-block marker in the last byte.
+pub const SPARE_SIZE: usize = if cfg!(feature = "ecc-ldpc") { 1152 } else { 160 };
 /// Byte of the spare area that carries the factory bad-block marker (page 0 and the last page of the block): `0xFF` good.
 pub const MARKER_OFF: usize = SPARE_SIZE - 1;
 const PLANES: usize = 2;

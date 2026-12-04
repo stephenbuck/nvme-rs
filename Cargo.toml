@@ -95,6 +95,9 @@ encryption = ["dep:aes", "dep:aes-kw"]
 cipher-null = ["encryption"]
 # Sanitize Crypto Erase and Format NVM with SES 2 (cryptographic erase): replace the media keys.
 crypto-erase = ["encryption"]
+# LDPC instead of BCH in the NAND controller (src/hw/ldpc.rs, docs/NANDCTL.md): labrador-ldpc's CCSDS codes, rate 4/5, hard-decision
+# min-sum.  The simulated die gets a 1152-byte spare area to hold the parity (128 bytes per 512).
+ecc-ldpc = ["dep:labrador-ldpc"]
 # Opal additions, each on its own: the Random method, the MBR shadow (MBRControl and MBR tables), the DataStore table, Single User Mode,
 # and session timeouts with ComID management (Security protocol 02h: Verify / Stack Reset).
 opal-random = ["tcg"]
@@ -268,6 +271,8 @@ getrandom = { version = "0.4", optional = true }
 # wiped with zeroize, compared in constant time with subtle.
 aes = { version = "0.9", optional = true, default-features = false, features = ["zeroize"] }
 aes-kw = { version = "0.3", optional = true, default-features = false, features = ["zeroize"] }
+# LDPC for the NAND controller (feature `ecc-ldpc`, src/hw/ldpc.rs): no_std, no dependencies, no allocation.
+labrador-ldpc = { version = "1.2.1", optional = true }
 zeroize = { version = "1.8", default-features = false, features = ["alloc", "derive"] } # always: the protocol generator wipes its seed
 subtle = { version = "2.6", default-features = false } # always: every secret compare (Opal passwords, fabrics authentication)
 # `local-resources`: the services' hardware (and the `&'static Ssd`) is not `Send`; everything runs on one executor, which `local` slots require.
@@ -421,6 +426,16 @@ required-features = ["sim"]
 name = "bch_tests"
 path = "tests/bch_tests.rs"
 required-features = ["sim"]
+
+[[test]]
+name = "ecc_tests"
+path = "tests/ecc_tests.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "ldpc_tests"
+path = "tests/ldpc_tests.rs"
+required-features = ["sim", "ecc-ldpc"]
 
 [[test]]
 name = "nandctl_tests"

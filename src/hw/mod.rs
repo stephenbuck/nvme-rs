@@ -29,6 +29,9 @@ pub mod nand;
 pub mod nand_driver;
 pub mod bbt;
 pub mod bch;
+pub mod ecc;
+#[cfg(feature = "ecc-ldpc")]
+pub mod ldpc;
 pub mod onfi;
 pub mod nandctl;
 pub mod ftl;
