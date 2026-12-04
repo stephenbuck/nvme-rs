@@ -399,3 +399,40 @@ fn other_namespaces_keep_their_format() {
         assert_eq!(ssd.ns_format(NS), (0, 0, 0, false));
     });
 }
+
+#[test]
+fn namespace_create_takes_the_lba_format_and_protection() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        ssd.ns_delete(NS).await.unwrap();
+        // the same checks as Format NVM
+        assert_eq!(ssd.ns_create_fmt(100, 3, 0, false).await, Err(NvmeStatus::INVALID_FORMAT), "no such format");
+        assert_eq!(ssd.ns_create_fmt(100, 0, 1, false).await, Err(NvmeStatus::INVALID_FORMAT), "PI needs metadata");
+        assert_eq!(ssd.ns_create_fmt(100, 1, 4, false).await, Err(NvmeStatus::INVALID_FORMAT), "no PI type 4");
+        assert_eq!(ssd.ns_create_fmt(100, 0x21, 0, false).await, Err(NvmeStatus::INVALID_FORMAT), "format index above 15");
+        assert_eq!(ssd.ns_create_fmt(100, 0x11, 0, false).await, Err(NvmeStatus::INVALID_FIELD), "no extended LBAs");
+        // protected namespaces in one command; they report their format and enforce it
+        let a = ssd.ns_create_fmt(1000, 2, 1, false).await.unwrap();
+        let b = ssd.ns_create_fmt(1000, 1, 0, false).await.unwrap();
+        let c = ssd.ns_create(1000).await.unwrap();
+        let d = ssd.ns_create_fmt(1000, 2, 3, true).await.unwrap();
+        for n in [a, b, c, d] {
+            ssd.ns_attach(n).await.unwrap();
+        }
+        assert_eq!(ssd.ns_format(a), (2, 64, 1, false));
+        assert_eq!(ssd.ns_format(b), (1, 8, 0, false));
+        assert_eq!(ssd.ns_format(c), (0, 0, 0, false));
+        assert_eq!(ssd.ns_format(d), (2, 64, 3, true));
+        let id = ssd.identify_namespace(d).await.unwrap();
+        assert_eq!((id.flbas & 0xF, id.dps & 7, id.dps & 8 != 0), (2, 3, true));
+        let data = data_buf(&ssd, 1, 1);
+        let md = pi_md(&ssd, data, 1, 0, 0, 64);
+        assert_eq!(ssd.write_md(a, 0, 1, data, md, PiParams::check_all(0, 0)).await, Status::Success);
+        let other = data_buf(&ssd, 1, 2);
+        assert_ne!(ssd.write_md(a, 0, 1, other, md, PiParams::check_all(0, 0)).await, Status::Success, "the guard is checked");
+        // a namespace created again in the NSID of a formatted one starts at the format it was created with
+        ssd.ns_delete(a).await.unwrap();
+        assert_eq!(ssd.ns_create(500).await, Ok(a));
+        assert_eq!(ssd.ns_format(a), (0, 0, 0, false));
+    });
+}

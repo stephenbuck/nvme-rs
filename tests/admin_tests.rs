@@ -1199,7 +1199,7 @@ fn identify_cns_by_version() {
             }
             // namespace descriptor list: every revision, valid NSID only
             assert!(ask(CNS_NS_DESCRIPTORS, NSID, 0).await.status.is_success());
-            assert_eq!(ask(CNS_NS_DESCRIPTORS, 9, 0).await.status, NvmeStatus::INVALID_NAMESPACE);
+            assert_eq!(ask(CNS_NS_DESCRIPTORS, 17, 0).await.status, NvmeStatus::INVALID_NAMESPACE);
             // anything else stays invalid
             assert_eq!(ask(0x1D, NSID, 0).await.status, NvmeStatus::INVALID_FIELD);
         });

@@ -727,12 +727,17 @@ impl Ssd {
             Ok(h) => h,
             Err(s) => return (s, 0),
         };
-        if flbas & 0xF != 0 || flbas >> 4 != 0 {
-            return (NvmeStatus::INVALID_FORMAT, 0); // only LBA format 0 exists
+        // FLBAS and DPS choose the LBA format and protection, checked as Format NVM checks its CDW10 (the same fields: LBAF 3:0,
+        // MSET 4, PI type 7:5, PI location 8); FLBAS 6:5 (format index bits 5:4) must be 0, there are fewer than 16 formats
+        if flbas & 0x60 != 0 || dps & 0xF0 != 0 {
+            return (NvmeStatus::INVALID_FORMAT, 0);
         }
-        // protection info, ANA group, NVM set and endurance group are not supported; NMIC (sharing) is
-        // accepted, there is only one controller
-        if dps != 0 || nmic > 1 || w25 != 0 || (w25b != 0 && !(cfg!(feature = "fdp") && w25b == crate::idlists::ENDURANCE_GROUP_ID)) {
+        let fmt = match self.pi_format_check(u32::from(flbas & 0x1F) | u32::from(dps & 7) << 5 | u32::from(dps >> 3 & 1) << 8) {
+            Ok(f) => f,
+            Err(s) => return (s, 0),
+        };
+        // NVM set and endurance group are not supported (but the FDP group); NMIC 1 makes the namespace shareable
+        if nmic > 1 || w25 != 0 || (w25b != 0 && !(cfg!(feature = "fdp") && w25b == crate::idlists::ENDURANCE_GROUP_ID)) {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
         if nsze == 0 || ncap == 0 || ncap > nsze {
@@ -770,6 +775,7 @@ impl Ssd {
         {
             self.ns.t.borrow_mut().put(e); // slots are in NSID order
         }
+        self.pi_set_format(&[nsid], fmt); // not what an earlier namespace of this NSID was formatted to
         self.sub.ana.set_group(nsid, if w23 == 0 { 1 } else { w23 });
         self.ana_membership_changed(nsid);
         #[cfg(feature = "fdp")]
@@ -1003,6 +1009,16 @@ impl Ssd {
         cmd.cdw11 = u32::from(csi) << 24;
         let c = self.admin(cmd).await;
         if c.status.is_success() { Ok(c.dw0) } else { Err(c.status) }
+    }
+
+    #[cfg(feature = "host")]
+    /// Create an NVM namespace of `blocks` blocks in LBA format `lbaf` with protection type `pit` (0 = none; PI in the last metadata
+    /// bytes if `pi_last`): FLBAS and DPS of the create data.
+    pub async fn ns_create_fmt(&self, blocks: u64, lbaf: u8, pit: u8, pi_last: bool) -> Result<u32, NvmeStatus> {
+        let mut d = build_ns_create_data(blocks, blocks);
+        d[26] = lbaf;
+        d[29] = pit | u8::from(pi_last) << 3;
+        self.ns_create_raw(&d, CSI_NVM).await
     }
 
     #[cfg(feature = "host")]

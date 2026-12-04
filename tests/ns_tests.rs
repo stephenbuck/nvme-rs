@@ -179,9 +179,11 @@ fn create_validation() {
         assert_eq!(e(ssd.ns_create_raw(&build_ns_create_data(0, 0), 0).await), NvmeStatus::INVALID_FIELD);
         assert_eq!(e(ssd.ns_create_raw(&build_ns_create_data(10, 20), 0).await), NvmeStatus::INVALID_FIELD);
         assert_eq!(e(ssd.ns_create_raw(&build_ns_create_data(20, 10), 0).await), NvmeStatus::THIN_PROVISIONING_NOT_SUPPORTED);
-        assert_eq!(e(ssd.ns_create_raw(&mk(&|d| d[26] = 1), 0).await), NvmeStatus::INVALID_FORMAT); // FLBAS format 1
-        assert_eq!(e(ssd.ns_create_raw(&mk(&|d| d[26] = 0x10), 0).await), NvmeStatus::INVALID_FORMAT);
-        assert_eq!(e(ssd.ns_create_raw(&mk(&|d| d[29] = 1), 0).await), NvmeStatus::INVALID_FIELD); // DPS
+        // FLBAS and DPS are checked as Format NVM checks them (tests/pi_tests.rs has the formats with metadata)
+        assert_eq!(e(ssd.ns_create_raw(&mk(&|d| d[26] = 3), 0).await), NvmeStatus::INVALID_FORMAT); // no format 3
+        assert_eq!(e(ssd.ns_create_raw(&mk(&|d| d[26] = 0x20), 0).await), NvmeStatus::INVALID_FORMAT); // format index bits 5:4
+        assert_eq!(e(ssd.ns_create_raw(&mk(&|d| d[29] = 1), 0).await), NvmeStatus::INVALID_FORMAT); // PI on a format without metadata
+        assert_eq!(e(ssd.ns_create_raw(&mk(&|d| d[29] = 0x10), 0).await), NvmeStatus::INVALID_FORMAT); // DPS reserved bits
         assert_eq!(e(ssd.ns_create_raw(&mk(&|d| d[30] = 2), 0).await), NvmeStatus::INVALID_FIELD); // NMIC
         assert_eq!(e(ssd.ns_create_raw(&mk(&|d| d[92] = 9), 0).await), NvmeStatus::ANA_GROUP_ID_INVALID); // ANAGRPID beyond the groups (1 to 4 are valid, see subsystem_tests)
         assert_eq!(e(ssd.ns_create_raw(&mk(&|d| d[100] = 1), 0).await), NvmeStatus::INVALID_FIELD); // NVMSETID

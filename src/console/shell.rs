@@ -2983,7 +2983,7 @@ impl Ssd {
     #[cfg(feature = "nswp")]
     fn sh_nswp(&self, o: &mut ShellOut) {
         let mut any = false;
-        for n in 1..=8u32 {
+        for n in 1..=crate::nvme::num_namespaces(self.nvme.version) {
             if self.ns_active_csi(n).is_none() {
                 continue;
             }
@@ -3004,7 +3004,7 @@ impl Ssd {
 
     #[cfg(feature = "pi")]
     fn sh_pi(&self, o: &mut ShellOut) {
-        for n in 1..=8u32 {
+        for n in 1..=crate::nvme::num_namespaces(self.nvme.version) {
             if self.ns_active_csi(n).is_none() {
                 continue;
             }

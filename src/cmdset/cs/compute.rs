@@ -246,6 +246,20 @@ impl CsState {
         self.erase_slm();
     }
 
+    /// The compute namespace (NSID 2) as when it was made: no downloaded programs, every program inactive, no range sets.  The memory
+    /// namespace (NSID 3): zeroed.
+    pub(crate) fn reset_namespace(&self, nsid: u32) {
+        if nsid == NSID_SLM {
+            self.erase_slm();
+            return;
+        }
+        self.erase_programs();
+        for p in self.programs.borrow_mut().iter_mut() {
+            p.active = false;
+        }
+        self.sets.borrow_mut().clear();
+    }
+
     /// The downloaded programs are deleted (a cryptographic erase of the compute namespace).
     pub(crate) fn erase_programs(&self) {
         for p in self.programs.borrow_mut().iter_mut().skip(CP_DEVICE_PROGRAMS) {
@@ -1467,6 +1481,11 @@ impl Ssd {
     }
 
     // ---- identify -------------------------------------------------------------------------------
+
+    /// Namespace Management deleted (or created again) the compute or memory namespace `nsid`.
+    pub(crate) fn cs_namespace_reset(&self, nsid: u32) {
+        self.nvme.cs.reset_namespace(nsid);
+    }
 
     /// Counters of the computational command sets.
     pub fn cs_stats(&self) -> CsStats {

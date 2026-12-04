@@ -14,6 +14,7 @@ impl Ssd {
     pub(crate) async fn cp_admin_mrs(&self, _cmd: &AdminCmd) -> (NvmeStatus, u32) {
         (NvmeStatus::INVALID_OPCODE, 0)
     }
+    pub(crate) fn cs_namespace_reset(&self, _nsid: u32) {}
     pub(crate) fn cs_log_into(&self, _lid: u8, _cmd: &AdminCmd, _out: &mut [u8]) -> Result<usize, NvmeStatus> {
         Err(NvmeStatus::INVALID_LOG_PAGE)
     }
