@@ -788,6 +788,7 @@ impl Ssd {
         if fmt.ms() > 0 && status == Status::Success {
             status = self.pi_read_finish(id, sqe, fmt); // PI checks, metadata to MPTR (or the scratch page)
         }
+        self.ext_phase(sqe, CmdPhase::Media);
         // All pages proceed concurrently; each waits for its NAND data, then
         // queues on the D2H channel.
         let pages: [_; MAX_XFER_BLOCKS] =
@@ -797,6 +798,7 @@ impl Ssd {
                 status = Status::DmaError;
             }
         }
+        self.ext_phase(sqe, CmdPhase::DataOut);
         (status, t_err)
     }
 
@@ -861,6 +863,7 @@ impl Ssd {
             let md: DescChain = (0..n).flat_map(|i| pages.descs_in(i * stride + PAGE_SIZE, xms, Self::scratch_dev(id) + (i * xms) as u64)).collect();
             r = self.dma.transfer(DMA_CH_H2D, &md).await;
         }
+        self.ext_phase(sqe, CmdPhase::DataIn);
 
         // DMA complete: the data is in controller DRAM.  Buffer it and program.
         let now = now_ns();
@@ -933,6 +936,7 @@ impl Ssd {
             if let Some(mut g) = held.take() {
                 g.end_group();
             }
+            self.ext_phase(sqe, CmdPhase::Media);
             if fua && status == Status::Success {
                 t_ok = t_ok.max(self.fua_durable().await);
             }
@@ -1070,15 +1074,35 @@ impl Ssd {
     }
 }
 
-// Shell command log and the `inject delay` fault (see the commands in `console/shell.rs`): inert without `shell`.
-#[cfg(not(feature = "shell"))]
+/// Phases of an I/O command that the command trace times (feature `cmdtrace`), after its submission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CmdPhase {
+    /// A worker took it (after arbitration, and any wait for a Format or a firmware activation).
+    Start = 0,
+    /// Its data is in controller memory (Write, Compare).
+    DataIn = 1,
+    /// The media work is done (programs issued; blocks read or checked).
+    Media = 2,
+    /// Its data is in host memory (Read).
+    DataOut = 3,
+}
+
+// Command trace (`console/shell.rs`): the hooks compile to nothing without `cmdtrace` (they take no clock reading, so a call costs nothing).
+#[cfg(not(feature = "cmdtrace"))]
 impl Ssd {
     #[inline(always)]
     pub(crate) fn ext_cmd_start(&self, _sqe: &Sqe) {}
     #[inline(always)]
+    pub(crate) fn ext_phase(&self, _sqe: &Sqe, _p: CmdPhase) {}
+    #[inline(always)]
     pub(crate) fn ext_cmd_done(&self, _sqe: &Sqe, _status: Status, _now: u64) {}
     #[inline(always)]
     pub(crate) fn ext_admin_done(&self, _cmd: &crate::nvme::AdminCmd, _status: NvmeStatus) {}
+}
+
+// The `inject delay` fault of the shell: inert without `shell`.
+#[cfg(not(feature = "shell"))]
+impl Ssd {
     #[inline(always)]
     pub(crate) fn ext_delay_ns(&self) -> u64 {
         0

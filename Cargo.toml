@@ -37,18 +37,18 @@ target-sim = ["sim"]
 # `target-pciem-linux`: the drive as a PCIe NVMe function of a Linux host through PCIem (`pciem-host/`); wall-clock time, RAM media.
 target-pciem-linux = ["pciem-linux"]
 # `target-rp2350`: Raspberry Pi Pico 2, 520 KiB SRAM, 4 MiB flash: the drive on the board's flash, shell on USB (`boards/pico2/`, docs/PICO2.md).
-target-rp2350 = ["defmt", "executor", "embedded-storage", "embassy-usb", "nor-media", "size-tiny", "host", "shell", "usb", "format", "dsm", "write-zeroes", "timestamp", "led"]
+target-rp2350 = ["defmt", "executor", "embedded-storage", "embassy-usb", "nor-media", "size-tiny", "host", "shell", "cmdtrace", "usb", "format", "dsm", "write-zeroes", "timestamp", "led"]
 # ---- feature sets --------------------------------------------------------------------------------------------------------------------
 # `default` = `full`: every optional capability.  Features are additive, so to pick a smaller set turn the defaults off and name a profile:
 #   default-features = false, features = ["minimal"]      (or "enterprise", or your own list from docs/FEATURES.md)
 # `full`: everything below that is on by default.
-full = ["embedded-storage", "embedded-hal-async", "embedded-io", "embassy-usb", "pi", "kv", "cs", "zns", "zns-die-map", "tcg", "mctp", "smbus", "shell", "log-text", "uart", "sgl", "tcp", "pcie", "hmb", "cmb", "pmr", "rdma", "rsv", "otp", "rot", "nswp", "hbs", "pel", "nsmgmt", "format", "firmware", "sanitize", "selftest", "directives", "streams", "dbbuf", "virt", "migration", "lockdown", "lbastatus", "telemetry", "timestamp", "keepalive", "hctm", "apst", "ratelimit", "compare", "write-uncorrectable", "dsm", "write-zeroes", "verify", "copy", "fused", "errrec", "idlists", "logpages", "fdp", "arb", "vendor", "cs-ebpf", "coalescing", "led", "encryption", "crypto-erase", "opal-random", "opal-mbr", "opal-datastore", "opal-sum", "opal-sessions"]
+full = ["embedded-storage", "embedded-hal-async", "embedded-io", "embassy-usb", "pi", "kv", "cs", "zns", "zns-die-map", "tcg", "mctp", "smbus", "shell", "cmdtrace", "log-text", "uart", "sgl", "tcp", "pcie", "hmb", "cmb", "pmr", "rdma", "rsv", "otp", "rot", "nswp", "hbs", "pel", "nsmgmt", "format", "firmware", "sanitize", "selftest", "directives", "streams", "dbbuf", "virt", "migration", "lockdown", "lbastatus", "telemetry", "timestamp", "keepalive", "hctm", "apst", "ratelimit", "compare", "write-uncorrectable", "dsm", "write-zeroes", "verify", "copy", "fused", "errrec", "idlists", "logpages", "fdp", "arb", "vendor", "cs-ebpf", "coalescing", "led", "encryption", "crypto-erase", "opal-random", "opal-mbr", "opal-datastore", "opal-sum", "opal-sessions"]
 default = ["full"]
 # `minimal`: a PCIe NVMe SSD with the basics: Identify, I/O queues, Format, firmware download / commit, Trim, Write Zeroes, timestamp, keep alive,
 # and the UART console.  No fabrics, management, security, virtualization, computational storage, zoned or key-value namespaces.
-minimal = ["pcie", "timestamp", "keepalive", "format", "firmware", "dsm", "write-zeroes", "shell", "uart", "coalescing", "led"]
+minimal = ["pcie", "timestamp", "keepalive", "format", "firmware", "dsm", "write-zeroes", "shell", "cmdtrace", "uart", "coalescing", "led"]
 # `enterprise`: `full` without the client features (Host Memory Buffer, autonomous power state transitions, host controlled thermal management).
-enterprise = ["pi", "kv", "cs", "zns", "zns-die-map", "tcg", "mctp", "smbus", "shell", "log-text", "uart", "sgl", "tcp", "pcie", "cmb", "pmr", "rdma", "rsv", "otp", "rot", "nswp", "hbs", "pel", "nsmgmt", "format", "firmware", "sanitize", "selftest", "directives", "streams", "dbbuf", "virt", "migration", "lockdown", "lbastatus", "telemetry", "timestamp", "keepalive", "ratelimit", "compare", "write-uncorrectable", "dsm", "write-zeroes", "verify", "copy", "fused", "errrec", "idlists", "logpages", "fdp", "arb", "vendor", "cs-ebpf", "coalescing", "led", "encryption", "crypto-erase", "opal-random", "opal-mbr", "opal-datastore", "opal-sum", "opal-sessions"]
+enterprise = ["pi", "kv", "cs", "zns", "zns-die-map", "tcg", "mctp", "smbus", "shell", "cmdtrace", "log-text", "uart", "sgl", "tcp", "pcie", "cmb", "pmr", "rdma", "rsv", "otp", "rot", "nswp", "hbs", "pel", "nsmgmt", "format", "firmware", "sanitize", "selftest", "directives", "streams", "dbbuf", "virt", "migration", "lockdown", "lbastatus", "telemetry", "timestamp", "keepalive", "ratelimit", "compare", "write-uncorrectable", "dsm", "write-zeroes", "verify", "copy", "fused", "errrec", "idlists", "logpages", "fdp", "arb", "vendor", "cs-ebpf", "coalescing", "led", "encryption", "crypto-erase", "opal-random", "opal-mbr", "opal-datastore", "opal-sum", "opal-sessions"]
 # Weighted round robin with urgent priority class, arbitration burst, dispatch log (src/features/arb.rs, CAP.AMS bit 17).  Off: plain round robin,
 # one command per turn; the FID 01h value is stored and ignored.
 arb = []
@@ -112,6 +112,10 @@ smbus = ["mctp"]
 # Command shell (src/console/shell.rs): transport independent, it runs over any `ShellIo`.  The service supervisor (src/controller/supervisor.rs) is always built.
 # Off: the shell is compiled out (and with it the console transports below).
 shell = []
+# Command tracing (src/console/shell.rs: `cmds`, `lastcmd`, `trace`): a record of every command with its phase times (start, data in, media,
+# data out).  Off: the hooks in the I/O and admin paths compile to nothing and the record tables have no entries (no RAM, no time).
+# On, `trace record off` stops it at run time (one flag test per hook).
+cmdtrace = ["shell"]
 # The shell includes the extended commands (src/console/shell.rs, docs/SHELL.md): register / Identify / feature / log decoding, data path (read, write, verify, bench), latency, wear, tracing,
 # fault injection, namespace management, aliases, history and completion.  They are part of `shell`; there is no separate feature.
 # UART console: the 16550 model and the shell on it (src/console/uart.rs, docs/UART.md).  Off: the module, its `Ssd` state, and the `uart` shell command are absent.
@@ -506,6 +510,11 @@ required-features = ["sim", "log-text", "shell"]
 name = "shell_command_tests"
 path = "tests/shell_command_tests.rs"
 required-features = ["sim", "full"]
+
+[[test]]
+name = "cmdtrace_tests"
+path = "tests/cmdtrace_tests.rs"
+required-features = ["sim", "shell"]
 
 [[test]]
 name = "shell_tests"

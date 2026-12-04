@@ -160,12 +160,20 @@ One table (`COMMANDS`) and one dispatcher in `src/console/shell.rs` hold every b
 
 ### Command log
 
-Every I/O command (recorded when it starts and when it completes) and every admin command (when it completes) is a record: kind, nsid, queue, command id, LBA / CDW10, blocks / CDW11, submit
-and completion time, status.  Fixed arrays, no heap.
+Feature `cmdtrace` (implies `shell`; in `full`, `enterprise`, `minimal` and the RP2350 target).  Every I/O command (recorded when it starts and when it completes) and every admin command
+(when it completes) is a record: kind, nsid, queue, command id, LBA / CDW10, blocks / CDW11, submit and completion time, status, and for I/O the **phase times**, in ns after submission:
+`start` (a worker took it), `in` (its data is in controller memory: Write, Compare), `media` (programs done, or blocks read / checked: Read, Write, Compare, Verify), `out` (its data is
+in host memory: Read).  `lastcmd`, `trace dump` and `cmds` show them as `[start +0.4 in +2.1 media +9.8 out +12.0]` (us).  The time from the last phase to the completion is the
+completion path (interrupt coalescing, the `inject delay` fault, the timing model's completion wait).  Fixed arrays, no heap.
+
+* **Off at run time:** `trace record off` stops every record (`cmds`, `lastcmd`, `trace`) and forgets what is in flight; each hook is then one flag test.  `trace record on` resumes.
+* **Compiled out** (a build without `cmdtrace`): the hooks in the I/O and admin paths are empty inline functions that take no clock reading, and the tables have no entries (no RAM).
+  `cmds`, `lastcmd` and `trace dump` show nothing; `trace record` says it is compiled out.
+* Host API: `Ssd::cmd_log(n)` (the last `n` records, newest first), `CmdRec::phase_ns(CmdPhase)`.  Tests: `tests/cmdtrace_tests.rs` (with and without the feature).
 
 * `cmds`: I/O commands in flight (32 slots; admin commands are serial and appear only when they complete).
 * `lastcmd [n]`: the last 16 completions, always recorded.
-* `trace on [err] [op=<name prefix>] [q=<n>] [ns=<n>]`: record matching completions into a second ring of 64; `trace off` (the ring is kept), `trace filter`, `trace dump [n<=30] [skip]` newest first, `trace clear`.
+* `trace on [err] [op=<name prefix>] [q=<n>] [ns=<n>]`: record matching completions into a second ring of 64; `trace off` (the ring is kept), `trace filter`, `trace dump [n<=30] [skip]` newest first, `trace clear`, `trace record [on|off]`.
   Off by default: the cost when off is one flag test per command.
 * With the `defmt` feature each I/O completion is also a `defmt::trace!` line (queue, command id, LBA, blocks, latency, success).
 * This is separate from the event trace behind telemetry data area 3 (`features/telemetry.rs`), which holds text lines about controller events.

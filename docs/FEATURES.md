@@ -15,6 +15,7 @@ All of these are on by default.  Turn them off with `default-features = false` a
 | `mctp` | MCTP / NVMe-MI endpoint and the admin NVMe-MI Send / Receive tunnel | packets are dropped, the tunnel is Invalid Opcode, OACS bit 6 clear |
 | `smbus` | SMBus / I²C binding: MCTP over SMBus, NVMe-MI basic management read (`src/transport/mgmt/smbus.rs`) | the module is absent (compiled out) |
 | `shell` | command shell (transport independent); the service supervisor is always built | the shell module is compiled out |
+| `cmdtrace` | command records with phase times (`cmds`, `lastcmd`, `trace`; docs/SHELL.md); implies `shell` | the hooks in the I/O and admin paths compile to nothing, the record tables have no entries |
 | `uart` | UART console (16550 model, shell on it); implies `shell` | module, state and `uart` command are compiled out |
 | `log-text` (default, in `full` / `enterprise`) | the log macros also keep their lines in a RAM ring; shell `dmesg` (`docs/SHELL.md`) | the macros are as before (`defmt` or nothing) |
 | `nor-media` | `NorNand`: the drive's media on a NOR flash (`docs/PICO2.md`) | the driver is absent |

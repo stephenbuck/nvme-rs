@@ -40,7 +40,9 @@ use crate::config::*;
 use crate::nvme::*;
 use crate::system::Ssd;
 use crate::time::now_ns;
-use crate::types::{Op, Sqe, Status};
+#[cfg(feature = "cmdtrace")]
+use crate::types::Sqe;
+use crate::types::{Op, Status};
 #[cfg(feature = "zns")]
 use crate::zns::ZoneState;
 
@@ -211,9 +213,10 @@ macro_rules! w {
 // Nothing here allocates.  The data path uses one 64 KiB buffer taken once from the host memory model.
 
 
-pub const LAST_N: usize = 16;
-pub const TRACE_N: usize = 64;
-const INFL_N: usize = 32;
+// the command trace's tables; without `cmdtrace` they have no entries (and the hooks that fill them are not compiled)
+pub const LAST_N: usize = if cfg!(feature = "cmdtrace") { 16 } else { 0 };
+pub const TRACE_N: usize = if cfg!(feature = "cmdtrace") { 64 } else { 0 };
+const INFL_N: usize = if cfg!(feature = "cmdtrace") { 32 } else { 0 };
 const HIST_N: usize = 8;
 const ALIAS_N: usize = 4;
 const ALIAS_NAME: usize = 12;
@@ -239,6 +242,7 @@ pub enum Res {
 }
 
 impl Res {
+    #[cfg_attr(not(feature = "cmdtrace"), allow(dead_code))] // the trace filter (only the trace hooks record)
     fn ok(&self) -> bool {
         match self {
             Res::Io(s) => *s == Status::Success,
@@ -261,6 +265,23 @@ pub struct CmdRec {
     pub t_submit: u64,
     pub t_done: u64,
     pub res: Res,
+    /// When each [`CmdPhase`] was reached, in ns after `t_submit` ([`PHASE_NONE`]: not reached, or not timed for this command).
+    pub phases: [u32; PHASES],
+}
+
+pub use crate::fw::CmdPhase;
+/// Phases a record times: [`CmdPhase`] start, data in, media, data out.
+pub const PHASES: usize = 4;
+/// A phase not reached.
+pub const PHASE_NONE: u32 = u32::MAX;
+const PHASE_NAMES: [&str; PHASES] = ["start", "in", "media", "out"];
+
+impl CmdRec {
+    /// When phase `p` was reached, in ns after submission.
+    #[must_use]
+    pub fn phase_ns(&self, p: CmdPhase) -> Option<u32> {
+        Some(self.phases[p as usize]).filter(|&t| t != PHASE_NONE)
+    }
 }
 
 struct Name([u8; 24], usize);
@@ -324,7 +345,11 @@ impl<const N: usize> Ring<N> {
     const fn new() -> Self {
         Ring { buf: [None; N], next: 0, total: 0 }
     }
+    #[cfg_attr(not(feature = "cmdtrace"), allow(dead_code))] // only the trace hooks record
     fn push(&mut self, r: CmdRec) {
+        if N == 0 {
+            return;
+        }
         self.buf[self.next] = Some(r);
         self.next = (self.next + 1) % N;
         self.total += 1;
@@ -354,6 +379,7 @@ struct Filter {
 }
 
 impl Filter {
+    #[cfg_attr(not(feature = "cmdtrace"), allow(dead_code))] // only the trace hooks record
     fn keep(&self, r: &CmdRec) -> bool {
         if self.errors_only && r.res.ok() {
             return false;
@@ -406,6 +432,8 @@ pub struct ShellState {
     last: RefCell<Ring<LAST_N>>,
     trace: RefCell<Ring<TRACE_N>>,
     trace_on: Cell<bool>,
+    /// The command trace records at all (`trace record on|off`).
+    record: Cell<bool>,
     filter: Cell<Filter>,
     hist: RefCell<History>,
     alias: RefCell<[Alias; ALIAS_N]>,
@@ -446,6 +474,7 @@ impl ShellState {
             last: RefCell::new(Ring::new()),
             trace: RefCell::new(Ring::new()),
             trace_on: Cell::new(false),
+            record: Cell::new(true),
             filter: Cell::new(Filter::default()),
             hist: RefCell::new(History { lines: [[0; SHELL_LINE_MAX]; HIST_N], lens: [0; HIST_N], next: 0, total: 0 }),
             alias: RefCell::new([Alias::EMPTY; ALIAS_N]),
@@ -465,38 +494,6 @@ impl ShellState {
 // ---- hooks (called from fw.rs / admin.rs) ---------------------------------------------------------------------------------------
 
 impl Ssd {
-    pub(crate) fn ext_cmd_start(&self, sqe: &Sqe) {
-        let rec = CmdRec { kind: Kind::Io(sqe.op), nsid: sqe.nsid, qid: sqe.qid, cid: sqe.cid, lba: sqe.lba, n: sqe.nblocks, t_submit: sqe.submit_ns, t_done: 0, res: Res::Pending };
-        let mut t = self.shell.infl.borrow_mut();
-        match t.iter_mut().find(|s| s.is_none()) {
-            Some(s) => *s = Some(rec),
-            None => self.shell.infl_lost.set(self.shell.infl_lost.get() + 1),
-        }
-    }
-
-    pub(crate) fn ext_cmd_done(&self, sqe: &Sqe, status: Status, now: u64) {
-        {
-            let mut t = self.shell.infl.borrow_mut();
-            if let Some(s) = t.iter_mut().find(|s| s.is_some_and(|r| r.qid == sqe.qid && r.cid == sqe.cid && r.t_submit == sqe.submit_ns)) {
-                *s = None;
-            }
-        }
-        trace!("cmd q{} c{} lba {} n {} lat {} ns ok {}", sqe.qid, sqe.cid, sqe.lba, sqe.nblocks, now.saturating_sub(sqe.submit_ns), status == Status::Success);
-        self.ext_record(CmdRec { kind: Kind::Io(sqe.op), nsid: sqe.nsid, qid: sqe.qid, cid: sqe.cid, lba: sqe.lba, n: sqe.nblocks, t_submit: sqe.submit_ns, t_done: now, res: Res::Io(status) });
-    }
-
-    pub(crate) fn ext_admin_done(&self, cmd: &AdminCmd, status: NvmeStatus) {
-        self.ext_record(CmdRec { kind: Kind::Admin(cmd.opcode), nsid: cmd.nsid, qid: 0, cid: cmd.cid, lba: u64::from(cmd.cdw10), n: cmd.cdw11, t_submit: cmd.submit_ns, t_done: now_ns(), res: Res::Admin(status) });
-    }
-
-    fn ext_record(&self, r: CmdRec) {
-        let e = &self.shell;
-        e.last.borrow_mut().push(r);
-        if e.trace_on.get() && e.filter.get().keep(&r) {
-            e.trace.borrow_mut().push(r);
-        }
-    }
-
     /// Extra completion delay from `inject delay` (counts down).
     pub(crate) fn ext_delay_ns(&self) -> u64 {
         let (ns, left) = self.shell.delay.get();
@@ -507,6 +504,73 @@ impl Ssd {
         self.shell.delayed.set(self.shell.delayed.get() + 1);
         ns
     }
+}
+
+// ---- command trace hooks (feature `cmdtrace`; stubs in fw.rs without it) ---------------------------------------------------------
+
+#[cfg(feature = "cmdtrace")]
+impl Ssd {
+    pub(crate) fn ext_cmd_start(&self, sqe: &Sqe) {
+        if !self.shell.record.get() {
+            return;
+        }
+        let mut phases = [PHASE_NONE; PHASES];
+        phases[CmdPhase::Start as usize] = Self::phase_off(sqe.submit_ns);
+        let rec = CmdRec { kind: Kind::Io(sqe.op), nsid: sqe.nsid, qid: sqe.qid, cid: sqe.cid, lba: sqe.lba, n: sqe.nblocks, t_submit: sqe.submit_ns, t_done: 0, res: Res::Pending, phases };
+        let mut t = self.shell.infl.borrow_mut();
+        match t.iter_mut().find(|s| s.is_none()) {
+            Some(s) => *s = Some(rec),
+            None => self.shell.infl_lost.set(self.shell.infl_lost.get() + 1),
+        }
+    }
+
+    /// ns from `submit` to now, saturated below [`PHASE_NONE`].
+    fn phase_off(submit: u64) -> u32 {
+        now_ns().saturating_sub(submit).min(u64::from(PHASE_NONE - 1)) as u32
+    }
+
+    /// The in-flight record of `sqe`.
+    fn infl_of<'a>(t: &'a mut [Option<CmdRec>; INFL_N], sqe: &Sqe) -> Option<&'a mut Option<CmdRec>> {
+        t.iter_mut().find(|s| s.is_some_and(|r| r.qid == sqe.qid && r.cid == sqe.cid && r.t_submit == sqe.submit_ns))
+    }
+
+    /// `sqe` reached phase `p`.
+    pub(crate) fn ext_phase(&self, sqe: &Sqe, p: CmdPhase) {
+        if !self.shell.record.get() {
+            return;
+        }
+        if let Some(Some(r)) = Self::infl_of(&mut self.shell.infl.borrow_mut(), sqe) {
+            r.phases[p as usize] = Self::phase_off(sqe.submit_ns);
+        }
+    }
+
+    pub(crate) fn ext_cmd_done(&self, sqe: &Sqe, status: Status, now: u64) {
+        if !self.shell.record.get() {
+            return;
+        }
+        // its phases, from the in-flight record (none if the table was full when it started)
+        let phases = Self::infl_of(&mut self.shell.infl.borrow_mut(), sqe).and_then(Option::take).map_or([PHASE_NONE; PHASES], |r| r.phases);
+        trace!("cmd q{} c{} lba {} n {} lat {} ns ok {}", sqe.qid, sqe.cid, sqe.lba, sqe.nblocks, now.saturating_sub(sqe.submit_ns), status == Status::Success);
+        self.ext_record(CmdRec { kind: Kind::Io(sqe.op), nsid: sqe.nsid, qid: sqe.qid, cid: sqe.cid, lba: sqe.lba, n: sqe.nblocks, t_submit: sqe.submit_ns, t_done: now, res: Res::Io(status), phases });
+    }
+
+    pub(crate) fn ext_admin_done(&self, cmd: &AdminCmd, status: NvmeStatus) {
+        if !self.shell.record.get() {
+            return;
+        }
+        self.ext_record(CmdRec { kind: Kind::Admin(cmd.opcode), nsid: cmd.nsid, qid: 0, cid: cmd.cid, lba: u64::from(cmd.cdw10), n: cmd.cdw11, t_submit: cmd.submit_ns, t_done: now_ns(), res: Res::Admin(status), phases: [PHASE_NONE; PHASES] });
+    }
+
+    fn ext_record(&self, r: CmdRec) {
+        let e = &self.shell;
+        e.last.borrow_mut().push(r);
+        if e.trace_on.get() && e.filter.get().keep(&r) {
+            e.trace.borrow_mut().push(r);
+        }
+    }
+}
+
+impl Ssd {
 
     // ---- line editor support -------------------------------------------------------------------------------------------
 
@@ -1193,10 +1257,17 @@ impl Ssd {
             w!(o, "q{:<3} c{:<5} {:<12} ns {} lba {} n {}", r.qid, r.cid, n.as_str(), r.nsid, r.lba, r.n);
         }
         match r.res {
-            Res::Io(s) => w!(o, "  {s}  {}us\n", (r.t_done - r.t_submit) / 1000),
-            Res::Admin(s) => w!(o, "  {s}  {}us\n", (r.t_done - r.t_submit) / 1000),
-            Res::Pending => w!(o, "  running {}us\n", now.saturating_sub(r.t_submit) / 1000),
+            Res::Io(s) => w!(o, "  {s}  {}us", (r.t_done - r.t_submit) / 1000),
+            Res::Admin(s) => w!(o, "  {s}  {}us", (r.t_done - r.t_submit) / 1000),
+            Res::Pending => w!(o, "  running {}us", now.saturating_sub(r.t_submit) / 1000),
         }
+        // the phases reached, after submission (in us, one decimal)
+        let mut first = true;
+        for (name, &t) in PHASE_NAMES.iter().zip(&r.phases).filter(|(_, &t)| t != PHASE_NONE) {
+            w!(o, "{}{name} +{}.{}", if first { "  [" } else { " " }, t / 1000, t % 1000 / 100);
+            first = false;
+        }
+        o.push_str(if first { "\n" } else { "]\n" });
     }
 
     fn sh_cmds(&self, o: &mut ShellOut) {
@@ -1224,8 +1295,15 @@ impl Ssd {
         w!(o, "{shown} of {} kept ({} seen), newest first\n", r.len(), r.total);
     }
 
+    /// The last `n` completed commands, newest first (the `lastcmd` ring; empty without `cmdtrace` or with `trace record off`).
+    #[cfg(feature = "host")]
+    pub fn cmd_log(&self, n: usize) -> Vec<CmdRec> {
+        let r = self.shell.last.borrow();
+        (0..n).map_while(|b| r.get(b).map(|x| x.1)).collect()
+    }
+
     fn sh_lastcmd(&self, a: &[&str], o: &mut ShellOut) {
-        let n = a.first().and_then(|s| s.parse::<usize>().ok()).unwrap_or(8).min(LAST_N);
+        let n = a.first().and_then(|s| s.parse::<usize>().ok()).unwrap_or(8).min(self.shell.last.borrow().buf.len());
         self.dump_ring(&self.shell.last, n, 0, o);
     }
 
@@ -1268,12 +1346,27 @@ impl Ssd {
                 e.trace.borrow_mut().clear();
                 o.push_str("trace ring cleared\n");
             }
+            Some("record") if cfg!(feature = "cmdtrace") => match a.get(1).copied() {
+                Some("on") => {
+                    e.record.set(true);
+                    o.push_str("command records on\n");
+                }
+                Some("off") => {
+                    // the hooks return at once; what is in flight is forgotten (its completion would find no record)
+                    e.record.set(false);
+                    e.infl.borrow_mut().fill(None);
+                    o.push_str("command records off (cmds, lastcmd and trace stop; one flag test per command)\n");
+                }
+                None => w!(o, "command records {}\n", if e.record.get() { "on" } else { "off" }),
+                Some(_) => o.push_str("usage: trace record [on|off]\n"),
+            },
+            _ if !cfg!(feature = "cmdtrace") => o.push_str("command tracing is compiled out (feature `cmdtrace`)\n"),
             Some("dump") => {
                 let n = a.get(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(20).min(30);
                 let skip = a.get(2).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
                 self.dump_ring(&e.trace, n, skip, o);
             }
-            _ => o.push_str("usage: trace on [err] [op=x] [q=n] [ns=n] | off | filter | dump [n] [skip] | clear\n"),
+            _ => o.push_str("usage: trace on [err] [op=x] [q=n] [ns=n] | off | filter | dump [n] [skip] | clear | record [on|off]\n"),
         }
     }
 
@@ -3648,7 +3741,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("setfeat", "<fid|name> <value> [save]: Set Features; `save` sets the Save bit and writes the saved value to NOR now"),
     ("cmds", "commands in flight"),
     ("lastcmd", "[n]: the last completed commands (I/O and admin)"),
-    ("trace", "on [err] [op=x] [q=n] [ns=n] | off | filter | dump [n] [skip] | clear"),
+    ("trace", "on [err] [op=x] [q=n] [ns=n] | off | filter | dump [n] [skip] | clear | record [on|off]: command records with phase times"),
     ("read", "<nsid> <lba> [n]: read blocks, show the first 64 bytes"),
     ("write", "<nsid> <lba> <hexbyte|inc|rand> [n] confirm"),
     ("hexdump", "[offset] [len]: the buffer of the last read"),

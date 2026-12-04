@@ -179,6 +179,7 @@ impl Ssd {
                 Err(s) => status = s,
             }
         }
+        self.ext_phase(sqe, crate::fw::CmdPhase::Media);
         (status, ready)
     }
 
@@ -197,6 +198,7 @@ impl Ssd {
         if self.dma.transfer(DMA_CH_H2D, &descs).await.is_err() {
             return (Status::DmaError, 0);
         }
+        self.ext_phase(sqe, crate::fw::CmdPhase::DataIn);
         let now = now_ns();
         let (mut ready, mut status, mut differ) = (now, Status::Success, false);
         let mut tmp = self.fw.page_take();
@@ -211,6 +213,7 @@ impl Ssd {
             }
         }
         self.fw.page_give(tmp);
+        self.ext_phase(sqe, crate::fw::CmdPhase::Media);
         if status == Status::Success && differ {
             status = Status::Other(NvmeStatus::COMPARE_FAILURE);
         }
