@@ -607,21 +607,25 @@ impl NvmeCtl {
         self.format_busy.get() || self.fmt_shared.get() > 0
     }
 
+    /// Record a failed I/O command in the Error Information log.
     fn log_error(&self, sqe: &Sqe, status: Status) {
+        self.push_error(sqe.qid, sqe.cid, status.to_nvme(), sqe.lba, sqe.nsid);
+    }
+
+    /// Record a failed admin command (SQ 0; no LBA).
+    fn log_admin_error(&self, cmd: &AdminCmd, status: NvmeStatus) {
+        self.push_error(0, cmd.cid, status, 0, cmd.nsid);
+    }
+
+    /// Append an entry to the Error Information log (the oldest of 64 is dropped) and count it.
+    fn push_error(&self, sqid: u16, cid: u16, status: NvmeStatus, lba: u64, nsid: u32) {
         let n = self.err_count.get() + 1;
         self.err_count.set(n);
         let mut l = self.err_log.borrow_mut();
         if l.len() >= 64 {
             l.remove(0);
         }
-        l.push(ErrorLogEntry {
-            error_count: n,
-            sqid: sqe.qid,
-            cid: sqe.cid,
-            status_field: status.to_nvme().field(),
-            lba: sqe.lba,
-            nsid: sqe.nsid,
-        });
+        l.push(ErrorLogEntry { error_count: n, sqid, cid, status_field: status.field(), lba, nsid });
     }
 }
 
@@ -773,6 +777,10 @@ impl Ssd {
             debug!("admin opcode {} ok", cmd.opcode);
         } else {
             warn!("admin opcode {} failed: sct {} sc {} dnr {}", cmd.opcode, status.sct, status.sc, status.dnr);
+            // as for I/O, a command turned away because a sanitize is running is not an error of its own
+            if status != NvmeStatus::SANITIZE_IN_PROGRESS {
+                self.nvme.log_admin_error(&cmd, status);
+            }
         }
         #[cfg(feature = "pel")]
         if status.is_success() {
@@ -1646,7 +1654,10 @@ impl Ssd {
         let keep = entries.len().saturating_sub(64);
         entries.drain(..keep);
         self.nvme.err_count.set(count);
-        *self.nvme.err_log.borrow_mut() = entries;
+        // into the log's own buffer: it keeps the room for 64 entries, so logging an error never allocates
+        let mut l = self.nvme.err_log.borrow_mut();
+        l.clear();
+        l.extend_from_slice(&entries);
     }
 
     pub(crate) fn nvme_account_io(&self, sqe: &Sqe, status: Status) {

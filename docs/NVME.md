@@ -117,7 +117,8 @@ addition: a constant in `nvme.rs`, a builder/parser pair, one match arm in
 * **Sanitize during power loss** is not modelled: the media is erased up front
   and only the *timing* (progress, rejection window) is simulated, so a power
   cycle mid-sanitize reports "completed". NDAS and AUSE are accepted and ignored.
-* **Error log** records only failed I/O commands (not failed admin commands).
+* **Error log** records every failed I/O and admin command (admin entries: SQ 0, the command's CID and NSID, LBA 0), except
+  commands bounced with *Sanitize In Progress*. No parameter error location is filled in.
 * **Temperature** is a model (idle + self-heating per command in flight) with
   an override hook, `nvme_set_temperature`.
 * **Numbers**: Data Units are 512 B × 1000 rounded up per read; Percentage

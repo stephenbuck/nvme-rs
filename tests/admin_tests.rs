@@ -80,7 +80,7 @@ fn identify_wire_format() {
     assert_eq!(le_u32(&c, 80), VER_2_4); // VER 2.4.0
     assert_eq!(c[111], 1); // CNTRLTYPE: I/O controller
     assert_eq!(c[261], if cfg!(feature = "pel") { 0x1E } else { 0x0E }); // LPA: commands & effects log, LPO, telemetry, (persistent event log)
-    assert_eq!(le_u32(&c, 328), 0x2); // SANICAP: block erase only
+    assert_eq!(le_u32(&c, 328), if cfg!(feature = "crypto-erase") { 0x3 } else { 0x2 }); // SANICAP: block erase (and crypto erase)
     assert_eq!(c[259], AERL);
     assert_eq!(c[262], ELPE);
     assert_eq!(c[512], 0x66); // SQES: 64-byte entries
@@ -169,7 +169,7 @@ fn identify_controller() {
         assert_eq!(id.fr, "0.2.0");
         assert_eq!(id.ver, VER_2_4);
         assert_eq!(id.cntrltype, CNTRLTYPE_IO);
-        assert_eq!(id.sanicap, SANICAP_BES);
+        assert_eq!(id.sanicap, SANICAP_BES | if cfg!(feature = "crypto-erase") { SANICAP_CES } else { 0 });
         assert_eq!(id.lpa & 0x6, 0x6);
         assert_eq!(1usize << id.mdts, MAX_XFER_BLOCKS); // MDTS in 4 KiB units
         assert_eq!(id.oacs & 0x2, 0x2); // Format NVM supported
@@ -231,6 +231,35 @@ fn identify_bad_requests() {
         assert!(ssd.dma.stats.borrow().errors >= 1);
         // the controller is still healthy
         assert!(ssd.identify_controller().await.is_ok());
+    });
+}
+
+#[test]
+fn error_log_records_failed_admin_commands() {
+    let ssd = Ssd::new();
+    let buf = ssd.host_alloc(4096);
+    let hb = ssd.host_alloc(PAGE_SIZE);
+    run(&ssd, async {
+        // an unknown CNS: an entry on SQ 0 with the command's id and namespace, no LBA
+        let c = ssd.admin(AdminCmd::identify(0x30, 7, buf)).await;
+        assert_eq!(c.status, NvmeStatus::INVALID_FIELD);
+        let log = ssd.error_log(false).await.unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!((log[0].error_count, log[0].sqid, log[0].cid, log[0].lba, log[0].nsid), (1, 0, c.cid, 0, 7));
+        assert_eq!(log[0].status_field, NvmeStatus::INVALID_FIELD.field());
+
+        // an unknown opcode, then a failed I/O: one sequence of error counts, newest first
+        let c2 = ssd.admin(AdminCmd { opcode: 0x7F, ..Default::default() }).await;
+        assert_eq!(c2.status, NvmeStatus::INVALID_OPCODE);
+        assert_eq!(ssd.execute_on(1, Op::Read, LOGICAL_BLOCKS as u64, 1, hb).await.unwrap().status, Status::InvalidField);
+        let log = ssd.error_log(false).await.unwrap();
+        assert_eq!(log.iter().map(|e| (e.error_count, e.sqid)).collect::<Vec<_>>(), [(3, 1), (2, 0), (1, 0)]);
+        assert_eq!((log[1].cid, log[1].status_field), (c2.cid, NvmeStatus::INVALID_OPCODE.field()));
+
+        // a successful admin command adds nothing, and SMART counts every entry
+        assert!(ssd.identify_controller().await.is_ok());
+        assert_eq!(ssd.error_log(false).await.unwrap().len(), 3);
+        assert_eq!(ssd.smart_log(false).await.unwrap().error_log_entries, 3);
     });
 }
 
@@ -940,7 +969,9 @@ fn sanitize_block_erase() {
 
         // 1) unsupported actions and bad fields
         // (Exit Failure Mode is a successful no-op from 2.0: see `sanitize_exit_failure_by_version`.)
-        for act in [SANACT_OVERWRITE, SANACT_CRYPTO_ERASE, 0, 6] {
+        // (Crypto Erase is supported with `crypto-erase`: tests/encryption_tests.rs)
+        let unsupported: &[u8] = if cfg!(feature = "crypto-erase") { &[SANACT_OVERWRITE, 0, 6] } else { &[SANACT_OVERWRITE, SANACT_CRYPTO_ERASE, 0, 6] };
+        for &act in unsupported {
             let c = ssd.admin(AdminCmd::sanitize(act, false, false)).await;
             assert_eq!(c.status, NvmeStatus::INVALID_FIELD, "SANACT {act}");
         }
@@ -966,7 +997,10 @@ fn sanitize_block_erase() {
         // ... but queries still work, and bounced commands are not errors
         assert!(ssd.identify_controller().await.is_ok());
         assert!(ssd.smart_log(true).await.unwrap().host_read_cmds <= 100);
-        assert!(ssd.error_log(true).await.unwrap().is_empty());
+        // (the log holds only step 1's refused actions, which are admin errors)
+        let log = ssd.error_log(true).await.unwrap();
+        assert_eq!(log.len(), unsupported.len());
+        assert!(log.iter().all(|e| e.sqid == 0 && e.status_field == NvmeStatus::INVALID_FIELD.field()));
 
         // 4) progress is monotonic and finishes
         let mut last = 0u16;
