@@ -6,6 +6,7 @@ All of these are on by default.  Turn them off with `default-features = false` a
 |---|---|---|
 | `arb` | weighted round robin with urgent class, arbitration burst, dispatch log (`src/features/arb.rs`) | **compiled out**: plain round robin, one command per turn; CAP.AMS bit 17 clear, CC.AMS must be 0 |
 | `vendor` | vendor opcodes C0h-FFh / 80h-FFh, log pages, features, incl. the OTP / RoT admin commands (`src/cmdset/vendor/real.rs`) | **compiled out**: stand-in returns Invalid Opcode / Field / Log Page |
+| `cs-wasm` | the WebAssembly program type of Computational Storage (`docs/WASM.md`: the `wasmi` interpreter, a WASI subset); implies `cs` | the `wasmi` dependency is not built; Load Program of type F0h is Invalid Program Type; the Program Types log lists what is built |
 | `cs-ebpf` | the eBPF program type of Computational Storage; implies `cs` | the interpreter is **compiled out**; only the 4 built-in device programs exist and Load Program is Invalid Program Type; the Program Types log lists what is built |
 | `kv` | Key Value command set: NSID 4, FID 20h, `src/cmdset/kv/real.rs` | module replaced by a stub; the namespace, feature id and commands do not exist |
 | `cs` | Computational Storage: NSID 2 (Compute), NSID 3 (SLM), Load Program, Program Activation, Memory Range Set Management, program / range log pages, Execute Program (eBPF) | absent at run time (see below) |
@@ -57,11 +58,11 @@ the stand-ins live next to the real code (`kv/stub.rs`, `zns/stub.rs`, `vendor/s
 
 | compiled out | switched off at run time only |
 |---|---|
-| `shell`, `uart`, `usb`, `telnet`, `sgl`, `tcp`, `rdma`, `smbus`, `kv`, `fdp`, `arb`, `vendor`, `cs`, `cs-ebpf`, `zns`, `tcg`, `mctp`, `selftest`, `telemetry`, `lockdown`, `virt` (virtual functions, SR-IOV), `migration`, `sanitize` (handler, log page, shell command; the small busy-state check stays), `pciem`, `pcie`, `hmb`, `cmb`, `rsv`, `otp`, `rot`, `encryption`, `crypto-erase`, `opal-random`, `opal-mbr`, `opal-datastore`, `opal-sum`, `opal-sessions`, `nswp`, `hbs`, `pel`, `ratelimit`, `keepalive`, `directives`, `streams` (the Streams directive inside `directives`), `coalescing` (interrupt coalescing: completions are posted at once), `led` (activity and status LEDs) | the rest of the optional NVMe features (`nsmgmt`, `format`, `firmware`, `dbbuf`, `lbastatus`, `timestamp`, ...) |
+| `shell`, `uart`, `usb`, `telnet`, `sgl`, `tcp`, `rdma`, `smbus`, `kv`, `fdp`, `arb`, `vendor`, `cs`, `cs-ebpf`, `cs-wasm`, `zns`, `tcg`, `mctp`, `selftest`, `telemetry`, `lockdown`, `virt` (virtual functions, SR-IOV), `migration`, `sanitize` (handler, log page, shell command; the small busy-state check stays), `pciem`, `pcie`, `hmb`, `cmb`, `rsv`, `otp`, `rot`, `encryption`, `crypto-erase`, `opal-random`, `opal-mbr`, `opal-datastore`, `opal-sum`, `opal-sessions`, `nswp`, `hbs`, `pel`, `ratelimit`, `keepalive`, `directives`, `streams` (the Streams directive inside `directives`), `coalescing` (interrupt coalescing: completions are posted at once), `led` (activity and status LEDs) | the rest of the optional NVMe features (`nsmgmt`, `format`, `firmware`, `dbbuf`, `lbastatus`, `timestamp`, ...) |
 
 Two shared helpers used to live inside a feature's module and were moved out so that feature can go: the DMA helpers (`dma_in`,
 `dma_out`, the extra-namespace dispatcher `do_ext`) are in `src/cmdset/nvm/iohelp.rs`, and the controller id list type is
-`subsystem::CtrlIds`.  `smbus` implies `mctp`; `cs-ebpf` implies `cs`; `cmb` and `pmr` imply `pcie`; `rot` implies `otp`; `crypto-erase` and `cipher-null` imply `encryption`; the `opal-*` features imply `tcg`; `fused` implies `compare`;
+`subsystem::CtrlIds`.  `smbus` implies `mctp`; `cs-ebpf` and `cs-wasm` imply `cs`; `cmb` and `pmr` imply `pcie`; `rot` implies `otp`; `crypto-erase` and `cipher-null` imply `encryption`; the `opal-*` features imply `tcg`; `fused` implies `compare`;
 `uart`, `usb`, `telnet` imply `shell`; `streams` implies `directives`; `tcp` and `rdma` imply `keepalive` (fabrics require Keep Alive); `pciem` implies `std`, `tcp`, `host`.  A sweep that builds the crate with each default feature off in turn shows no
 other hard dependency (all 54 build), but a few features are useless without a partner (`virt` without `pcie` has no SR-IOV config space on the bus).
 

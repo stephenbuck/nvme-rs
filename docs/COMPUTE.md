@@ -58,7 +58,7 @@ types, sizes, buffer, then state (in use, not activated, ...).
   `0` CRC-32 (IEEE) of the mapped bytes, `1` count of bytes equal to CPARAM1,
   `2` fill the ranges with the byte CPARAM1 (returns the byte count), `3` sum of
   the little-endian dwords (64-bit accumulator).
-* **4..7 are downloadable**: type **01h = eBPF** (`docs/EBPF.md`, feature `cs-ebpf`).
+* **4..7 are downloadable**: type **01h = eBPF** (`docs/EBPF.md`, feature `cs-ebpf`) and type **F0h = WebAssembly** (vendor specific; `docs/WASM.md`, feature `cs-wasm`: wasmi, with a WASI subset).
   Images are verified when the last piece arrives (opcodes, registers, jump
   targets, helpers); a bad image is rejected with Invalid Program Data and the
   index is empty again.  On entry R1 points at the context: memory pointer and

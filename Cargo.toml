@@ -42,13 +42,13 @@ target-rp2350 = ["defmt", "executor", "embedded-storage", "embassy-usb", "nor-me
 # `default` = `full`: every optional capability.  Features are additive, so to pick a smaller set turn the defaults off and name a profile:
 #   default-features = false, features = ["minimal"]      (or "enterprise", or your own list from docs/FEATURES.md)
 # `full`: everything below that is on by default.
-full = ["embedded-storage", "embedded-hal-async", "embedded-io", "embassy-usb", "pi", "kv", "cs", "zns", "zns-die-map", "tcg", "mctp", "smbus", "shell", "cmdtrace", "log-text", "uart", "sgl", "tcp", "pcie", "hmb", "cmb", "pmr", "rdma", "rsv", "otp", "rot", "nswp", "hbs", "pel", "nsmgmt", "format", "firmware", "sanitize", "selftest", "directives", "streams", "dbbuf", "virt", "migration", "lockdown", "lbastatus", "telemetry", "timestamp", "keepalive", "hctm", "apst", "ratelimit", "compare", "write-uncorrectable", "dsm", "write-zeroes", "verify", "copy", "fused", "errrec", "idlists", "logpages", "fdp", "arb", "vendor", "cs-ebpf", "coalescing", "led", "encryption", "crypto-erase", "opal-random", "opal-mbr", "opal-datastore", "opal-sum", "opal-sessions"]
+full = ["embedded-storage", "embedded-hal-async", "embedded-io", "embassy-usb", "pi", "kv", "cs", "zns", "zns-die-map", "tcg", "mctp", "smbus", "shell", "cmdtrace", "log-text", "uart", "sgl", "tcp", "pcie", "hmb", "cmb", "pmr", "rdma", "rsv", "otp", "rot", "nswp", "hbs", "pel", "nsmgmt", "format", "firmware", "sanitize", "selftest", "directives", "streams", "dbbuf", "virt", "migration", "lockdown", "lbastatus", "telemetry", "timestamp", "keepalive", "hctm", "apst", "ratelimit", "compare", "write-uncorrectable", "dsm", "write-zeroes", "verify", "copy", "fused", "errrec", "idlists", "logpages", "fdp", "arb", "vendor", "cs-ebpf", "coalescing", "led", "encryption", "crypto-erase", "opal-random", "opal-mbr", "opal-datastore", "opal-sum", "opal-sessions", "cs-wasm"]
 default = ["full"]
 # `minimal`: a PCIe NVMe SSD with the basics: Identify, I/O queues, Format, firmware download / commit, Trim, Write Zeroes, timestamp, keep alive,
 # and the UART console.  No fabrics, management, security, virtualization, computational storage, zoned or key-value namespaces.
 minimal = ["pcie", "timestamp", "keepalive", "format", "firmware", "dsm", "write-zeroes", "shell", "cmdtrace", "uart", "coalescing", "led"]
 # `enterprise`: `full` without the client features (Host Memory Buffer, autonomous power state transitions, host controlled thermal management).
-enterprise = ["pi", "kv", "cs", "zns", "zns-die-map", "tcg", "mctp", "smbus", "shell", "cmdtrace", "log-text", "uart", "sgl", "tcp", "pcie", "cmb", "pmr", "rdma", "rsv", "otp", "rot", "nswp", "hbs", "pel", "nsmgmt", "format", "firmware", "sanitize", "selftest", "directives", "streams", "dbbuf", "virt", "migration", "lockdown", "lbastatus", "telemetry", "timestamp", "keepalive", "ratelimit", "compare", "write-uncorrectable", "dsm", "write-zeroes", "verify", "copy", "fused", "errrec", "idlists", "logpages", "fdp", "arb", "vendor", "cs-ebpf", "coalescing", "led", "encryption", "crypto-erase", "opal-random", "opal-mbr", "opal-datastore", "opal-sum", "opal-sessions"]
+enterprise = ["pi", "kv", "cs", "zns", "zns-die-map", "tcg", "mctp", "smbus", "shell", "cmdtrace", "log-text", "uart", "sgl", "tcp", "pcie", "cmb", "pmr", "rdma", "rsv", "otp", "rot", "nswp", "hbs", "pel", "nsmgmt", "format", "firmware", "sanitize", "selftest", "directives", "streams", "dbbuf", "virt", "migration", "lockdown", "lbastatus", "telemetry", "timestamp", "keepalive", "ratelimit", "compare", "write-uncorrectable", "dsm", "write-zeroes", "verify", "copy", "fused", "errrec", "idlists", "logpages", "fdp", "arb", "vendor", "cs-ebpf", "coalescing", "led", "encryption", "crypto-erase", "opal-random", "opal-mbr", "opal-datastore", "opal-sum", "opal-sessions", "cs-wasm"]
 # Weighted round robin with urgent priority class, arbitration burst, dispatch log (src/features/arb.rs, CAP.AMS bit 17).  Off: plain round robin,
 # one command per turn; the FID 01h value is stored and ignored.
 arb = []
@@ -81,6 +81,9 @@ cs = []
 # The eBPF program type of Computational Storage (docs/EBPF.md): the verifier and interpreter in src/cmdset/cs/ebpf.rs.  Needs `cs`; off, only the
 # built-in device programs exist and Load Program is Invalid Program Type.
 cs-ebpf = ["cs"]
+# The WebAssembly program type of Computational Storage (docs/WASM.md): modules run by the `wasmi` interpreter (no_std) in
+# src/cmdset/cs/wasm.rs, with a WASI subset and the memory ranges as host functions.  Needs `cs`; PTYPE F0h (vendor specific).
+cs-wasm = ["cs", "dep:wasmi"]
 # NVMe Zoned Namespace command set (NSID 5; Zone Append, Zone Management Send / Receive; src/cmdset/zns/real.rs).  Off: the
 # namespace and its commands are absent at run time.
 zns = []
@@ -251,6 +254,7 @@ embedded-io = ["shell", "dep:embedded-io-async"]
 embassy-usb = ["usb", "dep:embassy-usb"]
 
 [dependencies]
+wasmi = { version = "2.0.5", default-features = false, features = ["validate"], optional = true }
 redb = { version = "5", default-features = false, optional = true }
 embassy-time = { version = "0.5", features = ["tick-hz-1_000_000"] }
 embassy-sync = "0.8"
@@ -336,6 +340,7 @@ required-features = ["sim"]
 # Test-only: RustCrypto's LMS as an independent check of src/crypto/rot.rs (tests/lms_interop_tests.rs).  Not a firmware dependency: the
 # release candidate needs `getrandom` and does not build for the boards.
 [dev-dependencies]
+wat = "1"
 lms-signature = "=0.1.0-rc.2"
 signature = "3.0.0-rc.10"
 getrandom = { version = "0.4", features = ["sys_rng"] }
@@ -355,6 +360,11 @@ required-features = ["sim"]
 name = "admin_tests"
 path = "tests/admin_tests.rs"
 required-features = ["sim", "full"]
+
+[[test]]
+name = "wasm_tests"
+path = "tests/wasm_tests.rs"
+required-features = ["sim", "cs-wasm"]
 
 [[test]]
 name = "compute_tests"

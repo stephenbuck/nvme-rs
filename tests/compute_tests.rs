@@ -137,7 +137,8 @@ fn log_page_wire_formats() {
     assert_eq!(parse_program_list(&b), v);
 
     let t = build_program_types();
-    assert_eq!(parse_program_types(&t), vec![(PTYPE_EBPF, 0, 1)]);
+    // every compiled-in runtime, eBPF first (WebAssembly too with `cs-wasm`)
+    assert_eq!(parse_program_types(&t), nvme_rs::runtime::RUNTIMES.iter().map(|&(t, info)| (t, 0, info)).collect::<Vec<_>>());
     assert_eq!(t[32], PTYPE_EBPF);
 
     let sets = vec![
@@ -279,7 +280,7 @@ fn log_pages_and_effects() {
             assert_eq!(p.peocc, if i < CP_DEVICE_PROGRAMS { PEOCC_DEVICE } else { PEOCC_EMPTY });
             assert!(!p.act);
         }
-        assert_eq!(ssd.cp_program_types().await.unwrap(), vec![(PTYPE_EBPF, 0, 1)]);
+        assert_eq!(ssd.cp_program_types().await.unwrap(), nvme_rs::runtime::RUNTIMES.iter().map(|&(t, info)| (t, 0, info)).collect::<Vec<_>>());
         // Memory Range Set List holds set 0 even when nothing was created
         assert_eq!(ssd.cp_range_set_list(false).await.unwrap(), vec![(0, vec![])]);
 
@@ -1258,7 +1259,11 @@ mod shared {
 #[test]
 fn programs_run_through_the_runtime_trait() {
     use nvme_rs::runtime::{self, Ebpf, ExecCtx, Loaded, ProgramRuntime, RunFault, RUNTIMES};
-    assert_eq!(RUNTIMES, &[(PTYPE_EBPF, 1)]);
+    assert_eq!(RUNTIMES[0], (PTYPE_EBPF, 1));
+    #[cfg(feature = "cs-wasm")]
+    assert_eq!(RUNTIMES[1..], [(PTYPE_WASM, 1)]);
+    #[cfg(not(feature = "cs-wasm"))]
+    assert_eq!(RUNTIMES.len(), 1);
     assert!(runtime::supported(PTYPE_EBPF) && !runtime::supported(0x7F));
     let img = encode(&sum_bytes());
     assert!(runtime::load(0x7F, &img).is_none(), "no runtime for the type");

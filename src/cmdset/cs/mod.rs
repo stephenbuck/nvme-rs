@@ -20,3 +20,5 @@ pub mod slm;
 pub mod slm;
 #[cfg(feature = "cs-ebpf")]
 pub mod ebpf;
+#[cfg(feature = "cs-wasm")]
+pub mod wasm;

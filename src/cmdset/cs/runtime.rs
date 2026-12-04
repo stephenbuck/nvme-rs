@@ -6,7 +6,7 @@
 //! dispatch functions below), behind its own feature.  The Program Types log and the type check of Load Program follow from
 //! [`RUNTIMES`].
 //!
-//! Compiled in: eBPF (feature `cs-ebpf`, [`Ebpf`]).
+//! Compiled in: eBPF (feature `cs-ebpf`, [`Ebpf`]), WebAssembly (feature `cs-wasm`, [`Wasm`], docs/WASM.md).
 
 use alloc::vec::Vec;
 
@@ -39,6 +39,8 @@ pub enum RunFault {
     BadHelperArg,
     /// The memory behind the ranges failed an access (the SLM backend's fault).
     MemoryFault,
+    /// A trap of the program's own machine (WebAssembly: `unreachable`, an access outside its memory, division by zero).
+    Trap,
 }
 
 impl RunFault {
@@ -50,6 +52,7 @@ impl RunFault {
             RunFault::StepLimit => "program ran past its step limit",
             RunFault::BadHelperArg => "program passed a bad argument to a helper",
             RunFault::MemoryFault => "the local memory failed an access",
+            RunFault::Trap => "program trapped",
         }
     }
 }
@@ -72,6 +75,8 @@ pub struct RunOutcome {
     pub steps: u64,
     /// What the program traced, for `cp_ebpf_trace` / the shell.
     pub trace: Vec<u64>,
+    /// What it wrote to its standard output and error (WASI), for `cp_output` / the shell; empty for the other runtimes.
+    pub output: Vec<u8>,
 }
 
 /// A runtime for one downloadable Program Type.
@@ -97,6 +102,28 @@ mod private {
     pub trait Sealed {}
     #[cfg(feature = "cs-ebpf")]
     impl Sealed for super::Ebpf {}
+    #[cfg(feature = "cs-wasm")]
+    impl Sealed for super::Wasm {}
+}
+
+/// The WebAssembly runtime: modules run by `wasmi` ([`crate::wasm`]).
+#[cfg(feature = "cs-wasm")]
+#[derive(Debug)]
+pub struct Wasm;
+
+#[cfg(feature = "cs-wasm")]
+impl ProgramRuntime for Wasm {
+    const PTYPE: u8 = super::compute::PTYPE_WASM;
+    const TYPE_INFO: u32 = 1; // host interface revision 1 (docs/WASM.md)
+    type Program = super::wasm::WasmProgram;
+
+    fn load(image: &[u8]) -> Option<Self::Program> {
+        super::wasm::load(image)
+    }
+
+    fn run(prog: &Self::Program, mem: &mut dyn Mem, ctx: &ExecCtx<'_>) -> RunOutcome {
+        super::wasm::run(prog, mem, ctx)
+    }
 }
 
 /// The eBPF runtime: the verifier and interpreter of [`crate::ebpf`].
@@ -116,14 +143,14 @@ impl ProgramRuntime for Ebpf {
 
     fn run(prog: &Self::Program, mem: &mut dyn Mem, ctx: &ExecCtx<'_>) -> RunOutcome {
         match crate::ebpf::run(prog, mem, ctx.pdata, ctx.p1, ctx.p2, ctx.time_ns, ctx.max_steps) {
-            Ok(o) => RunOutcome { value: Ok(o.value), steps: o.steps, trace: o.trace },
+            Ok(o) => RunOutcome { value: Ok(o.value), steps: o.steps, trace: o.trace, output: Vec::new() },
             Err(e) => {
                 let fault = match e.fault {
                     crate::ebpf::Fault::OutOfBounds => RunFault::OutOfBounds,
                     crate::ebpf::Fault::StepLimit => RunFault::StepLimit,
                     crate::ebpf::Fault::BadHelperArg => RunFault::BadHelperArg,
                 };
-                RunOutcome { value: Err(fault), steps: e.steps, trace: e.trace }
+                RunOutcome { value: Err(fault), steps: e.steps, trace: e.trace, output: Vec::new() }
             }
         }
     }
@@ -139,12 +166,17 @@ pub enum Loaded {
     /// A verified eBPF program.
     #[cfg(feature = "cs-ebpf")]
     Ebpf(<Ebpf as ProgramRuntime>::Program),
+    /// A validated WebAssembly module.
+    #[cfg(feature = "cs-wasm")]
+    Wasm(<Wasm as ProgramRuntime>::Program),
 }
 
 /// `(PTYPE, type-specific dword)` of every compiled-in runtime, in Program Types log order.
 pub const RUNTIMES: &[(u8, u32)] = &[
     #[cfg(feature = "cs-ebpf")]
     (Ebpf::PTYPE, Ebpf::TYPE_INFO),
+    #[cfg(feature = "cs-wasm")]
+    (Wasm::PTYPE, Wasm::TYPE_INFO),
 ];
 
 /// Is there a runtime for this Program Type?
@@ -159,6 +191,8 @@ pub fn load(ptype: u8, image: &[u8]) -> Option<Loaded> {
     match ptype {
         #[cfg(feature = "cs-ebpf")]
         Ebpf::PTYPE => Ebpf::load(image).map(Loaded::Ebpf),
+        #[cfg(feature = "cs-wasm")]
+        Wasm::PTYPE => Wasm::load(image).map(Loaded::Wasm),
         _ => {
             let _ = image;
             None
@@ -171,6 +205,8 @@ pub fn run(prog: &Loaded, mem: &mut dyn Mem, ctx: &ExecCtx<'_>) -> Option<RunOut
     match prog {
         #[cfg(feature = "cs-ebpf")]
         Loaded::Ebpf(p) => Some(Ebpf::run(p, mem, ctx)),
+        #[cfg(feature = "cs-wasm")]
+        Loaded::Wasm(p) => Some(Wasm::run(p, mem, ctx)),
         Loaded::None => {
             let _ = (mem, ctx);
             None

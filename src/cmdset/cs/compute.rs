@@ -56,6 +56,8 @@ pub trait Mem {
 pub const CS_SPEC_VERSION: u32 = 0x0001_0300;
 /// Program type: eBPF (see [`crate::ebpf`]).
 pub const PTYPE_EBPF: u8 = 0x01;
+/// Program type: WebAssembly (vendor specific; feature `cs-wasm`, docs/WASM.md).
+pub const PTYPE_WASM: u8 = 0xF0;
 
 pub const PEOCC_EMPTY: u8 = 0;
 pub const PEOCC_DOWNLOADABLE: u8 = 1;
@@ -167,7 +169,11 @@ pub struct Parked {
 
 /// The compute engine's VM backend, by name (the shell's `compute`): what runs downloaded programs.  Device-defined programs are native
 /// code in every build.
-pub const ENGINE_BACKEND: &str = if cfg!(feature = "cs-ebpf") {
+pub const ENGINE_BACKEND: &str = if cfg!(all(feature = "cs-ebpf", feature = "cs-wasm")) {
+    "eBPF interpreter (src/cmdset/cs/ebpf.rs) and WebAssembly (wasmi, src/cmdset/cs/wasm.rs), through the ProgramRuntime trait"
+} else if cfg!(feature = "cs-wasm") {
+    "WebAssembly (wasmi, src/cmdset/cs/wasm.rs, through the ProgramRuntime trait)"
+} else if cfg!(feature = "cs-ebpf") {
     "eBPF interpreter (src/cmdset/cs/ebpf.rs, through the ProgramRuntime trait)"
 } else {
     "none: device-defined programs only (feature cs-ebpf is off)"
@@ -196,6 +202,8 @@ pub struct CsState {
     pub stats: Cell<CsStats>,
     /// Values the last downloaded program's run traced (the eBPF `trace` helper).
     pub trace: RefCell<Vec<u64>>,
+    /// What the last downloadable program wrote to its standard output (WebAssembly / WASI).
+    pub output: RefCell<Vec<u8>>,
 }
 
 impl core::fmt::Debug for CsState {
@@ -229,6 +237,7 @@ impl CsState {
             host_buf: Cell::new(None),
             stats: Cell::new(CsStats::default()),
             trace: RefCell::new(Vec::new()),
+            output: RefCell::new(Vec::new()),
         }
     }
 
@@ -1046,6 +1055,7 @@ impl Ssd {
                 match super::runtime::run(&progs[pind].prog, &mut mem, &ctx) {
                     Some(o) => {
                         *self.nvme.cs.trace.borrow_mut() = o.trace;
+                        *self.nvme.cs.output.borrow_mut() = o.output;
                         (o.value.map_err(Some), o.steps)
                     }
                     None => (Err(None), 0), // (an active downloadable program is always loaded)
@@ -1439,6 +1449,11 @@ impl Ssd {
     #[cfg(feature = "cs-ebpf")]
     pub fn cp_ebpf_trace(&self) -> Vec<u64> {
         self.nvme.cs.trace.borrow().clone()
+    }
+
+    /// What the last downloadable program wrote to its standard output and error (WebAssembly / WASI; at most `wasm::OUTPUT_MAX` bytes).
+    pub fn cp_output(&self) -> Vec<u8> {
+        self.nvme.cs.output.borrow().clone()
     }
 
     /// Host Addressable Namespaces log (85h).

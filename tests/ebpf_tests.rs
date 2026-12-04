@@ -505,7 +505,7 @@ fn program_types_log_lists_ebpf() {
     let ssd = Ssd::new();
     run_ssd(&ssd, async {
         let t = ssd.cp_program_types().await.unwrap();
-        assert_eq!(t, vec![(PTYPE_EBPF, 0, 1)]);
+        assert_eq!(t[0], (PTYPE_EBPF, 0, 1), "eBPF first (WebAssembly after it with cs-wasm)");
     });
 }
 
