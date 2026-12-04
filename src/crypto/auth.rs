@@ -66,14 +66,6 @@ pub fn response(host: bool, key: &[u8], challenge: &[u8], seq: u32, tid: u16, ho
     hmac_sha256(key, &m)
 }
 
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    let mut d = (a.len() ^ b.len()) as u32;
-    for i in 0..a.len().max(b.len()) {
-        d |= u32::from(a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0));
-    }
-    d == 0
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     Idle,
@@ -161,7 +153,7 @@ impl AuthSt {
                     return false;
                 }
                 let want = response(true, host_key, &self.c1, self.s1, self.tid, hostnqn, subnqn);
-                if !ct_eq(&want, &d[HDR..HDR + HL]) {
+                if !super::ct_eq(&want, &d[HDR..HDR + HL]) {
                     self.fail(REASON_FAILED);
                     return false;
                 }

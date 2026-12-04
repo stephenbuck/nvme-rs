@@ -94,7 +94,7 @@ impl GcPolicy for Greedy {
     fn pick_victim(&mut self, blocks: &BlockView<'_>) -> Option<usize> {
         let mut best: Option<(usize, u16)> = None;
         for (gb, b) in blocks.candidates() {
-            if best.map_or(true, |(_, v)| b.valid < v) {
+            if best.is_none_or(|(_, v)| b.valid < v) {
                 best = Some((gb, b.valid));
             }
         }
@@ -128,7 +128,7 @@ impl GcPolicy for CostBenefit {
         let mut best: Option<(usize, u128, u16)> = None;
         for (gb, b) in blocks.candidates() {
             let s = Self::score(b, now);
-            if best.map_or(true, |(_, bs, bv)| s > bs || (s == bs && b.valid < bv)) {
+            if best.is_none_or(|(_, bs, bv)| s > bs || (s == bs && b.valid < bv)) {
                 best = Some((gb, s, b.valid));
             }
         }

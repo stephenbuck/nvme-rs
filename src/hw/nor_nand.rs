@@ -155,8 +155,8 @@ impl<F: AsyncNor> NorNand<F> {
     }
 
     fn check(nor: &F, base: u32) -> Result<(), OpenError> {
-        assert!(F::ERASE_SIZE % SECTOR == 0 && F::WRITE_SIZE <= SLOT && SLOT % F::WRITE_SIZE == 0);
-        if base as usize % F::ERASE_SIZE != 0 {
+        assert!(F::ERASE_SIZE % SECTOR == 0 && F::WRITE_SIZE <= SLOT && SLOT.is_multiple_of(F::WRITE_SIZE));
+        if !(base as usize).is_multiple_of(F::ERASE_SIZE) {
             return Err(OpenError::TooSmall);
         }
         if base as usize + NOR_NAND_BYTES > nor.capacity() {

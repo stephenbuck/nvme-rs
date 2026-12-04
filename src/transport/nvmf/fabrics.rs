@@ -69,7 +69,7 @@ fn fabrics(fctype: u8, cid: u16) -> SqeWire {
 fn sqe_auth(fctype: u8, cid: u16, len: u32, in_capsule: bool) -> [u8; 64] {
     let mut s = fabrics(fctype, cid);
     // `nvmf_auth_send_command`: spsp0 / spsp1 / secp in CDW10 bytes 1..3, tl / al in CDW11
-    s.cdw10[0] = (u32::from(super::auth::AUTH_SECP) << 24 | 1 << 16 | 1 << 8).into();
+    s.cdw10[0] = (u32::from(crate::crypto::auth::AUTH_SECP) << 24 | 1 << 16 | 1 << 8).into();
     s.cdw10[1] = len.into();
     if len > 0 {
         set_sgl(&mut s, len, in_capsule);
@@ -81,14 +81,14 @@ fn sqe_auth(fctype: u8, cid: u16, len: u32, in_capsule: bool) -> [u8; 64] {
 #[cfg(feature = "host")]
 #[must_use]
 pub fn sqe_auth_send(cid: u16, len: u32, in_capsule: bool) -> [u8; 64] {
-    sqe_auth(super::auth::FC_AUTH_SEND, cid, len, in_capsule)
+    sqe_auth(crate::crypto::auth::FC_AUTH_SEND, cid, len, in_capsule)
 }
 
 /// Authentication Receive with room for `len` bytes.
 #[cfg(feature = "host")]
 #[must_use]
 pub fn sqe_auth_recv(cid: u16, len: u32) -> [u8; 64] {
-    sqe_auth(super::auth::FC_AUTH_RECEIVE, cid, len, false)
+    sqe_auth(crate::crypto::auth::FC_AUTH_RECEIVE, cid, len, false)
 }
 
 #[cfg(feature = "host")]
@@ -239,7 +239,7 @@ impl Ssd {
                 if cfg!(feature = "zns") && nsid == NSID_ZNS {
                     if cdw[11] & 4 != 0 {
                         let d = self.host_copy_out(bounce, dlen);
-                        for r in d.chunks_exact(16) {
+                        for r in d.as_chunks::<16>().0.iter() {
                             let (n, lba) = (le32(r, 4), le64(r, 8));
                             let (s, _) = run(Op::Trim, lba, n, 0).await;
                             if !s.is_success() {

@@ -52,8 +52,11 @@ pub trait PanicFlash {
     const WRITE_SIZE: usize = 4;
     const ERASE_SIZE: usize = 4096;
     fn capacity(&self) -> usize;
+    #[allow(clippy::result_unit_err)] // the caller only needs "it failed": no detail to report (a typed error is a later API change)
     fn read(&mut self, offset: u32, buf: &mut [u8]) -> Result<(), ()>;
+    #[allow(clippy::result_unit_err)] // the caller only needs "it failed": no detail to report (a typed error is a later API change)
     fn erase(&mut self, from: u32, to: u32) -> Result<(), ()>;
+    #[allow(clippy::result_unit_err)] // the caller only needs "it failed": no detail to report (a typed error is a later API change)
     fn write(&mut self, offset: u32, data: &[u8]) -> Result<(), ()>;
 }
 
@@ -231,6 +234,7 @@ impl fmt::Display for PanicRecord {
 }
 
 /// Write `rec` into the panic sector with a blocking flash: erase, then write the padded record.  For the panic handler.
+#[allow(clippy::result_unit_err)] // the caller only needs "it failed": no detail to report (a typed error is a later API change)
 pub fn persist<F: PanicFlash>(flash: &mut F, rec: &PanicRecord) -> Result<(), ()> {
     let off = region(flash.capacity(), F::ERASE_SIZE, 0).ok_or(())?;
     let ws = F::WRITE_SIZE.max(1);
@@ -245,6 +249,7 @@ pub fn persist<F: PanicFlash>(flash: &mut F, rec: &PanicRecord) -> Result<(), ()
 }
 
 /// [`persist`] for an asynchronous flash (tests on the simulated chip; the firmware's own fatal-error path before the executor is gone).
+#[allow(clippy::result_unit_err)] // the caller only needs "it failed": no detail to report (a typed error is a later API change)
 pub async fn persist_async<F: NorFlash>(flash: &mut F, rec: &PanicRecord) -> Result<(), ()> {
     let off = region(flash.capacity(), F::ERASE_SIZE, 0).ok_or(())?;
     let ws = F::WRITE_SIZE.max(1);

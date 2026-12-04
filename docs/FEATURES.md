@@ -32,8 +32,12 @@ All of these are on by default.  Turn them off with `default-features = false` a
 | `cmb` | Controller Memory Buffer: CMB registers, BAR2, CMB data buffers (`src/hw/cmb.rs`, `docs/CMB.md`) | module compiled out; CAP.CMBS clear |
 | `rdma` | NVMe over RDMA transport (`src/transport/nvmf/nvmerdma.rs`, `docs/RDMA.md`); shares `src/transport/nvmf/fabrics.rs` with `tcp` | module compiled out; Identify has fabrics fields only if `tcp` is on |
 | `rsv` | Reservations: Register / Report / Acquire / Release, FIDs 81h-83h, log page 80h (`src/features/rsv.rs`, `docs/RSV.md`) | module compiled out; ONCS bit 5 and RESCAP clear |
+| `encryption` | self-encrypting drive: AES-256-XTS on every block, per-range / per-namespace media keys wrapped at rest and sealed under the Opal passwords, PBKDF2 passwords (`src/crypto/{engine,keystore,sed}.rs`, `docs/ENCRYPTION.md`) | **compiled out**: data stored as written, Level 0 MediaEncryption clear, Opal passwords use the fixed-salt hash |
+| `crypto-erase` | Sanitize Crypto Erase, Format NVM SES 2 as a key replacement (SANICAP bit 0, FNA bit 2); implies `encryption` | SES 2 is handled as SES 1; Crypto Erase is Invalid Field |
+| `cipher-null` (off by default) | null cipher backend instead of AES-256-XTS; implies `encryption` | AES-256-XTS |
+| `opal-random`, `opal-mbr`, `opal-datastore`, `opal-sum`, `opal-sessions` | Opal Random method, MBR shadow, DataStore table, Single User Mode, session timeouts and ComID management (`src/cmdset/tcg/opal_ext.rs`, `docs/OPAL.md`); each implies `tcg` | that method, table or feature is absent |
 | `otp` | OTP fuse array, lifecycle (`src/hw/otp.rs`, `docs/OTP_ROT.md`) | module and vendor opcodes C9h / CAh / CCh compiled out |
-| `rot` | Root of trust: signed firmware, secure boot, anti-rollback, attestation (`src/hw/rot.rs`); needs `otp` | firmware commit and boot do no verification |
+| `rot` | Root of trust: signed firmware, secure boot, anti-rollback, attestation (`src/crypto/rot.rs`); needs `otp` | firmware commit and boot do no verification |
 
 | `nswp` | Namespace Write Protection, FID 84h (`src/features/nswp.rs`, `docs/NSWP.md`) | module compiled out; NWPC reads 0 |
 | `hbs` | Host Behavior Support, FID 16h (`src/features/hbs.rs`, `docs/HBS.md`) | module compiled out; FID 16h is Invalid Field |
@@ -52,11 +56,11 @@ the stand-ins live next to the real code (`kv/stub.rs`, `zns/stub.rs`, `vendor/s
 
 | compiled out | switched off at run time only |
 |---|---|
-| `shell`, `uart`, `usb`, `telnet`, `sgl`, `tcp`, `rdma`, `smbus`, `kv`, `fdp`, `arb`, `vendor`, `cs`, `cs-ebpf`, `zns`, `tcg`, `mctp`, `selftest`, `telemetry`, `lockdown`, `virt` (virtual functions, SR-IOV), `migration`, `sanitize` (handler, log page, shell command; the small busy-state check stays), `pciem`, `pcie`, `hmb`, `cmb`, `rsv`, `otp`, `rot`, `nswp`, `hbs`, `pel`, `ratelimit`, `keepalive`, `directives`, `streams` (the Streams directive inside `directives`), `coalescing` (interrupt coalescing: completions are posted at once), `led` (activity and status LEDs) | the rest of the optional NVMe features (`nsmgmt`, `format`, `firmware`, `dbbuf`, `lbastatus`, `timestamp`, ...) |
+| `shell`, `uart`, `usb`, `telnet`, `sgl`, `tcp`, `rdma`, `smbus`, `kv`, `fdp`, `arb`, `vendor`, `cs`, `cs-ebpf`, `zns`, `tcg`, `mctp`, `selftest`, `telemetry`, `lockdown`, `virt` (virtual functions, SR-IOV), `migration`, `sanitize` (handler, log page, shell command; the small busy-state check stays), `pciem`, `pcie`, `hmb`, `cmb`, `rsv`, `otp`, `rot`, `encryption`, `crypto-erase`, `opal-random`, `opal-mbr`, `opal-datastore`, `opal-sum`, `opal-sessions`, `nswp`, `hbs`, `pel`, `ratelimit`, `keepalive`, `directives`, `streams` (the Streams directive inside `directives`), `coalescing` (interrupt coalescing: completions are posted at once), `led` (activity and status LEDs) | the rest of the optional NVMe features (`nsmgmt`, `format`, `firmware`, `dbbuf`, `lbastatus`, `timestamp`, ...) |
 
 Two shared helpers used to live inside a feature's module and were moved out so that feature can go: the DMA helpers (`dma_in`,
 `dma_out`, the extra-namespace dispatcher `do_ext`) are in `src/cmdset/nvm/iohelp.rs`, and the controller id list type is
-`subsystem::CtrlIds`.  `smbus` implies `mctp`; `cs-ebpf` implies `cs`; `cmb` and `pmr` imply `pcie`; `rot` implies `otp`; `fused` implies `compare`;
+`subsystem::CtrlIds`.  `smbus` implies `mctp`; `cs-ebpf` implies `cs`; `cmb` and `pmr` imply `pcie`; `rot` implies `otp`; `crypto-erase` and `cipher-null` imply `encryption`; the `opal-*` features imply `tcg`; `fused` implies `compare`;
 `uart`, `usb`, `telnet` imply `shell`; `streams` implies `directives`; `tcp` and `rdma` imply `keepalive` (fabrics require Keep Alive); `pciem` implies `std`, `tcp`, `host`.  A sweep that builds the crate with each default feature off in turn shows no
 other hard dependency (all 54 build), but a few features are useless without a partner (`virt` without `pcie` has no SR-IOV config space on the bus).
 

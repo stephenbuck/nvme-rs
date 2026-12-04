@@ -133,7 +133,7 @@ impl GcPolicy for Wild {
     }
     fn pick_victim(&mut self, blocks: &BlockView<'_>) -> Option<usize> {
         let r = self.0.next() as usize;
-        if r % 4 == 0 {
+        if r.is_multiple_of(4) {
             Greedy.pick_victim(blocks) // now and then a good one, so the drive keeps going
         } else {
             Some(r % (blocks.blocks() + 8))

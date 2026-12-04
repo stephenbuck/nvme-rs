@@ -58,8 +58,8 @@ pub const LAT_BUCKETS: usize = 320;
 /// CDW12 bit 30: Force Unit Access.
 pub const CDW12_FUA: u32 = 1 << 30;
 
-/// Log-linear latency histogram index: 8 sub-buckets per power of two.
-fn hist_idx(v: u64) -> usize {
+/// Log-linear latency histogram index: 8 sub-buckets per power of two (so a bucket's bounds are within 12.5% of each other).
+pub(crate) fn hist_idx(v: u64) -> usize {
     if v < 8 {
         return v as usize;
     }
@@ -68,7 +68,8 @@ fn hist_idx(v: u64) -> usize {
     (((msb - 2) << 3) | sub).min(LAT_BUCKETS - 1)
 }
 
-fn hist_lower(i: usize) -> u64 {
+/// The lowest value of bucket `i` of [`hist_idx`].
+pub(crate) fn hist_lower(i: usize) -> u64 {
     if i < 8 {
         return i as u64;
     }
@@ -287,6 +288,12 @@ pub(crate) fn fail(s: NvmeStatus) -> IoRes {
 /// Scratch page of worker `id` (see `SCRATCH_OFF`).
 pub(crate) fn scratch_off(id: usize) -> usize {
     SCRATCH_OFF + id * PAGE_SIZE
+}
+
+/// The status of a failed media access: a block whose key is locked (feature `encryption`) is Access Denied, on a read as on a write;
+/// anything else is `otherwise`.
+fn ftl_status(e: crate::ftl::FtlError, otherwise: Status) -> Status {
+    if e == crate::ftl::FtlError::Locked { Status::Other(NvmeStatus::ACCESS_DENIED) } else { otherwise }
 }
 
 impl Ssd {
@@ -721,6 +728,13 @@ impl Ssd {
             for i in 0..n {
                 let lba = sqe.lba as u32 + i as u32;
                 let off = self.buf_off(id) + i * PAGE_SIZE;
+                #[cfg(feature = "opal-mbr")]
+                if self.opal_mbr_fill(sqe.nsid, u64::from(lba) - self.ns_io(sqe.nsid).map_or(0, |e| e.base), &mut page) {
+                    // TCG Opal MBR shadow: the pre-boot image instead of the media
+                    self.mem.borrow_mut().dev[off..off + PAGE_SIZE].copy_from_slice(&page);
+                    ready[i] = Some(now);
+                    continue;
+                }
                 if self.fw.poison.borrow().contains(lba) {
                     status = Status::MediaError; // Write Uncorrectable: nothing to send
                 } else if dulbe && !self.ftl.lock().await.is_mapped(lba) {
@@ -731,8 +745,9 @@ impl Ssd {
                 } else {
                     let res = self.ftl.lock().await.read(lba, &mut page).await;
                     self.mem.borrow_mut().dev[off..off + PAGE_SIZE].copy_from_slice(&page);
-                    if res.is_err() {
-                        status = Status::MediaError; // uncorrectable: nothing to send
+                    if let Err(e) = res {
+                        // nothing to send: uncorrectable, or (encryption) a sealed range whose key no password has opened
+                        status = ftl_status(e, Status::MediaError);
                         t_err = now;
                     } else {
                         ready[i] = Some(now);
@@ -866,8 +881,8 @@ impl Ssd {
                     w
                 };
                 self.fw.page_give(page);
-                if w.is_err() {
-                    status = Status::NoSpace;
+                if let Err(e) = w {
+                    status = ftl_status(e, Status::NoSpace);
                 }
             }
             if let Some(mut g) = held.take() {

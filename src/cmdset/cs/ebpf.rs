@@ -121,11 +121,11 @@ pub struct RunErr {
 
 /// Parse and verify an image.
 pub fn decode(image: &[u8]) -> Result<Vec<Insn>, VerifyError> {
-    if image.is_empty() || image.len() % INSN_BYTES != 0 || image.len() / INSN_BYTES > MAX_INSNS {
+    if image.is_empty() || !image.len().is_multiple_of(INSN_BYTES) || image.len() / INSN_BYTES > MAX_INSNS {
         return Err(VerifyError::BadLength);
     }
     let code: Vec<Insn> = image
-        .chunks_exact(INSN_BYTES)
+        .as_chunks::<INSN_BYTES>().0.iter()
         .map(|b| Insn { op: b[0], dst: b[1] & 0xF, src: b[1] >> 4, off: i16::from_le_bytes([b[2], b[3]]), imm: i32::from_le_bytes([b[4], b[5], b[6], b[7]]) })
         .collect();
     verify(&code)?;

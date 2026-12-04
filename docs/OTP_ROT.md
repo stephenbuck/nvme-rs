@@ -1,6 +1,6 @@
 # OTP fuses and root of trust (cargo features `otp`, `rot`; `rot` needs `otp`; default on)
 
-Sources: `src/hw/otp.rs`, `src/hw/rot.rs`, vendor opcodes in `src/cmdset/vendor/real.rs`; tests `tests/otp_tests.rs`, `tests/rot_tests.rs`.
+Sources: `src/hw/otp.rs`, `src/crypto/rot.rs`, vendor opcodes in `src/cmdset/vendor/real.rs`; tests `tests/otp_tests.rs`, `tests/rot_tests.rs`.
 Geometry, lifecycle names and vendor opcodes are **my own**; the LMS code is written from memory of RFC 8554 and is checked against RFC 8554 Appendix F test case 2 (see below); the other test cases could not be fetched.
 
 ## OTP (`otp`)

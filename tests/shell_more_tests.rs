@@ -71,9 +71,9 @@ fn watch_runs_the_command_repeatedly() {
 fn otp_and_rot_show_the_security_state() {
     let ssd = Ssd::new();
     run(&ssd, async {
-        let o = ssd.shell_exec("otp").await.to_string();
+        let o = ssd.shell_exec("crypto otp").await.to_string();
         assert!(o.contains("lifecycle") && o.contains("secure boot") && o.contains("minimum security version"), "{o}");
-        let r = ssd.shell_exec("rot").await.to_string();
+        let r = ssd.shell_exec("crypto rot").await.to_string();
         assert!(r.contains("boot ") && r.contains("attestations"), "{r}");
     });
 }
@@ -85,7 +85,7 @@ fn nswp_pi_opal_virt_and_streams_views() {
     run(&ssd, async {
         assert!(ssd.shell_exec("ns wp").await.to_string().contains("commands refused"));
         assert!(ssd.shell_exec("pi").await.to_string().contains("LBAF"));
-        assert!(ssd.shell_exec("opal").await.to_string().contains("Opal locking SP"));
+        assert!(ssd.shell_exec("crypto opal").await.to_string().contains("Opal locking SP"));
         assert!(ssd.shell_exec("virt").await.to_string().contains("secondary 1"));
         #[cfg(feature = "streams")]
         assert!(ssd.shell_exec("streams").await.to_string().contains("Streams: disabled"));

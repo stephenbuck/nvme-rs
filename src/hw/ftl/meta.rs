@@ -561,7 +561,7 @@ impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
                 }
             }
             let l = o.lba as usize;
-            if l < FTL_LBAS && self.l2p.get(l).map_or(true, |cur| o.seq > self.nand.oob(cur).seq) {
+            if l < FTL_LBAS && self.l2p.get(l).is_none_or(|cur| o.seq > self.nand.oob(cur).seq) {
                 self.l2p.set(l, Some(ppn));
             }
         }

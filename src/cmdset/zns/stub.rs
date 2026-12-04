@@ -31,6 +31,8 @@ impl Ssd {
     pub(crate) async fn zns_mount_task(&self) -> core::convert::Infallible {
         core::future::pending().await
     }
+    #[cfg_attr(not(feature = "encryption"), allow(dead_code))] // called only when the media keys are restored from NOR (feature `encryption`)
+    pub(crate) fn zns_remount(&self) {}
     pub(crate) fn zns_identify_ns(&self, _b: &mut [u8]) {}
     pub(crate) async fn do_zns(&self, _id: usize, _sqe: &Sqe) -> (Status, u64, u64) {
         (Status::Other(crate::nvme::NvmeStatus::INVALID_NAMESPACE), 0, 0)

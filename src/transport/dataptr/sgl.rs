@@ -167,7 +167,7 @@ impl Ssd {
             if hops > SGL_MAX_SEGMENTS {
                 return Err(NvmeStatus::SGL_DESCRIPTOR_COUNT_INVALID);
             }
-            if seg.len == 0 || seg.len as usize % SGL_DESC_SIZE != 0 || seg.addr == 0 || seg.addr & 3 != 0 {
+            if seg.len == 0 || !(seg.len as usize).is_multiple_of(SGL_DESC_SIZE) || seg.addr == 0 || seg.addr & 3 != 0 {
                 return Err(NvmeStatus::SGL_SEGMENT_DESCRIPTOR_INVALID);
             }
             let n = seg.len as usize / SGL_DESC_SIZE;
@@ -181,7 +181,7 @@ impl Ssd {
             // One borrow of device memory for the whole segment.
             let mem = self.mem.borrow();
             let raw = &mem.dev[page.dev_off()..page.dev_off() + n * SGL_DESC_SIZE];
-            for (i, rd) in raw.chunks_exact(SGL_DESC_SIZE).enumerate() {
+            for (i, rd) in raw.as_chunks::<SGL_DESC_SIZE>().0.iter().enumerate() {
                 let d = &SglDesc::from_bytes(rd);
                 match d.kind() {
                     SGL_DATA_BLOCK => {

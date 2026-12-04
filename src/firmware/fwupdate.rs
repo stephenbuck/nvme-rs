@@ -520,7 +520,7 @@ impl Ssd {
 
     /// One Firmware Image Download command: `data` (multiple of 4 bytes, at most 4096) at byte `offset`.
     pub async fn fw_download_chunk(&self, offset: usize, data: &[u8]) -> Result<(), NvmeStatus> {
-        assert!(!data.is_empty() && data.len() % 4 == 0 && offset % 4 == 0);
+        assert!(!data.is_empty() && data.len().is_multiple_of(4) && offset.is_multiple_of(4));
         let buf = self.admin_buf();
         self.host_copy_in(buf, data);
         let c = self

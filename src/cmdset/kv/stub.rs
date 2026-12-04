@@ -32,6 +32,8 @@ impl Ssd {
     pub(crate) async fn kv_mount_task(&self) -> core::convert::Infallible {
         core::future::pending().await
     }
+    #[cfg_attr(not(feature = "encryption"), allow(dead_code))] // called only when the media keys are restored from NOR (feature `encryption`)
+    pub(crate) fn kv_remount(&self) {}
     pub(crate) fn kv_identify_ns(&self, _b: &mut [u8]) {}
     pub(crate) fn kv_set_feature(&self, _cmd: &AdminCmd) -> (NvmeStatus, u32) {
         (NvmeStatus::INVALID_FIELD, 0)

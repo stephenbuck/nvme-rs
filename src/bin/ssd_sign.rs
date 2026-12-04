@@ -15,7 +15,7 @@
 //! ledger is kept beside it.  `KEYFILE.lock` keeps two signers off one key.  Still: do not copy the key file to sign from two places (each copy has its own
 //! ledger), and keep the ledger with the key.  The seed is the private key: the file is created with mode 0600.  Output is JSON on stdout; errors are `{"error": ...}` with exit status 1.
 //!
-//! The signature covers the image and the SVN (`src/hw/rot.rs`); the scheme is written from memory of RFC 8554 and matches RFC 8554 Appendix F test case 2 (`tests/rot_tests.rs`, docs/OTP_ROT.md); the other vectors were not available.
+//! The signature covers the image and the SVN (`src/crypto/rot.rs`); the scheme is written from memory of RFC 8554 and matches RFC 8554 Appendix F test case 2 (`tests/rot_tests.rs`, docs/OTP_ROT.md); the other vectors were not available.
 
 use nvme_rs::fwupdate::{build_fw_image, parse_fw_image};
 use nvme_rs::rot::lms::LmsKey;
@@ -27,7 +27,7 @@ fn hex(b: &[u8]) -> String {
 }
 
 fn unhex(s: &str) -> Result<Vec<u8>, String> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return Err("odd number of hex digits".into());
     }
     (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).map_err(|_| "not hex".to_string())).collect()

@@ -1076,7 +1076,7 @@ impl Ssd {
             Ok(t) => t,
             Err(e) => return (e, 0),
         };
-        if offset % 4 != 0 || offset >= total {
+        if !offset.is_multiple_of(4) || offset >= total {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
         let n = (offset + len).min(total) - offset;
@@ -1798,7 +1798,9 @@ impl Ssd {
         if self.nvme.sanitize_active() {
             return (NvmeStatus::SANITIZE_IN_PROGRESS, 0);
         }
-        if partial.is_some() && ses != 0 {
+        // a namespace with its own media key can be erased cryptographically even when it is only part of the media
+        let crypto = cfg!(feature = "crypto-erase") && ses == 2;
+        if partial.is_some() && ses != 0 && !crypto {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
         self.trace_fmt(format_args!("format nvm nsid {:#x} ses {ses}", cmd.nsid));
@@ -1806,6 +1808,19 @@ impl Ssd {
         #[cfg(feature = "rsv")]
         self.rsv_forget_ns(cmd.nsid);
         self.drain_for_erase().await;
+        #[cfg(feature = "crypto-erase")]
+        if crypto && !kv_ns && !zns_ns {
+            // SES 2: the namespace's keys (or, for every namespace, all keys) are replaced; the blocks are then deallocated as for SES 0
+            if cmd.nsid == NSID_ALL {
+                self.crypt_erase(|_| true);
+            } else {
+                let slots = self.crypt_ns_slots(cmd.nsid);
+                self.crypt_erase(|s| slots.contains(&s));
+            }
+            if self.nor_attached() {
+                let _ = self.nor_sync().await; // the new keys are durable before the command completes
+            }
+        }
         if let Some(e) = partial {
             self.fw.unpoison(e.base, e.nsze);
             {
@@ -1858,7 +1873,8 @@ impl Ssd {
                 return (e, 0);
             }
         }
-        self.ftl.lock().await.format_namespace(ses != 0).await;
+        // a cryptographic erase needs no physical erase: the blocks are deallocated
+        self.ftl.lock().await.format_namespace(ses != 0 && !crypto).await;
         self.nvme.format_busy_clear();
         (NvmeStatus::SUCCESS, 0)
     }
@@ -1886,7 +1902,8 @@ impl Ssd {
         if sanact == SANACT_EXIT_FAILURE && self.nvme.version >= NvmeVersion::V2_0 {
             return (NvmeStatus::SUCCESS, 0);
         }
-        if sanact != SANACT_BLOCK_ERASE {
+        let crypto = cfg!(feature = "crypto-erase") && sanact == SANACT_CRYPTO_ERASE;
+        if sanact != SANACT_BLOCK_ERASE && !crypto {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
         if self.opal_erase_denied(NSID_ALL) {
@@ -1898,11 +1915,18 @@ impl Ssd {
         self.fw.mdst.md.borrow_mut().clear();
         let _ = self.kv_clear().await; // the keys and zones go first, so the erase below takes their old pages with it
         let _ = self.zns_clear().await;
-        self.ftl.lock().await.format_namespace(true).await;
+        #[cfg(feature = "crypto-erase")]
+        if crypto {
+            self.crypt_erase(|_| true); // every media key replaced: nothing written before can be decrypted
+            if self.nor_attached() {
+                let _ = self.nor_sync().await;
+            }
+        }
+        self.ftl.lock().await.format_namespace(!crypto).await; // a crypto erase deallocates; a block erase erases
         let done = now_ns();
         // Publish the running state and open the gate in one synchronous step, so
         // I/O that was held off sees "sanitize active" and is rejected.
-        self.trace("sanitize block erase started");
+        self.trace(if crypto { "sanitize crypto erase started" } else { "sanitize block erase started" });
         self.selftest_abort(crate::selftest::DST_ABORT_CMD); // a running self-test cannot go on
         self.nvme.san_start.set(t);
         self.nvme.san_end.set(done.max(t + 1000)); // "in progress" for at least a microsecond, so the Sanitize Status log can show it

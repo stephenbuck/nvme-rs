@@ -376,30 +376,63 @@ fn h2c_data_rules() {
     });
 }
 
+/// The ICResp advertises MAXH2CDATA: H2CData PDUs of that size are accepted, with and without digests (the Linux initiator sends
+/// them that large; the receive path once capped PDUs at the in-capsule size and terminated the connection).
 #[test]
-fn r2t_limit() {
+fn h2c_data_as_large_as_maxh2cdata_is_accepted() {
+    for dg in [Digests::NONE, Digests { header: true, data: true }] {
+        let ssd = Ssd::new();
+        run(&ssd, async {
+            let _a = admin_conn(&ssd, dg.header, dg.data).await;
+            let io = io_conn(&ssd, 1, dg.header, dg.data).await;
+            let d = pat(16 * PAGE_SIZE, 6);
+            ssd.tcp_send(io, &capsule(&sqe_nvm(0x01, 1, NSID, 0, 15, d.len() as u32, false), &[], dg)).await.unwrap();
+            let Pdu::R2t { ttag, r2tl, .. } = parse_pdus(&ssd.tcp_recv(io).await.unwrap(), dg).unwrap()[0] else { panic!("no R2T") };
+            assert_eq!(r2tl as usize, d.len());
+            for (i, chunk) in d.chunks(MAX_H2C_DATA).enumerate() {
+                let last = (i + 1) * MAX_H2C_DATA >= d.len();
+                ssd.tcp_send(io, &h2c_data(1, ttag, (i * MAX_H2C_DATA) as u32, chunk, last, dg)).await.unwrap();
+            }
+            let r = parse_pdus(&ssd.tcp_recv(io).await.unwrap(), dg).unwrap();
+            assert!(matches!(r[..], [Pdu::Resp { status: 0, cid: 1, .. }]), "{r:?}");
+            let r = ssd.tcp_exec(io, &sqe_nvm(0x02, 2, NSID, 0, 15, d.len() as u32, false), &[], dg).await.unwrap();
+            assert_eq!((r.status, r.data == d), (0, true));
+        });
+    }
+}
+
+/// MAXR2T counts R2Ts per command (NVMe/TCP ICReq), not commands: with MAXR2T = 0 (what Linux sends) several writes on one
+/// connection each get their R2T and complete in whatever order their data comes; only more of them waiting than a queue holds
+/// ends the connection.
+#[test]
+fn r2ts_are_per_command() {
     let ssd = Ssd::new();
     run(&ssd, async {
         let _a = admin_conn(&ssd, false, false).await;
         let io = ssd.tcp_accept().expect("a free connection slot");
-        ssd.tcp_init(io, Digests::NONE, 1).await.unwrap(); // MAXR2T = 1: two outstanding
+        ssd.tcp_init(io, Digests::NONE, 0).await.unwrap(); // MAXR2T = 0: one R2T per command
         let r = ssd.tcp_connect(io, 1, 15, 0, HOST, Digests::NONE).await.unwrap();
         assert_eq!(r.status, 0);
-        for cid in 1..=2u16 {
+        for cid in 1..=5u16 {
             ssd.tcp_send(io, &capsule(&sqe_nvm(0x01, cid, NSID, cid as u64, 0, PAGE_SIZE as u32, false), &[], Digests::NONE)).await.unwrap();
         }
         let p = parse_pdus(&ssd.tcp_recv(io).await.unwrap(), Digests::NONE).unwrap();
-        assert_eq!(p.len(), 2);
-        assert!(matches!(p[0], Pdu::R2t { cccid: 1, .. }) && matches!(p[1], Pdu::R2t { cccid: 2, .. }));
-        // the data of the second one first is fine (ttags are per command)
-        let (Pdu::R2t { ttag: t1, .. }, Pdu::R2t { ttag: t2, .. }) = (&p[0], &p[1]) else { unreachable!() };
-        ssd.tcp_send(io, &h2c_data(2, *t2, 0, &pat(PAGE_SIZE, 2), true, Digests::NONE)).await.unwrap();
-        ssd.tcp_send(io, &h2c_data(1, *t1, 0, &pat(PAGE_SIZE, 1), true, Digests::NONE)).await.unwrap();
+        let tags: Vec<(u16, u16)> = p.iter().map(|x| match x { Pdu::R2t { cccid, ttag, .. } => (*cccid, *ttag), _ => panic!("{p:?}") }).collect();
+        assert_eq!(tags.iter().map(|t| t.0).collect::<Vec<_>>(), [1, 2, 3, 4, 5]);
+        // the data in reverse order: each completes when its own data is in
+        for &(cid, ttag) in tags.iter().rev() {
+            ssd.tcp_send(io, &h2c_data(cid, ttag, 0, &pat(PAGE_SIZE, cid as u8), true, Digests::NONE)).await.unwrap();
+        }
         let p = parse_pdus(&ssd.tcp_recv(io).await.unwrap(), Digests::NONE).unwrap();
-        assert!(matches!(p[0], Pdu::Resp { cid: 2, status: 0, .. }) && matches!(p[1], Pdu::Resp { cid: 1, status: 0, .. }));
-        // a third while two wait breaks the limit
-        for cid in 3..=5u16 {
-            ssd.tcp_send(io, &capsule(&sqe_nvm(0x01, cid, NSID, 0, 0, PAGE_SIZE as u32, false), &[], Digests::NONE)).await.unwrap();
+        let done: Vec<u16> = p.iter().map(|x| match x { Pdu::Resp { cid, status: 0, .. } => *cid, _ => panic!("{p:?}") }).collect();
+        assert_eq!(done, [5, 4, 3, 2, 1]);
+        for cid in 1..=5u16 {
+            let r = ssd.tcp_exec(io, &sqe_nvm(0x02, 100 + cid, NSID, cid as u64, 0, PAGE_SIZE as u32, false), &[], Digests::NONE).await.unwrap();
+            assert_eq!(r.data, pat(PAGE_SIZE, cid as u8));
+        }
+        // more writes waiting for data than any queue holds: the host overran its queue
+        for cid in 0..=QUEUE_DEPTH as u16 {
+            ssd.tcp_send(io, &capsule(&sqe_nvm(0x01, 200 + cid, NSID, 0, 0, PAGE_SIZE as u32, false), &[], Digests::NONE)).await.unwrap();
         }
         let p = parse_pdus(&ssd.tcp_recv(io).await.unwrap(), Digests::NONE).unwrap();
         assert!(matches!(p.last(), Some(Pdu::Term { fes: FES_R2T_LIMIT, .. })), "{p:?}");

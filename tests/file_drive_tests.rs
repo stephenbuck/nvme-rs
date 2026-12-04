@@ -37,6 +37,12 @@ fn open(d: &Dir) -> Ssd {
     sim::run(open_drive(&d.files(), NvmeVersion::default())).expect("open the drive")
 }
 
+/// Run the firmware on `ssd` as a drive on files does: with `nor.img` mounted.  With feature `encryption` this is where the media keys
+/// are kept; without it, a reopened drive would make new ones and read its old data as noise.
+fn on_files<R>(ssd: &Ssd, d: &Dir, body: impl std::future::Future<Output = R>) -> R {
+    sim::run(drive_files(ssd, &d.files(), body)).expect("the NOR file")
+}
+
 fn val(seed: u8, n: usize) -> Vec<u8> {
     (0..n).map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed)).collect()
 }
@@ -47,7 +53,7 @@ fn block_kv_and_zones_come_back_when_the_drive_is_reopened() {
     {
         let ssd = open(&d);
         assert!(d.files().flash.exists() && d.files().otp.exists());
-        common::run(&ssd, async {
+        on_files(&ssd, &d, async {
             let hb = ssd.host_alloc(2 * PAGE_SIZE);
             ssd.host_fill(hb, 2 * PAGE_SIZE, 0x5A);
             assert_eq!(ssd.write(10, 2, hb).await, Status::Success);
@@ -66,7 +72,7 @@ fn block_kv_and_zones_come_back_when_the_drive_is_reopened() {
         });
     } // the drive is closed without any shutdown: only the files remain
     let ssd = open(&d);
-    common::run(&ssd, async {
+    on_files(&ssd, &d, async {
         let hb = ssd.host_alloc(2 * PAGE_SIZE);
         assert_eq!(ssd.read(10, 2, hb).await, Status::Success);
         assert_eq!(ssd.host_copy_out(hb, 2 * PAGE_SIZE), vec![0x5A; 2 * PAGE_SIZE]);
@@ -87,7 +93,7 @@ fn block_kv_and_zones_come_back_when_the_drive_is_reopened() {
     });
     drop(ssd);
     let ssd = open(&d);
-    common::run(&ssd, async {
+    on_files(&ssd, &d, async {
         assert_eq!(ssd.zns_zone(0).await.unwrap().wp, 4);
         assert_eq!(ssd.kv_list(b"").await.unwrap().len(), 3);
     });
@@ -100,14 +106,16 @@ fn the_kv_store_lives_in_kv_and_the_zones_in_the_flash_image() {
     {
         let ssd = open(&d);
         before = std::fs::read(&d.files().flash).unwrap();
-        common::run(&ssd, async {
+        on_files(&ssd, &d, async {
             ssd.kv_store(b"key", &[0xC3u8; 4000]).await.unwrap();
             ssd.zns_write(0, &vec![0xD4u8; PAGE_SIZE]).await.unwrap();
         });
     }
     let after = std::fs::read(&d.files().flash).unwrap();
     assert_eq!(before.len(), after.len());
-    assert!(after.windows(512).any(|w| w.iter().all(|&b| b == 0xD4)), "the zone's data is in the image");
+    // the zone's data is in the image: as written, or (encryption) only as ciphertext, never in the clear
+    let plain = after.windows(512).any(|w| w.iter().all(|&b| b == 0xD4));
+    assert_eq!(plain, !cfg!(feature = "encryption") || cfg!(feature = "cipher-null"), "the zone's data in the image, in the clear: {plain}");
     let db = std::fs::read(d.files().kv.join("ns4.g0.redb")).expect("the KV namespace's database is in kv/");
     assert!(db.windows(512).any(|w| w.iter().all(|&b| b == 0xC3)), "the key's value is in its database");
     assert!(!after.windows(512).any(|w| w.iter().all(|&b| b == 0xC3)), "and not in the image");

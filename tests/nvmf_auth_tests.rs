@@ -1,4 +1,4 @@
-//! NVMe/TCP in-band authentication (DH-HMAC-CHAP, SHA-256, NULL group) and the `fabrics auth` shell commands.
+//! NVMe/TCP in-band authentication (DH-HMAC-CHAP, SHA-256, NULL group) and the `crypto auth` shell commands.
 //!
 //! Run:  cargo test --release --features sim,shell,tcp --test nvmf_auth_tests
 #![cfg(all(feature = "sim", feature = "shell", feature = "tcp"))]
@@ -39,7 +39,7 @@ fn response_formula_is_keyed_and_direction_specific() {
 fn host_with_a_secret_authenticates_and_then_runs_commands() {
     let ssd = Ssd::new();
     run(&ssd, async {
-        ssd.shell_exec(&format!("fabrics auth host {HOST} {SECRET}")).await;
+        ssd.shell_exec(&format!("crypto auth host {HOST} {SECRET}")).await;
         let (c, asked, st) = connect(&ssd).await;
         assert!(st == 0 && asked, "connect status {st:#x}, auth asked {asked}");
         // nothing but authentication runs before it is done
@@ -56,7 +56,7 @@ fn host_with_a_secret_authenticates_and_then_runs_commands() {
 fn wrong_secret_is_refused_and_the_connection_ends() {
     let ssd = Ssd::new();
     run(&ssd, async {
-        ssd.shell_exec(&format!("fabrics auth host {HOST} {SECRET}")).await;
+        ssd.shell_exec(&format!("crypto auth host {HOST} {SECRET}")).await;
         let (c, asked, _) = connect(&ssd).await;
         assert!(asked);
         assert!(!ssd.tcp_authenticate(c, HOST, b"not the secret at all", None, Digests::NONE).await.unwrap());
@@ -70,8 +70,8 @@ fn wrong_secret_is_refused_and_the_connection_ends() {
 fn bidirectional_authentication_checks_the_controller_too() {
     let ssd = Ssd::new();
     run(&ssd, async {
-        ssd.shell_exec(&format!("fabrics auth host {HOST} {SECRET}")).await;
-        ssd.shell_exec(&format!("fabrics auth ctrl {CSECRET}")).await;
+        ssd.shell_exec(&format!("crypto auth host {HOST} {SECRET}")).await;
+        ssd.shell_exec(&format!("crypto auth ctrl {CSECRET}")).await;
         let (c, _, _) = connect(&ssd).await;
         assert!(ssd.tcp_authenticate(c, HOST, SECRET.as_bytes(), Some(CSECRET.as_bytes()), Digests::NONE).await.unwrap());
         let r = ssd.tcp_exec(c, &sqe_prop_get(3, REG_CSTS, false), &[], Digests::NONE).await.unwrap();
@@ -87,11 +87,11 @@ fn bidirectional_authentication_checks_the_controller_too() {
 fn hosts_without_a_secret_connect_freely_until_authentication_is_required() {
     let ssd = Ssd::new();
     run(&ssd, async {
-        ssd.shell_exec(&format!("fabrics auth host nqn.other:host {SECRET}")).await;
+        ssd.shell_exec(&format!("crypto auth host nqn.other:host {SECRET}")).await;
         let (_, asked, st) = connect(&ssd).await;
         assert!(st == 0 && !asked);
         ssd.shell_exec("tcp close all").await;
-        let r = ssd.shell_exec("fabrics auth require on").await;
+        let r = ssd.shell_exec("crypto auth require on").await;
         assert!(r.contains("required for all hosts on"), "{r}");
         let (_, _, st) = connect(&ssd).await;
         assert_eq!((st >> 1) & 0x7ff, 0x184, "{st:#x}"); // invalid host
@@ -104,11 +104,11 @@ fn hosts_without_a_secret_connect_freely_until_authentication_is_required() {
 fn shell_checks_its_arguments_and_never_prints_secrets() {
     let ssd = Ssd::new();
     run(&ssd, async {
-        assert!(ssd.shell_exec("fabrics auth host h short").await.contains("usage"));
-        let r = ssd.shell_exec(&format!("fabrics auth host h {SECRET}")).await;
+        assert!(ssd.shell_exec("crypto auth host h short").await.contains("usage"));
+        let r = ssd.shell_exec(&format!("crypto auth host h {SECRET}")).await;
         assert!(r.contains("host h: secret set") && !r.contains(SECRET), "{r}");
-        assert!(ssd.shell_exec("fabrics auth del h").await.contains("required for all hosts off"));
-        assert!(ssd.shell_exec("fabrics auth ctrl none").await.contains("controller secret none"));
+        assert!(ssd.shell_exec("crypto auth del h").await.contains("required for all hosts off"));
+        assert!(ssd.shell_exec("crypto auth ctrl none").await.contains("controller secret none"));
         let _ = auth::AUTH_SECP;
     });
 }

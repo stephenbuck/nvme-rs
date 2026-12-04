@@ -218,7 +218,7 @@ pub fn build_kv_list(keys: &[&[u8]]) -> Vec<u8> {
     for k in keys {
         b.extend_from_slice(&(k.len() as u16).to_le_bytes());
         b.extend_from_slice(k);
-        while b.len() % 4 != 0 {
+        while !b.len().is_multiple_of(4) {
             b.push(0);
         }
     }
@@ -273,6 +273,12 @@ impl Ssd {
     /// Get the store ready for the namespace in the table (at start-up; again, as a no-op, before every command).
     pub(crate) async fn kv_mount(&self) {
         self.nvme.kv.be.mount(self).await;
+    }
+
+    /// The media keys were restored (NOR boot): a store kept on the media is read again at the next use.
+    #[cfg_attr(not(feature = "encryption"), allow(dead_code))] // called only when the media keys are restored from NOR (feature `encryption`)
+    pub(crate) fn kv_remount(&self) {
+        self.nvme.kv.be.remount();
     }
 
     /// Format NVM of the KV namespace / Sanitize: delete every key.

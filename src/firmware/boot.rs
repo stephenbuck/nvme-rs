@@ -171,6 +171,7 @@ impl Ssd {
     }
 
     /// The running image is good: end the trial (or clear a past revert).  `Err` when the flash failed.
+    #[allow(clippy::result_unit_err)] // the caller only needs "it failed": no detail to report (a typed error is a later API change)
     pub async fn boot_mark_booted(&self) -> Result<(), ()> {
         let mut i = self.boot.info.get();
         if i.state != BootState::Boot {
@@ -198,7 +199,7 @@ pub struct BootUpdater<'a> {
 impl BootUpdater<'_> {
     /// Download `data` at byte `offset` of the image (the controller then holds it until `mark_updated`).
     pub async fn write_firmware(&mut self, offset: usize, data: &[u8]) -> Result<(), NvmeStatus> {
-        if offset % 4096 != 0 || data.len() % 4 != 0 {
+        if !offset.is_multiple_of(4096) || !data.len().is_multiple_of(4) {
             return Err(NvmeStatus::INVALID_FIELD);
         }
         for (i, c) in data.chunks(4096).enumerate() {

@@ -239,7 +239,7 @@ fn random_authentication_messages_never_panic() {
     let ssd = Ssd::new();
     let mut r = Rng::seeded(0x7C9_0006);
     run(&ssd, async {
-        ssd.shell_exec(&format!("fabrics auth host {HOST} some-secret")).await;
+        ssd.shell_exec(&format!("crypto auth host {HOST} some-secret")).await;
         let mut answered = 0;
         for _ in 0..CASES / 4 {
             let c = ssd.tcp_accept().expect("a free connection slot");

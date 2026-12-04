@@ -373,7 +373,8 @@ struct SimInner {
     stuck: Option<u16>,
     fail: bool,
     once: Option<u16>,
-    seed: u32,
+    /// The noise's random stream (reproducible).
+    rng: crate::crypto::rng::SimRng,
     reads: u64,
 }
 
@@ -394,7 +395,7 @@ pub struct SimAdc(Rc<RefCell<SimInner>>);
 impl SimAdc {
     #[must_use]
     pub fn new(cfg: AdcConfig, kelvin: f64) -> Self {
-        SimAdc(Rc::new(RefCell::new(SimInner { cfg, kelvin, noise: 0, stuck: None, fail: false, once: None, seed: 0x1234_5678, reads: 0 })))
+        SimAdc(Rc::new(RefCell::new(SimInner { cfg, kelvin, noise: 0, stuck: None, fail: false, once: None, rng: crate::crypto::rng::SimRng::new(0x1234_5678), reads: 0 })))
     }
 
     pub fn set_kelvin(&self, k: f64) {
@@ -441,12 +442,8 @@ impl AdcChannel for SimAdc {
         if let Some(c) = s.stuck {
             return Ok(c);
         }
-        let mut x = s.seed;
-        x ^= x << 13;
-        x ^= x >> 17;
-        x ^= x << 5;
-        s.seed = x;
-        let noise = if s.noise == 0 { 0.0 } else { f64::from(x % (2 * s.noise + 1)) - f64::from(s.noise) };
+        let peak = s.noise;
+        let noise = if peak == 0 { 0.0 } else { s.rng.below(2 * u64::from(peak) + 1) as f64 - f64::from(peak) };
         let code = s.cfg.kelvin_to_code(s.kelvin) + noise;
         Ok((code + 0.5).max(0.0).min(f64::from(s.cfg.codes) - 1.0) as u16)
     }

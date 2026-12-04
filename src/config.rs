@@ -28,7 +28,7 @@ pub const PLANES: usize = if cfg!(feature = "planes-4") { 4 } else if cfg!(featu
 #[cfg(all(feature = "planes-2", feature = "planes-4"))]
 compile_error!("features `planes-2` and `planes-4` are mutually exclusive");
 #[allow(clippy::modulo_one)] // PLANES is 1 unless `planes-2` / `planes-4`
-const _: () = assert!(BLOCKS_PER_DIE % PLANES == 0, "BLOCKS_PER_DIE must be a multiple of PLANES");
+const _: () = assert!(BLOCKS_PER_DIE.is_multiple_of(PLANES), "BLOCKS_PER_DIE must be a multiple of PLANES");
 
 pub const NUM_DIES: usize = NUM_CHANNELS * DIES_PER_CHANNEL;
 /// (die, plane) pairs: the units the FTL stripes writes over.
@@ -207,7 +207,7 @@ pub const ZNS_ZASL_LOG2: u8 = 3;
 pub const ZNS_ZRWAS: u64 = 16;
 pub const ZNS_ZRWAFG: u64 = 4;
 pub const ZNS_MAX_ZRWA: usize = 2;
-const _: () = assert!(ZNS_ZRWAS % ZNS_ZRWAFG == 0 && ZNS_ZRWAS + ZNS_ZRWAFG <= 64 && ZNS_ZRWAS + ZNS_ZRWAFG < ZNS_ZONE_CAP);
+const _: () = assert!(ZNS_ZRWAS.is_multiple_of(ZNS_ZRWAFG) && ZNS_ZRWAS + ZNS_ZRWAFG <= 64 && ZNS_ZRWAS + ZNS_ZRWAFG < ZNS_ZONE_CAP);
 
 // ---- ADC temperature sensing (adc.rs) ----
 pub const ADC_SAMPLE_NS: u64 = 100_000_000; // one temperature update per period
@@ -224,6 +224,9 @@ pub const TEMP_HYST_K: u16 = 2; // a temperature warning clears this far inside 
 pub const LOG_LINES: usize = 64; // text log ring (feature `log-text`): lines kept
 pub const LOG_LINE_MAX: usize = 96; // bytes per line
 pub const NOR_LOG_SECTORS: usize = 4; // sectors of the record log (one is always kept erased)
+/// Sectors of the NOR key log (the media key record, feature `encryption`), placed after the firmware image slots; 0 without encryption,
+/// which leaves the layout as it was.
+pub const NOR_KEY_SECTORS: usize = if cfg!(feature = "encryption") { 2 } else { 0 };
 pub const NOR_ERRLOG_ENTRIES: usize = 32; // error log entries kept in NOR
 pub const NOR_SOON_NS: u64 = 100_000_000; // flush delay for error log entries
 pub const NOR_LAZY_NS: u64 = 60_000_000_000; // flush delay for SMART counters

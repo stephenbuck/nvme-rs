@@ -9,7 +9,7 @@
 //!
 //! Prints a Markdown table per part.
 
-use std::io::{Read, Write};
+use std::io::Write;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -70,20 +70,10 @@ fn simulated() {
 
 const HOST: &str = "nqn.2024-01.org.example:timing-bench";
 
-fn read_pdu(s: &mut TcpStream) -> Vec<u8> {
-    let mut h = [0u8; 8];
-    s.read_exact(&mut h).unwrap();
-    let plen = u32::from_le_bytes([h[4], h[5], h[6], h[7]]) as usize;
-    let mut v = h.to_vec();
-    v.resize(plen, 0);
-    s.read_exact(&mut v[8..]).unwrap();
-    v
-}
-
 fn exec(s: &mut TcpStream, sqe: &[u8; 64], data: &[u8]) -> u16 {
     s.write_all(&capsule(sqe, data, Digests::NONE)).unwrap();
     loop {
-        for p in parse_pdus(&read_pdu(s), Digests::NONE).unwrap() {
+        for p in parse_pdus(&read_pdu(s).unwrap(), Digests::NONE).unwrap() {
             if let Pdu::Resp { status, .. } = p {
                 return status;
             }

@@ -443,7 +443,7 @@ impl Ssd {
         let mps = (cc >> 7) & 0xF;
         let ams = (cc >> 11) & 7;
         let (asqs, acqs) = ((r.aqa.get() & 0xFFF) as usize + 1, ((r.aqa.get() >> 16) & 0xFFF) as usize + 1);
-        let aligned = |a: u64| a != 0 && a % PAGE_SIZE as u64 == 0;
+        let aligned = |a: u64| a != 0 && a.is_multiple_of(PAGE_SIZE as u64);
         #[cfg(feature = "rot")]
         if self.rot_boot_failed() {
             return false; // secure boot found nothing it can trust

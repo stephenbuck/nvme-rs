@@ -55,6 +55,17 @@ test-kv-all:
     just test-kv nand
     just test-kv stub
 
+sed_bare := "sim,shell,otp,encryption,crypto-erase,nsmgmt,format,sanitize"
+
+# the self-encrypting drive (docs/ENCRYPTION.md) in its three shapes: with Opal (keys per locking range), without (keys per namespace),
+# and on the null cipher
+test-sed:
+    cargo test --release --features sim --test encryption_tests
+    cargo test --release --features sim --lib -- crypto::
+    cargo test --release --no-default-features --features {{sed_bare}} --test encryption_tests
+    cargo test --release --no-default-features --features {{sed_bare}} --lib -- crypto::
+    cargo test --release --features sim,cipher-null --test encryption_tests
+
 # Standalone key-value server: NVMe/TCP target (NSID 4 = key-value namespace) + telnet console; backend = redb-file | redb-mem | nand | stub
 kv-server backend="redb-file" listen="127.0.0.1:4420" console="127.0.0.1:2323":
     cargo run --release --features sim,tcp,telnet,kv-{{backend}} --bin nvmf-server -- --listen {{listen}} --telnet {{console}}

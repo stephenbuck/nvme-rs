@@ -33,7 +33,6 @@ use core::cell::{Cell, RefCell};
 use crate::config::*;
 use crate::nvme::*;
 use crate::system::Ssd;
-use crate::time::now_ns;
 
 pub const REG_BPINFO: u32 = 0x40;
 pub const REG_BPRSEL: u32 = 0x44;

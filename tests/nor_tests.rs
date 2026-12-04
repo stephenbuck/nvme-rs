@@ -188,6 +188,63 @@ fn power_cut_at_every_step() {
     assert!(cuts_during_erase_or_rotation > 100);
 }
 
+/// The key log (feature `encryption`) is a ring of only two sectors: cut power at every step of a workload of key records large
+/// enough that every second one rotates the ring; the record must never go back or hold garbage, and the ring must keep working.
+#[test]
+#[cfg(feature = "encryption")]
+fn the_two_sector_key_log_survives_a_cut_at_every_step() {
+    const LEN: usize = 1800; // two per 4 KiB sector: the third rotates
+    assert_eq!(NOR_KEY_SECTORS, 2);
+    let total = {
+        let f = flash();
+        sim::run(async {
+            let mut s = mount(&f).await;
+            let start = f.ops();
+            for v in 1..=12u32 {
+                s.put(KEY_KEYS, &payload(LEN, v as u8)).await.unwrap();
+            }
+            assert!(s.stats.rotations >= 4, "the key log rotated {} times", s.stats.rotations);
+            f.ops() - start
+        })
+    };
+    for n in 1..=total {
+        let f = flash();
+        let (mut acked, mut tried) = (0u32, 0u32);
+        sim::run(async {
+            let mut s = mount(&f).await;
+            s.put(1, b"in the record log").await.unwrap();
+            f.cut_power_after(n);
+            for v in 1..=12u32 {
+                tried = v;
+                match s.put(KEY_KEYS, &payload(LEN, v as u8)).await {
+                    Ok(_) => acked = v,
+                    Err(_) => break,
+                }
+            }
+        });
+        assert!(f.is_dead(), "cut {n} never triggered");
+        f.restore_power();
+        sim::run(async {
+            let mut s = mount(&f).await;
+            assert_eq!(s.get(1), Some(&b"in the record log"[..]), "cut {n}: the record log was touched");
+            match s.get(KEY_KEYS).map(<[u8]>::to_vec) {
+                None => assert_eq!(acked, 0, "cut {n}: the key record was lost (acked v{acked})"),
+                Some(b) => {
+                    let v = (1..=tried).find(|&v| payload(LEN, v as u8) == b).unwrap_or_else(|| panic!("cut {n}: the key record holds garbage"));
+                    assert!(v >= acked, "cut {n}: the key record went back from v{acked} to v{v}");
+                }
+            }
+            for v in 0..9u32 {
+                s.put(KEY_KEYS, &payload(LEN, 100 + v as u8)).await.unwrap();
+            }
+            drop(s);
+            let s = mount(&f).await;
+            assert_eq!(s.get(KEY_KEYS), Some(&payload(LEN, 108)[..]), "cut {n}");
+        });
+        assert_eq!(f.violations(), 0, "cut {n}");
+    }
+}
+
 #[test]
 fn corrupted_record_is_ignored_and_store_continues() {
     let f = flash();

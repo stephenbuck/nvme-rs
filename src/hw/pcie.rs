@@ -225,7 +225,7 @@ impl Ssd {
 
     pub fn pcie_cfg_read(&self, off: u16) -> u32 {
         let p = &self.nvme.pcie;
-        if off >= 0x1000 || off % 4 != 0 {
+        if off >= 0x1000 || !off.is_multiple_of(4) {
             return 0;
         }
         if off >= 0x100 {
@@ -280,7 +280,7 @@ impl Ssd {
 
     pub fn pcie_cfg_write(&self, off: u16, v: u32) {
         let p = &self.nvme.pcie;
-        if off >= 0x1000 || off % 4 != 0 {
+        if off >= 0x1000 || !off.is_multiple_of(4) {
             return;
         }
         if off >= 0x100 {
@@ -372,7 +372,7 @@ impl Ssd {
         let base = p.bar_base();
         let ok = p.cmd.get() & CMD_MSE != 0 && p.d0() && base != 0 && matches!(len, 1 | 2 | 4 | 8) && addr >= base && addr + len as u64 <= base + BAR0_SIZE;
         let off = addr.wrapping_sub(base);
-        let aligned = len == 8 && off % 4 == 0 || len < 8 && (off % 4) as usize + len <= 4;
+        let aligned = len == 8 && off.is_multiple_of(4) || len < 8 && (off % 4) as usize + len <= 4;
         (ok && aligned).then_some(off)
     }
 

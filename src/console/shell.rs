@@ -578,6 +578,20 @@ impl Ssd {
 
 // ---- small helpers -----------------------------------------------------------------------------------------------------------
 
+#[cfg_attr(not(any(feature = "tcp", feature = "tcg")), allow(dead_code))] // used by `fabrics` and the Opal views
+fn on_off(v: bool) -> &'static str {
+    if v { "on" } else { "off" }
+}
+
+/// `i` in decimal, zero-padded, into the bytes of `name` after the first `prefix` (a generated key name such as `k0042`).
+#[cfg(all(feature = "kv", feature = "host"))]
+fn number_into(name: &mut [u8], prefix: usize, mut i: u64) {
+    for d in name[prefix..].iter_mut().rev() {
+        *d = b'0' + (i % 10) as u8;
+        i /= 10;
+    }
+}
+
 fn num(s: &str) -> Option<u64> {
     match s.strip_prefix("0x") {
         Some(h) => u64::from_str_radix(h, 16).ok(),
@@ -622,16 +636,11 @@ fn pattern(s: &str) -> Option<Pat> {
     }
 }
 
-fn fill_pat(s: &mut [u8], p: Pat, seed: &mut u64) {
+fn fill_pat(s: &mut [u8], p: Pat, rng: &mut crate::crypto::rng::SimRng) {
     match p {
         Pat::Byte(b) => s.fill(b),
         Pat::Inc => s.iter_mut().enumerate().for_each(|(i, x)| *x = i as u8),
-        Pat::Rand => s.iter_mut().for_each(|x| {
-            *seed ^= *seed << 13;
-            *seed ^= *seed >> 7;
-            *seed ^= *seed << 17;
-            *x = *seed as u8;
-        }),
+        Pat::Rand => rng.fill(s),
     }
 }
 
@@ -666,6 +675,54 @@ fn cut(s: &str) -> (&str, Option<&str>) {
 
 fn first_word(s: &str) -> &str {
     s.split_whitespace().next().unwrap_or("")
+}
+
+/// The clock of a timed run (`bench`, `kv bench`): wall time on a host build (the simulator's clock only moves with timers, and
+/// commands take none of it), the firmware clock on a board (which is real time there).  Nanoseconds from an arbitrary start.
+fn bench_ns() -> u64 {
+    #[cfg(feature = "std")]
+    {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        u64::try_from(START.get_or_init(std::time::Instant::now).elapsed().as_nanos()).unwrap_or(u64::MAX)
+    }
+    #[cfg(not(feature = "std"))]
+    now_ns()
+}
+
+/// Latencies of a timed run (`bench`, `kv bench`): count, sum, max and the controller's log-linear buckets of nanoseconds
+/// (`fw::hist_idx`), so no list of samples is kept.
+struct LatHist {
+    n: u64,
+    sum: u64,
+    max: u64,
+    buckets: [u32; crate::fw::LAT_BUCKETS],
+}
+
+impl LatHist {
+    fn new() -> Self {
+        LatHist { n: 0, sum: 0, max: 0, buckets: [0; crate::fw::LAT_BUCKETS] }
+    }
+    fn add(&mut self, ns: u64) {
+        self.n += 1;
+        self.sum += ns;
+        self.max = self.max.max(ns);
+        self.buckets[crate::fw::hist_idx(ns)] += 1;
+    }
+    /// Upper bound of the `p`th percentile's bucket, ns (no more than the largest latency seen).
+    fn pct(&self, p: u64) -> u64 {
+        let (mut acc, target) = (0u64, (self.n * p).div_ceil(100));
+        for (i, &c) in self.buckets.iter().enumerate() {
+            acc += u64::from(c);
+            if acc >= target {
+                return crate::fw::hist_lower(i + 1).min(self.max);
+            }
+        }
+        self.max
+    }
+    /// "latency avg .. us  p50 <= .. us  p99 <= .. us  max .. us".
+    fn line(&self, o: &mut ShellOut) {
+        w!(o, "latency avg {} us  p50 <= {} us  p99 <= {} us  max {} us   (percentiles are bucket bounds, within 12.5%)\n", self.sum / self.n.max(1) / 1000, self.pct(50) / 1000, self.pct(99) / 1000, self.max / 1000);
+    }
 }
 
 fn kib(n: u64) -> impl Display {
@@ -1274,7 +1331,7 @@ impl Ssd {
     fn kv_key<'b>(s: &str, buf: &'b mut [u8; KV_MAX_KEY_LEN]) -> Option<&'b [u8]> {
         let n = match s.strip_prefix("0x") {
             Some(h) if !h.is_empty() && h.len() % 2 == 0 && h.len() / 2 <= crate::kv::KV_LIMITS.max_key_len => {
-                for (d, c) in buf.iter_mut().zip(h.as_bytes().chunks_exact(2)) {
+                for (d, c) in buf.iter_mut().zip(h.as_bytes().as_chunks::<2>().0.iter()) {
                     *d = u8::from_str_radix(core::str::from_utf8(c).ok()?, 16).ok()?;
                 }
                 h.len() / 2
@@ -1332,10 +1389,10 @@ impl Ssd {
     #[cfg(all(feature = "cs", feature = "host"))]
     fn cs_hex(s: &str) -> Option<Vec<u8>> {
         let h = s.strip_prefix("0x").unwrap_or(s);
-        if h.is_empty() || h.len() % 2 != 0 || !h.bytes().all(|c| c.is_ascii_hexdigit()) {
+        if h.is_empty() || !h.len().is_multiple_of(2) || !h.bytes().all(|c| c.is_ascii_hexdigit()) {
             return None;
         }
-        h.as_bytes().chunks_exact(2).map(|c| core::str::from_utf8(c).ok().and_then(|x| u8::from_str_radix(x, 16).ok())).collect()
+        h.as_bytes().as_chunks::<2>().0.iter().map(|c| core::str::from_utf8(c).ok().and_then(|x| u8::from_str_radix(x, 16).ok())).collect()
     }
 
     /// A program given as a number or the name of a device-defined one.
@@ -1374,9 +1431,6 @@ impl Ssd {
     #[cfg(feature = "tcp")]
     fn sh_fabrics(&self, a: &[&str], o: &mut ShellOut) {
         use crate::nvmetcp::FabricsConfig;
-        fn on_off(v: bool) -> &'static str {
-            if v { "on" } else { "off" }
-        }
         if !a.is_empty() {
             let mut cfg = self.fabrics_config();
             match a {
@@ -1397,16 +1451,7 @@ impl Ssd {
                         cfg.require_ddgst = *v == "on";
                     }
                 }
-                ["auth", "host", nqn, secret] if !nqn.is_empty() && nqn.len() < 224 && secret.len() >= 8 && secret.len() <= 64 => {
-                    cfg.auth_secrets.retain(|(h, _)| h != nqn);
-                    cfg.auth_secrets.push(((*nqn).into(), secret.as_bytes().to_vec()));
-                }
-                ["auth", "del", nqn] => cfg.auth_secrets.retain(|(h, _)| h != nqn),
-                ["auth", "ctrl", "none"] => cfg.ctrl_secret = None,
-                ["auth", "ctrl", secret] if secret.len() >= 8 && secret.len() <= 64 => cfg.ctrl_secret = Some(secret.as_bytes().to_vec()),
-                ["auth", "require", v @ ("on" | "off")] => cfg.require_auth = *v == "on",
-                ["auth"] => {}
-                _ => return o.push_str("usage: fabrics [reset | allow any|list|add <hostnqn>|del <hostnqn> | digest header|data on|off | auth host <hostnqn> <secret 8-64 chars>|del <hostnqn>|ctrl <secret>|none|require on|off]\n"),
+                _ => return o.push_str("usage: fabrics [reset | allow any|list|add <hostnqn>|del <hostnqn> | digest header|data on|off]   (authentication: `crypto auth`)\n"),
             }
             self.set_fabrics_config(cfg.clone());
             w!(o, "policy: {}", if cfg.allow_any { "any host may connect" } else { "only the listed hosts may connect" });
@@ -1414,10 +1459,6 @@ impl Ssd {
                 w!(o, "\n  allowed {h}");
             }
             w!(o, "\n  require header digest {}, data digest {}  (new connections only; not stored over a power cycle)\n", on_off(cfg.require_hdgst), on_off(cfg.require_ddgst));
-            w!(o, "  authentication (DH-HMAC-CHAP, SHA-256, NULL group): required for all hosts {}, controller secret {}\n", on_off(cfg.require_auth), if cfg.ctrl_secret.is_some() { "set" } else { "none" });
-            for (h, _) in &cfg.auth_secrets {
-                w!(o, "  host {h}: secret set\n");
-            }
             return;
         }
         w!(o, "subsystem NQN {}\ndiscovery NQN {}\n", crate::fabrics::SUBNQN, crate::discovery::DISCOVERY_NQN);
@@ -1442,6 +1483,29 @@ impl Ssd {
         let t = self.tcp_stats();
         w!(o, "tcp: {open} open connection(s), {} commands, {} connects, {} PDUs in / {} out, {} R2T, {} termination(s), {} digest error(s), auth {} ok / {} failed\n", t.commands, t.connects, t.pdus_in, t.pdus_out, t.r2ts, t.term_reqs, t.digest_errors, t.auth_ok, t.auth_fail);
         w!(o, "in-capsule data up to {} B, bounce buffer {} B\n", crate::fabrics::MAX_INCAPSULE, crate::fabrics::BOUNCE_SIZE);
+    }
+
+    /// `crypto auth`: the DH-HMAC-CHAP secrets and policy of the fabrics (`a` is what follows `auth`).  Secrets are never printed.
+    #[cfg(feature = "tcp")]
+    fn sh_crypto_auth(&self, a: &[&str], o: &mut ShellOut) {
+        let mut cfg = self.fabrics_config();
+        match a {
+            ["host", nqn, secret] if !nqn.is_empty() && nqn.len() < 224 && secret.len() >= 8 && secret.len() <= 64 => {
+                cfg.auth_secrets.retain(|(h, _)| h != nqn);
+                cfg.auth_secrets.push(((*nqn).into(), secret.as_bytes().to_vec()));
+            }
+            ["del", nqn] => cfg.auth_secrets.retain(|(h, _)| h != nqn),
+            ["ctrl", "none"] => cfg.ctrl_secret = None,
+            ["ctrl", secret] if secret.len() >= 8 && secret.len() <= 64 => cfg.ctrl_secret = Some(secret.as_bytes().to_vec()),
+            ["require", v @ ("on" | "off")] => cfg.require_auth = *v == "on",
+            [] => {}
+            _ => return o.push_str("usage: crypto auth [host <hostnqn> <secret 8-64 chars> | del <hostnqn> | ctrl <secret>|none | require on|off]\n"),
+        }
+        self.set_fabrics_config(cfg.clone());
+        w!(o, "authentication (DH-HMAC-CHAP, SHA-256, NULL group): required for all hosts {}, controller secret {}  (new connections only; not stored over a power cycle)\n", on_off(cfg.require_auth), if cfg.ctrl_secret.is_some() { "set" } else { "none" });
+        for (h, _) in &cfg.auth_secrets {
+            w!(o, "  host {h}: secret set\n");
+        }
     }
 
     /// `tcp [conns|stats|close <id|all>|selftest confirm [hdgst] [ddgst]]`.
@@ -1794,7 +1858,7 @@ impl Ssd {
                 crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
             }
         }
-        let sum32: u64 = data.chunks_exact(4).fold(0u64, |s, w| s.wrapping_add(u64::from(u32::from_le_bytes([w[0], w[1], w[2], w[3]]))));
+        let sum32: u64 = data.as_chunks::<4>().0.iter().fold(0u64, |s, w| s.wrapping_add(u64::from(u32::from_le_bytes([w[0], w[1], w[2], w[3]]))));
         let mut ok = true;
         o.push_str("selftest (256 B incrementing pattern in local memory):\n");
         ok &= Self::cs_check(o, "crc32", self.cp_execute(DP_CRC32 as u16, RangeSel::Ranges(&sel), &[], 0, 0).await, u64::from(!crc));
@@ -1836,11 +1900,11 @@ impl Ssd {
         o.push_str(if ok { "selftest passed\n" } else { "selftest FAILED\n" });
     }
 
-    /// `kv <put|putx|putp|get|del|exists|list|clear|fill> ...`: the key-value namespace (NSID 4).  Without arguments `kv` prints the counters.
+    /// `kv <put|putx|putp|get|del|exists|list|clear|fill|bench> ...`: the key-value namespace (NSID 4).  Without arguments `kv` prints the counters.
     #[cfg(all(feature = "kv", feature = "host"))]
     async fn sh_kv_cmd(&self, a: &[&str], o: &mut ShellOut) {
         use crate::kv::{SO_ONLY_IF_EXISTS, SO_ONLY_IF_NEW};
-        const USAGE: &str = "usage: kv                              counters\n       kv put [-n|-e] <key> <text...>   store text (-n only if new, -e only if it exists)\n       kv putx [-n|-e] <key> <hex>      store bytes given in hex\n       kv putp <key> <byte|inc|rand> <len>  store a patterned value of len bytes\n       kv get <key>                     show a value\n       kv del <key>                     delete a key\n       kv exists <key>\n       kv list [-k] [prefix] [from <n>] keys and values (first 16 B) in order, -k keys only; from <n> pages\n       kv fill <n> [len]                keys k0000.. with an incrementing pattern\n       kv clear confirm                 delete every key\nkey: up to 16 bytes of text, or 0x and hex digits\n";
+        const USAGE: &str = "usage: kv                              counters\n       kv put [-n|-e] <key> <text...>   store text (-n only if new, -e only if it exists)\n       kv putx [-n|-e] <key> <hex>      store bytes given in hex\n       kv putp <key> <byte|inc|rand> <len>  store a patterned value of len bytes\n       kv get <key>                     show a value\n       kv del <key>                     delete a key\n       kv exists <key>\n       kv list [-k] [prefix] [from <n>] keys and values (first 16 B) in order, -k keys only; from <n> pages\n       kv fill <n> [len]                keys k0000.. with an incrementing pattern\n       kv clear confirm                 delete every key\n       kv bench put|get|mix <secs> [len] [keys] [confirm]  timed Store / Retrieve of keys kvb00000.. (len 64, 256 keys;\n                                        mix: 70% get; put and mix change the store and need confirm)\nkey: up to 16 bytes of text, or 0x and hex digits\n";
         let mut kb = [0u8; KV_MAX_KEY_LEN];
         let (sub, mut rest) = (a[0], &a[1..]);
         let mut so = 0u32;
@@ -1876,7 +1940,7 @@ impl Ssd {
                     return o.push_str("hex: an even number of hex digits\n");
                 }
                 self.host_with(self.kv_buf(), h.len() / 2, |s| {
-                    for (d, c) in s.iter_mut().zip(h.as_bytes().chunks_exact(2)) {
+                    for (d, c) in s.iter_mut().zip(h.as_bytes().as_chunks::<2>().0.iter()) {
                         *d = core::str::from_utf8(c).ok().and_then(|x| u8::from_str_radix(x, 16).ok()).unwrap_or(0); // digits were checked above
                     }
                 });
@@ -1887,8 +1951,8 @@ impl Ssd {
                 if len == 0 || len as usize > crate::kv::KV_LIMITS.max_value_len {
                     return w!(o, "len must be 1..{}\n", crate::kv::KV_LIMITS.max_value_len);
                 }
-                let mut seed = now_ns() | 1;
-                self.host_with(self.kv_buf(), len as usize, |s| fill_pat(s, p, &mut seed));
+                let mut rng = crate::crypto::rng::SimRng::new(now_ns());
+                self.host_with(self.kv_buf(), len as usize, |s| fill_pat(s, p, &mut rng));
                 self.kv_put(key, len as usize, 0, o).await;
             }
             ("get", [k]) => {
@@ -1991,11 +2055,8 @@ impl Ssd {
                 self.host_with(self.kv_buf(), len as usize, |s| s.iter_mut().enumerate().for_each(|(i, x)| *x = i as u8));
                 let mut ok = 0u64;
                 for i in 0..n {
-                    let mut name = [0u8; 5];
-                    for (d, p) in name.iter_mut().skip(1).zip([1000, 100, 10, 1]) {
-                        *d = b'0' + (i / p % 10) as u8;
-                    }
-                    name[0] = b'k';
+                    let mut name = *b"k0000";
+                    number_into(&mut name, 1, i);
                     match self.kv_command(Op::KvStore, crate::kv::kv_cdw(&name, len as u32, 0), self.kv_buf()).await {
                         Ok(c) if c.status == Status::Success => ok += 1,
                         Ok(c) => {
@@ -2010,6 +2071,7 @@ impl Ssd {
                 }
                 w!(o, "stored {ok} of {n} keys of {len} B\n");
             }
+            ("bench", _) => self.sh_kv_bench(rest, o).await,
             ("clear", ["confirm"]) => match self.kv_list_all(512).await {
                 Ok(keys) => {
                     let mut gone = 0usize;
@@ -2026,6 +2088,92 @@ impl Ssd {
         }
     }
 
+    /// `kv bench put|get|mix <secs 1..60> [len] [keys] [confirm]`: Store / Retrieve at queue depth 1 for `secs` seconds (at most
+    /// 200 000 commands) on keys `kvb00000`.. chosen at random among `keys`, values of `len` bytes.  A Retrieve of a key not stored is
+    /// a miss, not an error; one that returns another size than `len` is an error.
+    #[cfg(all(feature = "kv", feature = "host"))]
+    async fn sh_kv_bench(&self, a: &[&str], o: &mut ShellOut) {
+        const USAGE: &str = "usage: kv bench put|get|mix <secs 1..60> [len] [keys] [confirm]   (put and mix need confirm)\n";
+        let words: Vec<&str> = a.iter().copied().filter(|w| *w != "confirm").collect();
+        let confirmed = words.len() < a.len();
+        let (Some(&mode), Some(secs)) = (words.first(), words.get(1).and_then(|s| num(s)).filter(|s| (1..=60).contains(s))) else { return o.push_str(USAGE) };
+        let get_pct: u64 = match mode {
+            "put" => 0,
+            "get" => 100,
+            "mix" => 70,
+            _ => return o.push_str(USAGE),
+        };
+        let lim = crate::kv::KV_LIMITS;
+        let len = words.get(2).and_then(|s| num(s)).unwrap_or(64);
+        let keys = words.get(3).and_then(|s| num(s)).unwrap_or(256);
+        let max_keys = lim.max_keys.map_or(100_000, |m| m.get() as u64).min(100_000);
+        if words.len() > 4 || len == 0 || len as usize > lim.max_value_len || keys == 0 || keys > max_keys {
+            return w!(o, "len 1..{}, keys 1..{max_keys}\n{USAGE}", lim.max_value_len);
+        }
+        if get_pct < 100 && !confirmed {
+            return o.push_str(USAGE);
+        }
+        let buf = self.kv_buf();
+        let (t0, mut rng) = (bench_ns(), crate::crypto::rng::SimRng::new(now_ns() ^ bench_ns()));
+        let (mut puts, mut gets, mut misses, mut errs) = (0u64, 0u64, 0u64, 0u64);
+        let (mut put_lat, mut get_lat) = (LatHist::new(), LatHist::new());
+        let mut first_err = None;
+        while bench_ns() < t0 + secs * 1_000_000_000 && puts + gets < 200_000 {
+            let i = rng.below(keys);
+            let mut name = *b"kvb00000";
+            number_into(&mut name, 3, i);
+            let get = rng.below(100) < get_pct;
+            if !get {
+                // the value depends on the key, so a value stored under another key shows in a later `kv get`
+                self.host_with(buf, len as usize, |s| s.iter_mut().enumerate().for_each(|(k, x)| *x = (k as u64 ^ i) as u8));
+            }
+            let ts = bench_ns();
+            let r = self.kv_command(if get { Op::KvRetrieve } else { Op::KvStore }, crate::kv::kv_cdw(&name, len as u32, 0), buf).await;
+            let d = bench_ns() - ts;
+            let status = r.map(|c| (c.status, c.result));
+            match status {
+                Ok((Status::Success, size)) if !get || size == len => {}
+                Ok((s, _)) if get && s.to_nvme() == NvmeStatus::KV_KEY_DOES_NOT_EXIST => misses += 1,
+                Ok((Status::Success, size)) => {
+                    errs += 1;
+                    first_err.get_or_insert(alloc::format!("{}: value of {size} B, expected {len}", core::str::from_utf8(&name).unwrap_or("?")));
+                }
+                Ok((s, _)) => {
+                    errs += 1;
+                    first_err.get_or_insert(alloc::format!("{}", s.to_nvme().text_in(StatusSet::Kv)));
+                }
+                Err(e) => {
+                    errs += 1;
+                    first_err.get_or_insert(alloc::format!("{}", e.text_in(StatusSet::Kv)));
+                }
+            }
+            if get {
+                gets += 1;
+                get_lat.add(d);
+            } else {
+                puts += 1;
+                put_lat.add(d);
+            }
+        }
+        let el = (bench_ns() - t0).max(1);
+        let ops = puts + gets;
+        w!(o, "kv bench {mode}: {ops} ops in {} ms on {keys} keys of {len} B: {} ops/s  {} MB/s   {errs} errors\n", el / 1_000_000, ops * 1_000_000_000 / el, kib(ops * len * 1_000_000_000 / el / 1024));
+        if puts > 0 {
+            w!(o, "  store     {puts:>7}  ");
+            put_lat.line(o);
+        }
+        if gets > 0 {
+            w!(o, "  retrieve  {gets:>7}  ({misses} misses)  ");
+            get_lat.line(o);
+        }
+        if let Some(e) = first_err {
+            w!(o, "  first error: {e}\n");
+        }
+        if misses > 0 && get_pct == 100 {
+            o.push_str("  (misses: the keys are not there yet; `kv bench put <secs> ... confirm` stores them)\n");
+        }
+    }
+
     async fn sh_write(&self, a: &[&str], o: &mut ShellOut) {
         let usage = "usage: write <nsid> <lba> <hexbyte|inc|rand> [n] confirm\n";
         let (Some(buf), true) = (self.shell_buf(), a.last() == Some(&"confirm")) else { return o.push_str(usage) };
@@ -2034,8 +2182,8 @@ impl Ssd {
         if n == 0 || n > u64::from(BUF_BLOCKS) {
             return w!(o, "n must be 1..{BUF_BLOCKS}\n");
         }
-        let mut seed = now_ns() | 1;
-        self.host_with(buf, n as usize * PAGE_SIZE, |s| fill_pat(s, p, &mut seed));
+        let mut rng = crate::crypto::rng::SimRng::new(now_ns());
+        self.host_with(buf, n as usize * PAGE_SIZE, |s| fill_pat(s, p, &mut rng));
         let st = self.execute_ns(Op::Write, nsid as u32, lba, n as u32, buf).await;
         w!(o, "write ns {nsid} lba {lba} n {n}: {st}\n");
     }
@@ -2072,11 +2220,11 @@ impl Ssd {
         if n == 0 || n > 65536 {
             return o.push_str("n must be 1..65536\n");
         }
-        let mut seed = now_ns() | 1;
+        let mut rng = crate::crypto::rng::SimRng::new(now_ns());
         let (mut done, mut st) = (0u64, Status::Success);
         while done < n && st == Status::Success {
             let k = (n - done).min(u64::from(BUF_BLOCKS));
-            self.host_with(buf, k as usize * PAGE_SIZE, |s| fill_pat(s, p, &mut seed));
+            self.host_with(buf, k as usize * PAGE_SIZE, |s| fill_pat(s, p, &mut rng));
             st = self.execute_ns(Op::Write, nsid, lba + done, k as u32, buf).await;
             if st == Status::Success {
                 done += k;
@@ -2106,41 +2254,26 @@ impl Ssd {
         }
         self.host_fill(buf, PAGE_SIZE, 0x5A);
         let op = if write { Op::Write } else { Op::Read };
-        let (t0, mut seed) = (now_ns(), now_ns() | 1);
-        let (mut ops, mut errs, mut sum, mut maxl, mut lba) = (0u64, 0u64, 0u64, 0u64, 0u64);
-        let mut hist = [0u32; 40]; // log2 buckets of ns
-        while now_ns() < t0 + secs * 1_000_000_000 && ops < 200_000 {
+        let (t0, mut rng) = (bench_ns(), crate::crypto::rng::SimRng::new(now_ns() ^ bench_ns()));
+        let (mut ops, mut errs, mut lba) = (0u64, 0u64, 0u64);
+        let mut lat = LatHist::new();
+        while bench_ns() < t0 + secs * 1_000_000_000 && ops < 200_000 {
             if seq {
                 lba = (lba + 1) % nb;
             } else {
-                seed ^= seed << 13;
-                seed ^= seed >> 7;
-                seed ^= seed << 17;
-                lba = seed % nb;
+                lba = rng.below(nb);
             }
-            let ts = now_ns();
+            let ts = bench_ns();
             if self.execute_ns(op, nsid as u32, lba, 1, buf).await != Status::Success {
                 errs += 1;
             }
-            let d = now_ns() - ts;
-            sum += d;
-            maxl = maxl.max(d);
-            hist[(64 - d.max(1).leading_zeros() as usize).min(39)] += 1;
+            lat.add(bench_ns() - ts);
             ops += 1;
         }
-        let el = (now_ns() - t0).max(1);
-        let pct = |p: u64| {
-            let (mut acc, target) = (0u64, (ops * p).div_ceil(100));
-            for (i, &c) in hist.iter().enumerate() {
-                acc += u64::from(c);
-                if acc >= target {
-                    return 1u64 << i;
-                }
-            }
-            maxl
-        };
+        let el = (bench_ns() - t0).max(1);
         w!(o, "{} {} ns {nsid}: {ops} ops in {} ms  {} errors\n", if seq { "seq" } else { "rand" }, if write { "write" } else { "read" }, el / 1_000_000, errs);
-        w!(o, "{} IOPS  {} MB/s  latency avg {} us  p50 <= {} us  p99 <= {} us  max {} us   (percentiles are power-of-two bucket bounds)\n", ops * 1_000_000_000 / el, kib(ops * 4096 * 1_000_000_000 / el / 1024), sum / ops.max(1) / 1000, pct(50) / 1000, pct(99) / 1000, maxl / 1000);
+        w!(o, "{} IOPS  {} MB/s  ", ops * 1_000_000_000 / el, kib(ops * 4096 * 1_000_000_000 / el / 1024));
+        lat.line(o);
     }
 
     // ---- latency and health ----
@@ -2619,7 +2752,7 @@ impl Ssd {
         }
         let only = a.first().and_then(|s| s.parse::<usize>().ok());
         let mut n = [0usize; 4];
-        for die in (0..NUM_DIES).filter(|d| only.map_or(true, |k| k == *d)) {
+        for die in (0..NUM_DIES).filter(|d| only.is_none_or(|k| k == *d)) {
             w!(o, "die {die} (channel {}): ", crate::nand::die_to_ch(die));
             for b in 0..BLOCKS_PER_DIE {
                 let gb = die * BLOCKS_PER_DIE + b;
@@ -2641,6 +2774,113 @@ impl Ssd {
             o.push_str("\n");
         }
         w!(o, "free {}  open {}  full {}  bad {}   (digit = valid pages of a full block in tenths; `.` free, `O` open, `B` bad)\n", n[0], n[1], n[2], n[3]);
+    }
+
+    /// `crypto`: every cryptographic backend this build uses, the media keys, and the security commands grouped under it.
+    async fn sh_crypto(&self, a: &[&str], o: &mut ShellOut) {
+        match a {
+            [] => self.sh_crypto_backends(o),
+            ["keys"] => self.sh_crypto_keys(o),
+            ["random"] => self.sh_crypto_random(32, o),
+            ["random", n] => match n.parse::<usize>() {
+                Ok(n @ 1..=64) => self.sh_crypto_random(n, o),
+                _ => o.push_str("usage: crypto random [1..64]\n"),
+            },
+            #[cfg(feature = "otp")]
+            ["otp"] => self.sh_otp(o),
+            #[cfg(feature = "rot")]
+            ["rot"] => self.sh_rot(o),
+            #[cfg(all(feature = "tcg", feature = "host"))]
+            ["opal", "block-sid", rest @ ..] => match rest {
+                ["confirm"] => {
+                    let st = self.opal_block_sid().await;
+                    if st.is_success() { o.push_str("SID authentication blocked until the next power cycle\n") } else { w!(o, "Block SID failed: {st}\n") }
+                }
+                _ => o.push_str("usage: crypto opal block-sid confirm   (refuses SID authentication until the next power cycle)\n"),
+            },
+            #[cfg(all(feature = "tcg", feature = "host"))]
+            ["opal", "psid-revert", rest @ ..] => match rest {
+                [psid, "confirm"] => match self.opal_psid_revert(psid.as_bytes()).await {
+                    Ok(()) => o.push_str("reverted: all data erased, SID password is MSID, Locking SP inactive\n"),
+                    Err(st) => w!(o, "PSID revert failed: TCG status {st:#04x}\n"),
+                },
+                _ => o.push_str("usage: crypto opal psid-revert <psid> confirm   (erases every namespace; the PSID is the label value)\n"),
+            },
+            #[cfg(feature = "tcg")]
+            ["opal", "mbr"] => {
+                let (en, done, dor) = self.opal_mbr_state();
+                w!(o, "MBR shadow {}: enable {}  done {}  done on reset {}  ({} KiB table, NSID 1 blocks 0..{})\n", if cfg!(feature = "opal-mbr") { "supported" } else { "not built (feature opal-mbr)" }, on_off(en), on_off(done), on_off(dor), crate::opal::MBR_SIZE / 1024, crate::opal::MBR_BLOCKS);
+                let sum = self.opal_sum_rows();
+                w!(o, "Single User Mode {}: rows {:#x}\n", if cfg!(feature = "opal-sum") { "supported" } else { "not built (feature opal-sum)" }, sum);
+            }
+            #[cfg(feature = "tcg")]
+            ["opal", rest @ ..] => self.sh_opal(rest, o),
+            #[cfg(feature = "tcp")]
+            ["auth", rest @ ..] => self.sh_crypto_auth(rest, o),
+            _ => o.push_str("usage: crypto [keys | random [n] | opal [locks|mbr|block-sid confirm|psid-revert <psid> confirm] | otp | rot | auth host <hostnqn> <secret>|del <hostnqn>|ctrl <secret>|none|require on|off]\n"),
+        }
+    }
+
+    /// The backends: what each cryptographic job is done with in this build.
+    fn sh_crypto_backends(&self, o: &mut ShellOut) {
+        let on = |b: bool, s: &'static str| if b { s } else { "not built" };
+        o.push_str("cryptographic backends (chosen at compile time):\n");
+        #[cfg(feature = "encryption")]
+        {
+            let v = self.crypt_view();
+            w!(o, "  media cipher      {}  ({})\n", v.engine, if self.media_encrypted() { "AES-256-XTS, tweak = media LBA, one data unit per block" } else { "NOT ENCRYPTING: data is stored as written" });
+            o.push_str("  key wrap          RustCrypto aes-kw (AES-256 Key Wrap, RFC 3394)\n");
+            o.push_str("  key hygiene       zeroize (keys wiped on drop), subtle (constant-time compares)\n");
+        }
+        #[cfg(not(feature = "encryption"))]
+        o.push_str("  media cipher      none (feature encryption not built): data is stored as written\n");
+        w!(o, "  protocol random   RustCrypto chacha20 ChaCha20Rng, entropy: {}\n", self.rng.source().name());
+        o.push_str("  simulation random RustCrypto chacha20 ChaCha8Rng (seeded, reproducible)\n");
+        o.push_str("  hash / MAC / KDF  RustCrypto sha2 (SHA-256), hmac (HMAC-SHA-256), pbkdf2 (PBKDF2-HMAC-SHA-256)\n");
+        w!(o, "  passwords         {}\n", if cfg!(feature = "encryption") { "PBKDF2, 10000 iterations, per-drive random salt; verifier and key-encryption key derived apart" } else { "PBKDF2, 64 iterations, fixed salt" });
+        w!(o, "  signatures        {}\n", on(cfg!(feature = "rot"), "LMS / LM-OTS (SHA-256, H5, W8), crypto/rot.rs: secure boot, attestation"));
+        w!(o, "  fabrics auth      {}\n", on(cfg!(feature = "tcp"), "DH-HMAC-CHAP (SHA-256, NULL DH group), crypto/auth.rs"));
+        w!(o, "  TCG Opal          {}\n", on(cfg!(feature = "tcg"), "Opal 2 TPer, cmdset/tcg/opal.rs"));
+        let feats = [("encryption", cfg!(feature = "encryption")), ("crypto-erase", cfg!(feature = "crypto-erase")), ("cipher-null", cfg!(feature = "cipher-null")), ("opal-random", cfg!(feature = "opal-random")), ("opal-mbr", cfg!(feature = "opal-mbr")), ("opal-datastore", cfg!(feature = "opal-datastore")), ("opal-sum", cfg!(feature = "opal-sum")), ("opal-sessions", cfg!(feature = "opal-sessions"))];
+        o.push_str("  features         ");
+        for (n, b) in feats {
+            w!(o, " {n}{}", if b { "" } else { "(off)" });
+        }
+        o.push_str("\n");
+        #[cfg(feature = "encryption")]
+        {
+            let v = self.crypt_view();
+            w!(o, "keys: {} slot(s), {} sealed, Locking SP key {}; blocks encrypted {}  decrypted {}  refused (no key) {}  crypto erases {}\n", v.slots.len(), v.slots.iter().filter(|s| s.sealed).count(), if v.lsk_open { "open" } else { "closed" }, v.stats.encrypted, v.stats.decrypted, v.stats.no_key, v.erases);
+        }
+    }
+
+    fn sh_crypto_keys(&self, o: &mut ShellOut) {
+        #[cfg(feature = "encryption")]
+        {
+            let v = self.crypt_view();
+            w!(o, "engine {}  key loads {}  clears {}\n", v.engine, v.stats.key_loads, v.stats.key_clears);
+            w!(o, "Locking SP key {}, wrapped for {} authorit{}\n", if v.lsk_open { "open" } else { "closed" }, v.lsk_authorities, if v.lsk_authorities == 1 { "y" } else { "ies" });
+            for s in &v.slots {
+                let what = if s.slot == crate::crypto::keystore::DRIVE_SLOT { "drive (unclaimed blocks, KV, zones)".into() } else if cfg!(feature = "tcg") { alloc::format!("Opal row {}", s.slot) } else { alloc::format!("namespace {}", s.slot) };
+                w!(o, "  slot {:<2} {what:<36} {}  {}  generation {}\n", s.slot, if s.loaded { "in RAM " } else { "wrapped" }, if s.pending { "sealed, pending  " } else if s.sealed { "sealed (password)" } else { "device key       " }, s.kgen);
+            }
+            o.push_str("key map (media LBAs; ranges before namespaces, the rest is the drive slot):\n");
+            for e in &v.map {
+                w!(o, "  {:>8} .. {:<8} slot {}\n", e.start, e.end, e.slot);
+            }
+        }
+        #[cfg(not(feature = "encryption"))]
+        o.push_str("no media keys: feature encryption not built\n");
+    }
+
+    fn sh_crypto_random(&self, n: usize, o: &mut ShellOut) {
+        let mut b = [0u8; 64];
+        self.rng.fill(&mut b[..n]);
+        for x in &b[..n] {
+            w!(o, "{x:02x}");
+        }
+        w!(o, "\n({n} bytes, ChaCha20, entropy: {})\n", self.rng.source().name());
+        b.fill(0);
     }
 
     #[cfg(feature = "otp")]
@@ -2705,7 +2945,7 @@ impl Ssd {
         let (active, session, rows, users) = self.opal.view();
         w!(o, "Opal locking SP {}  session {}  {users} user(s) enabled  SID authentication {}\n", if active { "active" } else { "not active (manufactured)" }, if session { "open" } else { "none" }, if self.opal.sid_blocked() { "BLOCKED until power cycle" } else { "allowed" });
         for (i, r) in rows {
-            w!(o, "  range {i:<2} ns {} start {} len {}  read lock {}/{}  write lock {}/{}  lock on reset {}\n", r.nsid, r.start, r.len, onoff(r.rl), if r.rle { "enabled" } else { "off" }, onoff(r.wl), if r.wle { "enabled" } else { "off" }, if r.lor { "yes" } else { "no" });
+            w!(o, "  range {i:<2} ns {} start {} len {}  read lock {}/{}  write lock {}/{}  lock on reset {}\n", r.nsid, r.start, r.len, locked_word(r.rl), if r.rle { "enabled" } else { "off" }, locked_word(r.wl), if r.wle { "enabled" } else { "off" }, if r.lor { "yes" } else { "no" });
         }
     }
 
@@ -2723,7 +2963,7 @@ impl Ssd {
                 Some(ns) => w!(o, "  row {i:<2} global of ns {ns}"),
                 None => w!(o, "  row {i:<2} range ns {} [{}, +{}]", r.nsid, r.start, r.len),
             }
-            w!(o, "  read {}/{}  write {}/{}{}\n", onoff(r.rl), if r.rle { "on" } else { "off" }, onoff(r.wl), if r.wle { "on" } else { "off" }, if r.lor { "  lock on reset" } else { "" });
+            w!(o, "  read {}/{}  write {}/{}{}\n", locked_word(r.rl), on_off(r.rle), locked_word(r.wl), on_off(r.wle), if r.lor { "  lock on reset" } else { "" });
         }
     }
 
@@ -2847,7 +3087,7 @@ fn yn(v: u32) -> &'static str {
 }
 
 #[cfg(feature = "tcg")]
-fn onoff(v: bool) -> &'static str {
+fn locked_word(v: bool) -> &'static str {
     if v { "locked" } else { "unlocked" }
 }
 
@@ -3345,11 +3585,12 @@ const COMMANDS: &[(&str, &str)] = &[
     #[cfg(feature = "zns")]
     ("zones", "[n | changed | die] zoned namespace: zone states and write pointers; changed zone lists; zone placement on the dies"),
     #[cfg(feature = "tcp")]
+    ("crypto", "[keys | random [n] | opal [locks|mbr|block-sid confirm|psid-revert <psid> confirm] | otp | rot | auth ...]: cryptography: the backends in use (cipher engine, random generators and their entropy, hash / MAC / KDF / key wrap, signatures), the media keys and key map; `opal`, `otp` and `rot` are the Opal, fuse array and root of trust views; `auth` sets the fabrics DH-HMAC-CHAP secrets"),
     ("fabrics", "[reset | allow any|list|add <hostnqn>|del <hostnqn> | digest header|data on|off] NVMe-oF state: subsystem NQN, transports, the open association, TCP counters; with arguments the connection policy"),
     #[cfg(all(feature = "tcp", feature = "host"))]
     ("tcp", "[conns|stats|discover|close <id|all>|selftest confirm [hdgst] [ddgst]] NVMe/TCP connections, counters, the discovery log, close, loopback self test (which includes discovery)"),
     #[cfg(feature = "kv")]
-    ("kv", "key value store: counters; put|putx|putp|get|del|exists|list|fill|clear"),
+    ("kv", "key value store: counters; put|putx|putp|get|del|exists|list|fill|clear|bench"),
     #[cfg(feature = "cs")]
     ("compute", "[queue|slm|set|prog|run|selftest] computational programs, range sets, local memory and counters; `compute` alone shows the state, `queue` the parked Execute commands, `compute selftest` runs the programs"),
     ("dma", "DMA copy backend; engine transfers, bytes, errors"),
@@ -3400,16 +3641,10 @@ const COMMANDS: &[(&str, &str)] = &[
     ("expect", "[!]<text> : <command>: PASS when the output has (lacks) the text; `expect` shows the tally, `expect reset`"),
     ("lba", "<nsid> <lba>: where a block lives (die, channel, block, page) and its flash block's valid pages and erase count; unmapped or uncorrectable"),
     ("blocks", "[die] | bad: map of block states (F free, O open, U full, B bad) with valid pages and wear; `bad` lists the bad blocks"),
-    #[cfg(feature = "otp")]
-    ("otp", "fuse array: lifecycle, configuration, locks, ROTPK hashes, security version"),
-    #[cfg(feature = "rot")]
-    ("rot", "root of trust: boot record (slot, SVN, golden image), counters"),
     #[cfg(feature = "zns")]
     ("zrwa", "zones with a random write area: write pointer and window fill"),
     #[cfg(feature = "streams")]
     ("streams", "Streams directive: enabled controllers, per-namespace streams and write counts"),
-    #[cfg(feature = "tcg")]
-    ("opal", "[locks|block-sid confirm|psid-revert <psid> confirm]: Opal active, session, SID block state, locking ranges; `locks` lists every row, the namespace it guards and an open transaction; `block-sid` blocks SID authentication until a power cycle; `psid-revert` reverts the drive with the PSID"),
     #[cfg(feature = "pi")]
     ("pi", "protection information and metadata format per namespace"),
     #[cfg(feature = "virt")]
@@ -3548,11 +3783,12 @@ fn pcie_error_by_name(n: &str) -> Option<crate::pcie::PcieError> {
 
 /// Command categories shown by `help`: (name, heading, members).  Both the categories and the members of each are in name order (`categories_and_members_are_sorted` checks it).  A member that is not compiled in (or not registered) is left out.
 const CATEGORIES: &[(&str, &str, &[&str])] = &[
-    ("controller", "controller state and features:\n", &["ana", "ctl", "events", "fabrics", "features", "getfeat", "identify", "log", "ns", "opal", "queues", "ratelimit", "regs", "save", "setfeat", "topology", "virt"]),
+    ("controller", "controller state and features:\n", &["ana", "ctl", "events", "fabrics", "features", "getfeat", "identify", "log", "ns", "queues", "ratelimit", "regs", "save", "setfeat", "topology", "virt"]),
     ("data", "data path and namespaces:\n", &["bench", "cmp", "compute", "fill", "hexdump", "kv", "lba", "pi", "read", "sanitize", "scrub", "streams", "trim", "verify", "write", "zones", "zrwa"]),
-    ("firmware", "firmware and persistence:\n", &["boot", "fw", "nor", "otp", "rot"]),
+    ("firmware", "firmware and persistence:\n", &["boot", "fw", "nor"]),
     ("hardware", "transports and hardware:\n", &["fdp", "hmb", "pcie", "pmr", "rsv", "smbus", "tcp", "telnet", "uart", "usb"]),
     ("health", "health and performance:\n", &["aer", "blocks", "diff", "dma", "errors", "ftl", "gc", "lat", "nand", "power", "smart", "snap", "stats", "temp", "wear"]),
+    ("security", "security and encryption:\n", &["crypto"]),
     ("shell", "the shell itself:\n", &["alias", "echo", "expect", "help", "more", "repeat", "run", "unalias", "watch"]),
     ("system", "system:\n", &["board", "config", "debug", "dumpstate", "export", "flr", "heap", "mem", "panic", "pf", "powerfail", "reset", "status", "tasks", "time", "uptime", "version", "watchdog"]),
     ("test", "fault injection and self-test:\n", &["cut", "fault", "inject", "selftest"]),
@@ -3757,32 +3993,11 @@ impl Ssd {
             "repeat" => o.push_str("usage: repeat <n> <command...>\n"),
             "lba" => self.sh_lba(args, o),
             "blocks" => self.sh_blocks(args, o),
-            #[cfg(feature = "otp")]
-            "otp" => self.sh_otp(o),
-            #[cfg(feature = "rot")]
-            "rot" => self.sh_rot(o),
+            "crypto" => self.sh_crypto(args, o).await,
             #[cfg(feature = "zns")]
             "zrwa" => self.sh_zrwa(o),
             #[cfg(feature = "streams")]
             "streams" => self.sh_streams(o),
-            #[cfg(all(feature = "tcg", feature = "host"))]
-            "opal" if args.first() == Some(&"block-sid") => match args {
-                [_, "confirm"] => {
-                    let st = self.opal_block_sid().await;
-                    if st.is_success() { o.push_str("SID authentication blocked until the next power cycle\n") } else { w!(o, "Block SID failed: {st}\n") }
-                }
-                _ => o.push_str("usage: opal block-sid confirm   (refuses SID authentication until the next power cycle)\n"),
-            },
-            #[cfg(all(feature = "tcg", feature = "host"))]
-            "opal" if args.first() == Some(&"psid-revert") => match args {
-                [_, psid, "confirm"] => match self.opal_psid_revert(psid.as_bytes()).await {
-                    Ok(()) => o.push_str("reverted: all data erased, SID password is MSID, Locking SP inactive\n"),
-                    Err(st) => w!(o, "PSID revert failed: TCG status {st:#04x}\n"),
-                },
-                _ => o.push_str("usage: opal psid-revert <psid> confirm   (erases every namespace; the PSID is the label value)\n"),
-            },
-            #[cfg(feature = "tcg")]
-            "opal" => self.sh_opal(args, o),
             #[cfg(feature = "pi")]
             "pi" => self.sh_pi(o),
             #[cfg(feature = "virt")]
@@ -3814,7 +4029,7 @@ impl Ssd {
                 // categories in name order, "other" (commands outside every category) among them; members in name order
                 let mut last: Option<&str> = None;
                 loop {
-                    let next = CATEGORIES.iter().map(|c| c.0).chain(core::iter::once("other")).filter(|n| last.map_or(true, |l| *n > l)).min();
+                    let next = CATEGORIES.iter().map(|c| c.0).chain(core::iter::once("other")).filter(|n| last.is_none_or(|l| *n > l)).min();
                     let Some(cat) = next else { break };
                     last = Some(cat);
                     let mut any = false;
@@ -3824,7 +4039,7 @@ impl Ssd {
                         let reg = self.shell.cmds.borrow();
                         let names = || COMMANDS.iter().map(|e| e.0).chain(reg.iter().flatten().map(|e| e.0));
                         let mut prev: Option<&str> = None;
-                        while let Some(n) = names().filter(|n| category_of(n).is_none() && prev.map_or(true, |p| *n > p)).min() {
+                        while let Some(n) = names().filter(|n| category_of(n).is_none() && prev.is_none_or(|p| *n > p)).min() {
                             prev = Some(n);
                             if !any {
                                 o.push_str("  other     ");
@@ -3877,7 +4092,7 @@ impl Ssd {
                 if last.is_some_and(|l| n <= l) || !keep(n) {
                     continue;
                 }
-                if best.map_or(true, |b| n <= b.0) {
+                if best.is_none_or(|b| n <= b.0) {
                     best = Some((n, h)); // `<=`: a later (registered) entry of the same name wins
                 }
             }
@@ -4323,7 +4538,7 @@ impl Ssd {
                         'B' => 3,
                         _ => 2,
                     }] += 1;
-                    if st == 'U' && !meta && victim.map_or(true, |v| valid < v.1) {
+                    if st == 'U' && !meta && victim.is_none_or(|v| valid < v.1) {
                         victim = Some((gb, valid));
                     }
                 }
@@ -4991,7 +5206,7 @@ async fn write_out<IO: ShellIo>(io: &mut IO, text: &str, paged: bool) -> Result<
             }
             None => io.write_all(piece.as_bytes()).await?,
         }
-        if paged && lines % PAGE_LINES == 0 && lines > 0 && piece.ends_with('\n') {
+        if paged && lines.is_multiple_of(PAGE_LINES) && lines > 0 && piece.ends_with('\n') {
             io.write_all(b"--More-- (space: next page, q: stop)").await?;
             let mut k = [0u8; 1];
             let n = io.read(&mut k).await?;

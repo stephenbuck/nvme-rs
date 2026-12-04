@@ -70,7 +70,7 @@ fn factory_boot_then_trial_then_confirm() {
 
 fn pad4(b: &[u8]) -> Vec<u8> {
     let mut v = b.to_vec();
-    while v.len() % 4 != 0 {
+    while !v.len().is_multiple_of(4) {
         v.push(0);
     }
     v

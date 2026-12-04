@@ -136,7 +136,7 @@ impl<N: NandDriver> BbtNand<N> {
                 }
                 self.inner.peek(ppn(gb, p), &mut buf).await;
                 if let Some((v, tab)) = parse(&buf) {
-                    if best.as_ref().map_or(true, |(bv, _)| v > *bv) {
+                    if best.as_ref().is_none_or(|(bv, _)| v > *bv) {
                         best = Some((v, tab));
                     }
                 }

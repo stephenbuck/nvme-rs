@@ -211,7 +211,7 @@ fn nor_fw_and_boot_commands() {
         // put an image in slot 2 and activate it from the shell
         let im = build_fw_image("v2", 0, &vec![5u8; 9000]);
         let mut padded = im.clone();
-        while padded.len() % 4 != 0 {
+        while !padded.len().is_multiple_of(4) {
             padded.push(0);
         }
         ssd.fw_download(&padded).await.unwrap();

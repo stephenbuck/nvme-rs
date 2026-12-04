@@ -204,7 +204,7 @@ pub mod bits {
             let hi = (hi as usize).min(self.len) as u32;
             let mut i = lo;
             while i < hi {
-                if i % 64 == 0 && i + 64 <= hi && self.w[i as usize / 64] == 0 {
+                if i.is_multiple_of(64) && i + 64 <= hi && self.w[i as usize / 64] == 0 {
                     i += 64;
                     continue;
                 }

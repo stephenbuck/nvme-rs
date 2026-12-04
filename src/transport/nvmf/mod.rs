@@ -8,8 +8,6 @@ pub mod port;
 pub mod nvmetcp;
 #[cfg(feature = "tcp")]
 pub mod discovery;
-#[cfg(feature = "tcp")]
-pub mod auth;
 #[cfg(all(feature = "tcp", feature = "std"))]
 pub mod net;
 #[cfg(feature = "rdma")]

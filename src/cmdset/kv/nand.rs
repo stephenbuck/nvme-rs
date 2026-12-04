@@ -33,7 +33,6 @@ use core::cell::{Cell, RefCell};
 
 use crate::config::*;
 use crate::ftl::FtlError;
-use crate::media::AnyMedia;
 use crate::nvme::NvmeStatus;
 use crate::sync::FifoLock;
 use crate::system::Ssd;
@@ -236,11 +235,12 @@ fn status(e: FtlError) -> NvmeStatus {
     match e {
         FtlError::NoSpace => NvmeStatus::CAPACITY_EXCEEDED,
         FtlError::Media => NvmeStatus::KV_UNRECOVERED_ERROR,
+        FtlError::Locked => NvmeStatus::ACCESS_DENIED,
     }
 }
 
 /// Read page `seq` of generation `ns_gen` into `buf`: `None` if it is not there (unmapped, unreadable, another page or generation).
-async fn read_page(m: &mut AnyMedia, seq: u64, ns_gen: u32, buf: &mut [u8]) -> Option<Hdr> {
+async fn read_page(m: &mut crate::media::SealedMedia, seq: u64, ns_gen: u32, buf: &mut [u8]) -> Option<Hdr> {
     let l = lba(seq);
     if !m.is_mapped(l) || m.read(l, buf).await.is_err() {
         return None;
@@ -431,7 +431,7 @@ pub struct NandKv {
 
 impl NandKv {
     /// Program the head page as it is.
-    async fn flush(m: &mut AnyMedia, st: &mut LogState) -> Result<(), FtlError> {
+    async fn flush(m: &mut crate::media::SealedMedia, st: &mut LogState) -> Result<(), FtlError> {
         let p = &mut st.page;
         put_u32(p, H_MAGIC, MAGIC);
         put_u64(p, H_SEQ, st.head);
@@ -446,7 +446,7 @@ impl NandKv {
     }
 
     /// Append `parts` to the stream; full pages are programmed as they fill, the partial one is not (`sync`).
-    async fn append(ssd: &Ssd, m: &mut AnyMedia, st: &mut LogState, parts: &[Part<'_>]) -> Result<(), FtlError> {
+    async fn append(ssd: &Ssd, m: &mut crate::media::SealedMedia, st: &mut LogState, parts: &[Part<'_>]) -> Result<(), FtlError> {
         for part in parts {
             let len = match part {
                 Part::Bytes(b) => b.len(),
@@ -474,7 +474,7 @@ impl NandKv {
     }
 
     /// Make what was appended durable: program the partial head page (the last full one went out when it filled).
-    async fn sync(m: &mut AnyMedia, st: &mut LogState) -> Result<(), FtlError> {
+    async fn sync(m: &mut crate::media::SealedMedia, st: &mut LogState) -> Result<(), FtlError> {
         if st.fill == 0 {
             return Ok(());
         }
@@ -484,7 +484,7 @@ impl NandKv {
     /// Write the live store (and `cfg`) as a snapshot and retire the old log.  The caller holds the lock.  An error means the snapshot was
     /// not committed: the old log and the index are as they were.
     #[allow(clippy::await_holding_refcell_ref)] // `st` / `idx` stay borrowed across the flash awaits: the caller holds `lock`
-    async fn compact(&self, ssd: &Ssd, m: &mut AnyMedia, st: &mut LogState, cfg: u8) -> Result<(), FtlError> {
+    async fn compact(&self, ssd: &Ssd, m: &mut crate::media::SealedMedia, st: &mut LogState, cfg: u8) -> Result<(), FtlError> {
         let old_start = st.start;
         if st.fill > 0 {
             st.head += 1; // the snapshot begins on a page of its own
@@ -629,7 +629,7 @@ impl NandKv {
             }
             ms.pages_read += 1;
             if let Some(h) = parse_hdr(&st.rd) {
-                if h.ns_gen == ns_gen && h.seq % N == pos && best.map_or(true, |b| h.seq > b.seq) {
+                if h.ns_gen == ns_gen && h.seq % N == pos && best.is_none_or(|b| h.seq > b.seq) {
                     best = Some(h);
                 }
             }
@@ -898,6 +898,11 @@ impl KvBackend for NandKv {
     }
     fn mounted(&self) -> bool {
         self.mounted.get() != Mounted::No
+    }
+
+    fn remount(&self) {
+        self.mounted.set(Mounted::No);
+        self.failed.set(false); // a log read with the wrong keys looked damaged: the replay decides again
     }
     fn failed(&self) -> bool {
         self.failed.get()

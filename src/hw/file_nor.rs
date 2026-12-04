@@ -19,7 +19,6 @@ use alloc::vec;
 
 use crate::config::*;
 use crate::nor::{NorError, NorFlash};
-use crate::time::sleep_ns;
 
 const SECTOR: usize = 4096;
 
@@ -99,7 +98,7 @@ impl NorFlash for FileNor {
 
     async fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), NorError> {
         let o = offset as usize;
-        if o % Self::WRITE_SIZE != 0 || bytes.len() % Self::WRITE_SIZE != 0 {
+        if !o.is_multiple_of(Self::WRITE_SIZE) || !bytes.len().is_multiple_of(Self::WRITE_SIZE) {
             return Err(NorError::Unaligned);
         }
         if o + bytes.len() > self.size {

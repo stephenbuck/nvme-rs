@@ -658,6 +658,87 @@ impl Media for AnyMedia {
 }
 
 
+/// The media as the firmware reaches it: the [`AnyMedia`], and with the `encryption` feature the inline cipher in front of it.  Its
+/// `read` / `write` / `write_ruh` / `write_die` / `peek` encrypt and decrypt every block (see `crypto/sed.rs`); everything else reaches the
+/// media through `Deref`, so garbage collection and wear levelling only ever move ciphertext.  Code that takes the media from a
+/// [`MediaGuard`] must take `&mut SealedMedia`, not `&mut AnyMedia`, or it would bypass the cipher.
+#[derive(Debug)]
+pub struct SealedMedia {
+    media: AnyMedia,
+    #[cfg(feature = "encryption")]
+    pub(crate) crypt: Option<alloc::rc::Rc<crate::crypto::sed::Crypt>>,
+}
+
+impl Deref for SealedMedia {
+    type Target = AnyMedia;
+    fn deref(&self) -> &AnyMedia {
+        &self.media
+    }
+}
+
+impl DerefMut for SealedMedia {
+    fn deref_mut(&mut self) -> &mut AnyMedia {
+        &mut self.media
+    }
+}
+
+#[cfg(feature = "encryption")]
+impl SealedMedia {
+    pub async fn read(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), FtlError> {
+        self.media.read(lba, buf).await?;
+        match &self.crypt {
+            Some(c) if self.media.is_mapped(lba) => c.open(lba, buf),
+            _ => Ok(()),
+        }
+    }
+    pub async fn peek(&mut self, lba: u32, buf: &mut [u8]) {
+        self.media.peek(lba, buf).await;
+        if let Some(c) = &self.crypt {
+            if self.media.is_mapped(lba) && c.open(lba, buf).is_err() {
+                buf.fill(0);
+            }
+        }
+    }
+    pub async fn write(&mut self, lba: u32, data: &[u8]) -> Result<(), FtlError> {
+        self.sealed_write(lba, data, Place::Any).await
+    }
+    pub async fn write_ruh(&mut self, lba: u32, data: &[u8], ruh: usize, first_die: usize, ndies: usize) -> Result<(), FtlError> {
+        self.sealed_write(lba, data, Place::Ruh { ruh, first_die, ndies }).await
+    }
+    pub async fn write_die(&mut self, lba: u32, data: &[u8], die: usize) -> Result<(), FtlError> {
+        self.sealed_write(lba, data, Place::Die(die)).await
+    }
+
+    /// Encrypt (when there is a cipher) and write, where `place` says.
+    async fn sealed_write(&mut self, lba: u32, data: &[u8], place: Place) -> Result<(), FtlError> {
+        let crypt = self.crypt.clone();
+        let sealed = match &crypt {
+            Some(c) => Some(c.seal(lba, data)?),
+            None => None,
+        };
+        let d = sealed.as_deref().unwrap_or(data);
+        let r = match place {
+            Place::Any => self.media.write(lba, d).await,
+            Place::Ruh { ruh, first_die, ndies } => self.media.write_ruh(lba, d, ruh, first_die, ndies).await,
+            Place::Die(die) => self.media.write_die(lba, d, die).await,
+        };
+        if let (Some(c), Some(buf)) = (crypt, sealed) {
+            c.give_back(buf);
+        }
+        r
+    }
+}
+
+/// Where a [`SealedMedia`] write goes.
+#[cfg(feature = "encryption")]
+#[derive(Clone, Copy)]
+enum Place {
+    Any,
+    /// A reclaim unit handle's die range (FDP).
+    Ruh { ruh: usize, first_die: usize, ndies: usize },
+    Die(usize),
+}
+
 /// The media shared by the controllers of a subsystem: an asynchronous exclusive lock around an [`AnyMedia`].
 ///
 /// * `lock().await` for anything that reaches the flash (and for mutations that must not interleave with it): the guard is held across the
@@ -665,7 +746,7 @@ impl Media for AnyMedia {
 /// * `try_get()` for synchronous readers (counters, the shell): `None` while an operation is in flight.  Nothing blocks.
 #[derive(Debug)]
 pub struct MediaCell {
-    inner: RefCell<AnyMedia>,
+    inner: RefCell<SealedMedia>,
     waiters: RefCell<Vec<Waker>>,
     /// The figures SMART, the log pages and telemetry report, as they were the last time the media was free: they stay available while an operation is in flight.
     summary: Cell<Summary>,
@@ -686,13 +767,18 @@ pub struct Summary {
 
 #[derive(Debug)]
 pub struct MediaGuard<'a> {
-    g: Option<RefMut<'a, AnyMedia>>,
+    g: Option<RefMut<'a, SealedMedia>>,
     cell: &'a MediaCell,
 }
 
 impl MediaCell {
     #[must_use]
     pub fn new(media: AnyMedia) -> Self {
+        let media = SealedMedia {
+            media,
+            #[cfg(feature = "encryption")]
+            crypt: None,
+        };
         MediaCell { inner: RefCell::new(media), waiters: RefCell::new(Vec::new()), summary: Cell::new(Summary::default()), grants: Cell::new(0) }
     }
 
@@ -707,7 +793,13 @@ impl MediaCell {
     }
 
     pub fn into_inner(self) -> AnyMedia {
-        self.inner.into_inner()
+        self.inner.into_inner().media
+    }
+
+    /// Put the inline cipher in front of the media (the subsystem does, when it is built).
+    #[cfg(feature = "encryption")]
+    pub(crate) fn set_crypt(&self, c: alloc::rc::Rc<crate::crypto::sed::Crypt>) {
+        self.inner.borrow_mut().crypt = Some(c);
     }
 
     /// Exclusive access now, or `None` if an operation holds it.
@@ -773,7 +865,7 @@ impl<'a> Future for LockFuture<'a> {
 }
 
 impl Deref for MediaGuard<'_> {
-    type Target = AnyMedia;
+    type Target = SealedMedia;
     fn deref(&self) -> &Self::Target {
         self.g.as_ref().expect("the guard holds the media until it is dropped")
     }

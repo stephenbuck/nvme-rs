@@ -478,7 +478,7 @@ impl<'a> FabricsPort<'a> {
     #[cfg(feature = "tcp")]
     pub fn tcp_is_closed(&self, id: u16) -> bool {
         self.reap();
-        self.tcp_handle(id).map_or(true, |(o, l)| o.tcp_is_closed(l))
+        self.tcp_handle(id).is_none_or(|(o, l)| o.tcp_is_closed(l))
     }
 
     #[cfg(feature = "host")]

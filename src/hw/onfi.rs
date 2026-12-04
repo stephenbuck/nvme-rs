@@ -219,7 +219,8 @@ pub struct SimChip {
     spare: Vec<u8>, // inverted
     blk: Vec<BlkState>,
     injected: Vec<u16>,
-    rng: u64,
+    /// Error injection's random stream (reproducible from the seed).
+    rng: crate::crypto::rng::SimRng,
     endurance: u32,
     // registers
     creg: [Vec<u8>; PLANES], // cache register (the host side), one per plane
@@ -273,7 +274,7 @@ impl SimChip {
             spare: vec![0; pages * SPARE_SIZE],
             blk: vec![BlkState::default(); blocks],
             injected: vec![0; pages],
-            rng: if seed != 0 { u64::from(seed) } else { 1 },
+            rng: crate::crypto::rng::SimRng::new(u64::from(seed)),
             endurance: PE_ENDURANCE,
             creg: [vec![0xFF; PAGE_REG], vec![0xFF; PAGE_REG]],
             preg: [vec![0xFF; PAGE_REG], vec![0xFF; PAGE_REG]],
@@ -311,12 +312,7 @@ impl SimChip {
     }
 
     fn rnd(&mut self) -> u32 {
-        let mut x = self.rng;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.rng = x;
-        (x.wrapping_mul(2685821657736338717) >> 32) as u32
+        self.rng.next_u32()
     }
 
     fn set_spare_byte(&mut self, blk: usize, page: usize, off: usize, v: u8) {

@@ -256,7 +256,7 @@ impl ZnsState {
 }
 
 /// Write block `p` of zone `z`: to the zone's die with the zone-to-die mapping, anywhere (striped) without it.
-async fn zone_write(g: &mut crate::media::AnyMedia, z: usize, p: u64, data: &[u8]) -> Result<(), crate::ftl::FtlError> {
+async fn zone_write(g: &mut crate::media::SealedMedia, z: usize, p: u64, data: &[u8]) -> Result<(), crate::ftl::FtlError> {
     if ZNS_DIE_MAP {
         g.write_die(data_lba(z, p), data, zns_zone_die(z)).await
     } else {
@@ -895,7 +895,7 @@ impl Ssd {
                 return fail(NvmeStatus::INVALID_ZONE_STATE_TRANSITION);
             }
             let to = slba - zone0 as u64 * ZNS_ZONE_SIZE;
-            if to <= wp || to - wp > ZNS_ZRWAS || to > ZNS_ZONE_CAP || ((to - wp) % ZNS_ZRWAFG != 0 && to != ZNS_ZONE_CAP) {
+            if to <= wp || to - wp > ZNS_ZRWAS || to > ZNS_ZONE_CAP || (!(to - wp).is_multiple_of(ZNS_ZRWAFG) && to != ZNS_ZONE_CAP) {
                 return fail(NvmeStatus::INVALID_FIELD);
             }
             return match self.zrwa_commit(zone0, to - wp).await {
@@ -1081,7 +1081,7 @@ impl Ssd {
 
     /// Write whole blocks at `slba` (must be the zone's write pointer).
     pub async fn zns_write(&self, slba: u64, data: &[u8]) -> Result<(), NvmeStatus> {
-        if data.is_empty() || data.len() % PAGE_SIZE != 0 || data.len() > SLM_MAX_XFER {
+        if data.is_empty() || !data.len().is_multiple_of(PAGE_SIZE) || data.len() > SLM_MAX_XFER {
             return Err(NvmeStatus::INVALID_FIELD);
         }
         let host = self.zns_buf();
@@ -1105,7 +1105,7 @@ impl Ssd {
 
     /// Zone Append to the zone starting at `zslba`; returns the LBA the data was written at.
     pub async fn zns_append(&self, zslba: u64, data: &[u8]) -> Result<u64, NvmeStatus> {
-        if data.is_empty() || data.len() % PAGE_SIZE != 0 || data.len() > SLM_MAX_XFER {
+        if data.is_empty() || !data.len().is_multiple_of(PAGE_SIZE) || data.len() > SLM_MAX_XFER {
             return Err(NvmeStatus::INVALID_FIELD);
         }
         let host = self.zns_buf();

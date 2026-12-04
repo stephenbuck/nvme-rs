@@ -14,6 +14,7 @@ was used.**
 | Firmware slot table, active / next slot, boot record | log records | immediately on commit; the command waits |
 | Firmware images (up to `FW_IMAGE_MAX` = 1 MiB each, 3 slots) | image slots | on commit, before the table says "present" |
 | Clean shutdown marker | log record | cleared at boot, set by `nor_clean_shutdown` |
+| Media key record (`KEY_KEYS`, feature `encryption`, docs/ENCRYPTION.md) | key log | at the next flush after a key changes |
 
 The boot decision, the new power-cycle count and "not shut down cleanly" are made durable **before** the controller
 serves its first command (`nor_boot`).
@@ -34,7 +35,13 @@ Mount scans everything and repairs: a sector that is neither blank nor has a val
 is erased; a torn record at the tail of the current sector (bad CRC) forces a rotation. Records are padded to the
 chip's program unit (tested with 1, 4, 8 and 32 byte units).
 
-Limits: the whole live set must fit one erase sector (a put that would not fit returns `TooLarge`, nothing changes);
+**Key log.**  With `encryption` the layout adds `NOR_KEY_SECTORS` (2) more sectors after the image slots, a second ring of the same
+format that holds only the keys in `KEY_LOG_KEYS` (the media key record, up to about 1.9 KiB).  The record log's sectors and the image
+slots stay where they were, so a NOR written without encryption mounts unchanged (the key log starts blank); the layout needs that much
+more flash (`NorLayout::fit`).  A ring of two sectors rotates as the main one does: the full sector is snapshotted into the blank one,
+then erased.
+
+Limits: the whole live set of a ring must fit one erase sector (a put that would not fit returns `TooLarge`, nothing changes);
 at 4 KiB sectors there is room for the roughly 3 KiB the firmware stores. Sequence numbers are u32 and not wrap-handled.
 
 Tested: a power cut at **every** program / erase step of a workload with several rotations (also a key that was

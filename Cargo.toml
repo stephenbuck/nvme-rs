@@ -2,7 +2,7 @@
 name = "nvme-rs"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.75"
+rust-version = "1.89"
 description = "SSD-emulating DMA controller firmware on the Embassy async framework"
 license = "MIT"
 readme = "README.md"
@@ -42,13 +42,13 @@ target-rp2350 = ["defmt", "executor", "embedded-storage", "embassy-usb", "nor-me
 # `default` = `full`: every optional capability.  Features are additive, so to pick a smaller set turn the defaults off and name a profile:
 #   default-features = false, features = ["minimal"]      (or "enterprise", or your own list from docs/FEATURES.md)
 # `full`: everything below that is on by default.
-full = ["embedded-storage", "embedded-hal-async", "embedded-io", "embassy-usb", "pi", "kv", "cs", "zns", "zns-die-map", "tcg", "mctp", "smbus", "shell", "log-text", "uart", "sgl", "tcp", "pcie", "hmb", "cmb", "pmr", "rdma", "rsv", "otp", "rot", "nswp", "hbs", "pel", "nsmgmt", "format", "firmware", "sanitize", "selftest", "directives", "streams", "dbbuf", "virt", "migration", "lockdown", "lbastatus", "telemetry", "timestamp", "keepalive", "hctm", "apst", "ratelimit", "compare", "write-uncorrectable", "dsm", "write-zeroes", "verify", "copy", "fused", "errrec", "idlists", "logpages", "fdp", "arb", "vendor", "cs-ebpf", "coalescing", "led"]
+full = ["embedded-storage", "embedded-hal-async", "embedded-io", "embassy-usb", "pi", "kv", "cs", "zns", "zns-die-map", "tcg", "mctp", "smbus", "shell", "log-text", "uart", "sgl", "tcp", "pcie", "hmb", "cmb", "pmr", "rdma", "rsv", "otp", "rot", "nswp", "hbs", "pel", "nsmgmt", "format", "firmware", "sanitize", "selftest", "directives", "streams", "dbbuf", "virt", "migration", "lockdown", "lbastatus", "telemetry", "timestamp", "keepalive", "hctm", "apst", "ratelimit", "compare", "write-uncorrectable", "dsm", "write-zeroes", "verify", "copy", "fused", "errrec", "idlists", "logpages", "fdp", "arb", "vendor", "cs-ebpf", "coalescing", "led", "encryption", "crypto-erase", "opal-random", "opal-mbr", "opal-datastore", "opal-sum", "opal-sessions"]
 default = ["full"]
 # `minimal`: a PCIe NVMe SSD with the basics: Identify, I/O queues, Format, firmware download / commit, Trim, Write Zeroes, timestamp, keep alive,
 # and the UART console.  No fabrics, management, security, virtualization, computational storage, zoned or key-value namespaces.
 minimal = ["pcie", "timestamp", "keepalive", "format", "firmware", "dsm", "write-zeroes", "shell", "uart", "coalescing", "led"]
 # `enterprise`: `full` without the client features (Host Memory Buffer, autonomous power state transitions, host controlled thermal management).
-enterprise = ["pi", "kv", "cs", "zns", "zns-die-map", "tcg", "mctp", "smbus", "shell", "log-text", "uart", "sgl", "tcp", "pcie", "cmb", "pmr", "rdma", "rsv", "otp", "rot", "nswp", "hbs", "pel", "nsmgmt", "format", "firmware", "sanitize", "selftest", "directives", "streams", "dbbuf", "virt", "migration", "lockdown", "lbastatus", "telemetry", "timestamp", "keepalive", "ratelimit", "compare", "write-uncorrectable", "dsm", "write-zeroes", "verify", "copy", "fused", "errrec", "idlists", "logpages", "fdp", "arb", "vendor", "cs-ebpf", "coalescing", "led"]
+enterprise = ["pi", "kv", "cs", "zns", "zns-die-map", "tcg", "mctp", "smbus", "shell", "log-text", "uart", "sgl", "tcp", "pcie", "cmb", "pmr", "rdma", "rsv", "otp", "rot", "nswp", "hbs", "pel", "nsmgmt", "format", "firmware", "sanitize", "selftest", "directives", "streams", "dbbuf", "virt", "migration", "lockdown", "lbastatus", "telemetry", "timestamp", "keepalive", "ratelimit", "compare", "write-uncorrectable", "dsm", "write-zeroes", "verify", "copy", "fused", "errrec", "idlists", "logpages", "fdp", "arb", "vendor", "cs-ebpf", "coalescing", "led", "encryption", "crypto-erase", "opal-random", "opal-mbr", "opal-datastore", "opal-sum", "opal-sessions"]
 # Weighted round robin with urgent priority class, arbitration burst, dispatch log (src/features/arb.rs, CAP.AMS bit 17).  Off: plain round robin,
 # one command per turn; the FID 01h value is stored and ignored.
 arb = []
@@ -87,6 +87,21 @@ zns = []
 zns-die-map = ["zns"]
 # TCG Opal (Security Send / Receive, src/cmdset/tcg/opal.rs).  Off: the commands are invalid, I/O is never range-locked.
 tcg = []
+# Self-encrypting drive (docs/ENCRYPTION.md): AES-256-XTS on every block through a pluggable engine (src/crypto/engine.rs), one media
+# key per Opal locking row (per namespace without `tcg`), wrapped at rest, replaced by a cryptographic erase.
+encryption = ["dep:aes", "dep:aes-kw"]
+# The null cipher backend instead of AES-256-XTS (src/crypto/engine.rs): data stored as written, keys only bookkept.  For benchmarks
+# and raw-flash debugging; the drive reports no media encryption.
+cipher-null = ["encryption"]
+# Sanitize Crypto Erase and Format NVM with SES 2 (cryptographic erase): replace the media keys.
+crypto-erase = ["encryption"]
+# Opal additions, each on its own: the Random method, the MBR shadow (MBRControl and MBR tables), the DataStore table, Single User Mode,
+# and session timeouts with ComID management (Security protocol 02h: Verify / Stack Reset).
+opal-random = ["tcg"]
+opal-mbr = ["tcg"]
+opal-datastore = ["tcg"]
+opal-sum = ["tcg"]
+opal-sessions = ["tcg"]
 # MCTP / NVMe-MI (out-of-band management, the admin NVMe-MI tunnel; src/transport/mgmt/mctp.rs).  Off: packets are dropped.
 mctp = []
 # SMBus / I2C management binding: MCTP over SMBus and the NVMe-MI basic management command (src/transport/mgmt/smbus.rs).  Off: the module is absent.
@@ -127,7 +142,7 @@ rsv = []
 rdma = ["keepalive"]
 # One-time-programmable fuse array: lifecycle, configuration, ROTPK hashes, UID / UDS, SVN counter (src/hw/otp.rs).
 otp = []
-# Root of trust: signed firmware (LMS), secure boot with fallback, anti-rollback, measured boot, attestation (src/hw/rot.rs).
+# Root of trust: signed firmware (LMS), secure boot with fallback, anti-rollback, measured boot, attestation (src/crypto/rot.rs).
 rot = ["otp"]
 nswp = []
 hbs = []
@@ -205,7 +220,7 @@ fdp = []
 # simulated terminal (src/controller/host/, docs/SIMULATION.md).  A firmware image does not need it: off, the library is the controller only.
 host = []
 # Pull in `std` (needed by the host-side simulation driver, demo and tests).
-std = ["redb?/std"]
+std = ["redb?/std", "dep:getrandom"]
 # Host transport over PCIem (a Linux module that makes a userspace device appear as a PCIe function): NVMe queue engine, a
 # simulated PCIem device and the Linux backend (src/transport/pciem.rs, docs/PCIEM.md).  Reuses the fabrics command path, so it needs `tcp`.
 pciem = ["tcp", "host", "pcie"]
@@ -245,6 +260,16 @@ zerocopy = { version = "0.8", default-features = false, features = ["derive"] }
 sha2 = { version = "0.11", default-features = false }
 hmac = { version = "0.13", default-features = false }
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
+# Every random number (src/crypto/rng.rs): ChaCha8 streams for the simulation, ChaCha20 for protocol secrets.
+chacha20 = { version = "0.10.2", default-features = false, features = ["rng", "zeroize"] } # generator state wiped on drop
+# The secret generator's seed on a `std` build (the operating system's entropy).
+getrandom = { version = "0.4", optional = true }
+# Media encryption (feature `encryption`, src/crypto/{engine,keystore}.rs): AES-256-XTS on every block, keys wrapped with AES Key Wrap,
+# wiped with zeroize, compared in constant time with subtle.
+aes = { version = "0.9", optional = true, default-features = false, features = ["zeroize"] }
+aes-kw = { version = "0.3", optional = true, default-features = false, features = ["zeroize"] }
+zeroize = { version = "1.8", default-features = false, features = ["alloc", "derive"] } # always: the protocol generator wipes its seed
+subtle = { version = "2.6", default-features = false } # always: every secret compare (Opal passwords, fabrics authentication)
 # `local-resources`: the services' hardware (and the `&'static Ssd`) is not `Send`; everything runs on one executor, which `local` slots require.
 # Firmware services as supervised workers (src/controller/supervisor.rs, docs/SUPERVISOR.md); always built.
 embassy-supervisor = { version = "0.15", features = ["readiness", "liveness", "liveness-monitor", "control", "local-resources"] }
@@ -294,15 +319,13 @@ path = "src/bin/demo.rs"
 required-features = ["sim"]
 
 
-# Test-only: RustCrypto's LMS as an independent check of src/hw/rot.rs (tests/lms_interop_tests.rs).  Not a firmware dependency: the
+# Test-only: RustCrypto's LMS as an independent check of src/crypto/rot.rs (tests/lms_interop_tests.rs).  Not a firmware dependency: the
 # release candidate needs `getrandom` and does not build for the boards.
 [dev-dependencies]
 lms-signature = "=0.1.0-rc.2"
 signature = "3.0.0-rc.10"
 getrandom = { version = "0.4", features = ["sys_rng"] }
 hybrid-array = "0.4"
-# Test-only: a seeded RustCrypto ChaCha20 generator for the random-input tests (tests/wire_fuzz_tests.rs); needs Rust 1.85.
-chacha20 = { version = "0.10.2", default-features = false, features = ["rng"] }
 
 [[test]]
 name = "gc_policy_tests"

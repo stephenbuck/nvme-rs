@@ -97,10 +97,10 @@ fn zones_changed_and_die() {
 fn opal_locks_lists_the_rows() {
     let ssd = Ssd::new();
     run(&ssd, async {
-        let l = ssd.shell_exec("opal locks").await;
+        let l = ssd.shell_exec("crypto opal locks").await;
         assert!(l.contains("transaction none") && l.contains("global of ns 1") && l.contains("global of ns 2") && l.contains("global of ns 5"), "{l}");
         assert!(l.contains("global of ns 8"), "{l}");
-        assert!(ssd.shell_exec("opal").await.contains("Opal locking SP"));
+        assert!(ssd.shell_exec("crypto opal").await.contains("Opal locking SP"));
     });
 }
 

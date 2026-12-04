@@ -23,6 +23,11 @@ use crate::system::Ssd;
 use crate::types::*;
 use crate::util::bytes::Reader;
 
+/// Random, MBR shadow, DataStore, Single User Mode, session timeouts and ComID management (features `opal-*`).
+#[path = "opal_ext.rs"]
+mod ext;
+pub use ext::{COMID_STACK_RESET, COMID_VERIFY, DATASTORE_SIZE, MBR_BLOCKS, MBR_SIZE, UID_DATASTORE, UID_LOCKING_TABLE, UID_M_RANDOM, UID_MBR, UID_MBRCONTROL};
+
 /// Largest Security Send / Receive transfer (staged in adjacent PRP pool pages); also the advertised MaxComPacketSize.
 pub const SEC_XFER_MAX: usize = ADMIN_XFER_MAX;
 
@@ -407,7 +412,7 @@ pub fn wrap_compacket(comid: u16, tsn: u32, hsn: u32, payload: &[u8]) -> Vec<u8>
     b[50..52].copy_from_slice(&0u16.to_be_bytes());
     b[52..56].copy_from_slice(&(sub_len as u32).to_be_bytes());
     b.extend_from_slice(payload);
-    b.extend(core::iter::repeat(0).take(pad));
+    b.extend(core::iter::repeat_n(0, pad));
     b
 }
 
@@ -460,6 +465,9 @@ struct Session {
     hsn: u32,
     write: bool,
     auth: Vec<u64>,
+    /// Idle limit (feature `opal-sessions`; 0 = none) and the last packet's time.
+    timeout_ms: u64,
+    last_ns: u64,
 }
 
 /// What a transaction can undo: everything the methods change (the failed-authentication counters are not part of it).
@@ -513,6 +521,18 @@ struct Opal {
     /// The stored hash of the MSID (the factory password), computed once: PBKDF2 costs milliseconds on a microcontroller, and the
     /// durable record and Level 0 Discovery compare against it often.
     msid_hash: [u8; 32],
+    /// The drive's random password salt (feature `encryption`; zeros and unused without it).
+    salt: [u8; 16],
+    /// Revert / RevertSP count: the media keys follow it (`crypto/sed.rs`).
+    epoch: u32,
+    /// MBR shadow, DataStore, Single User Mode, ComID management state (`opal_ext.rs`).
+    ext: ext::Ext,
+    /// Key-encryption keys of the Locking SP authorities that proved their password since the key store last looked, and of the
+    /// passwords set since then (the latter wait for a transaction's commit).  Taken by `Ssd::crypt_sync`.
+    #[cfg(feature = "encryption")]
+    auth_keks: AuthKeks,
+    #[cfg(feature = "encryption")]
+    pin_keks: AuthKeks,
 }
 
 type FreshLocking = (Vec<u8>, [User; USERS], [Range; ROWS], [u16; ROWS], [u16; ROWS]);
@@ -526,10 +546,27 @@ fn fresh_locking() -> FreshLocking {
     (Vec::new(), Default::default(), ranges, [0; ROWS], [0; ROWS])
 }
 
+/// A new password salt: random with `encryption`, zeros (unused) without.
+fn new_salt() -> [u8; 16] {
+    let mut s = [0u8; 16];
+    if cfg!(feature = "encryption") {
+        crate::crypto::rng::SecretRng::new().fill(&mut s);
+    }
+    s
+}
+
 impl Opal {
     fn new() -> Self {
+        Self::with_salt(new_salt())
+    }
+
+    fn with_salt(salt: [u8; 16]) -> Self {
+        Self::factory(salt, hash_pin_arr(&salt, MSID))
+    }
+
+    /// The factory TPer for `salt`, whose MSID hash is already known (`msid_hash` of a TPer with the same salt): no password stretch.
+    fn factory(salt: [u8; 16], msid_hash: [u8; 32]) -> Self {
         let (a1, users, ranges, rd, wr) = fresh_locking();
-        let msid_hash = hash_pin_arr(MSID);
         Opal {
             sid_pin: msid_hash.to_vec(),
             admin1_a_enabled: false,
@@ -548,6 +585,13 @@ impl Opal {
             txn_erase: Erase::new(),
             block_sid: false,
             msid_hash,
+            salt,
+            epoch: 0,
+            ext: ext::Ext::new(),
+            #[cfg(feature = "encryption")]
+            auth_keks: Vec::new(),
+            #[cfg(feature = "encryption")]
+            pin_keks: Vec::new(),
         }
     }
 
@@ -587,12 +631,16 @@ impl Opal {
             self.ace_wr = t.ace_wr;
         }
         self.txn_erase.clear();
+        #[cfg(feature = "encryption")]
+        self.pin_keks.clear(); // passwords the transaction set are gone with it (the keys wipe themselves)
     }
 
     /// End the session; an open transaction ends with it, aborted.
     fn end_session(&mut self) {
         self.txn_abort();
         self.session = None;
+        #[cfg(feature = "encryption")]
+        self.auth_keks.clear();
     }
     fn reset_locking(&mut self) {
         let (a1, users, ranges, rd, wr) = fresh_locking();
@@ -603,6 +651,7 @@ impl Opal {
         self.ranges = ranges;
         self.ace_rd = rd;
         self.ace_wr = wr;
+        self.ext = ext::Ext::new();
     }
 }
 
@@ -688,7 +737,8 @@ impl OpalState {
         self.inner.borrow().block_sid
     }
     pub(crate) fn persist(&self) -> OpalPersist {
-        OpalPersist(core::mem::replace(&mut *self.edit(), Opal::new()))
+        let (salt, msid) = { let o = self.inner.borrow(); (o.salt, o.msid_hash) };
+        OpalPersist(core::mem::replace(&mut *self.edit(), Opal::factory(salt, msid)))
     }
     /// Restore after a power cycle: sessions and tries are gone, ranges with LockOnReset lock.
     pub(crate) fn restore(&self, p: OpalPersist) {
@@ -697,6 +747,7 @@ impl OpalState {
         o.response = None;
         o.tries.clear();
         o.block_sid = false; // the block lasts until a power cycle
+        o.ext.power_on(); // MBR Done clears when DoneOnReset says so
         for r in &mut o.ranges {
             if r.lor {
                 r.rl = r.rle;
@@ -722,10 +773,12 @@ impl OpalState {
 //   | n u8, n x (row u8, read-lock users v, write-lock users v)                    only rows with an ACE
 
 const DUR_MAGIC: &[u8; 2] = b"OP";
-const DUR_VERSION: u8 = 1;
+/// Version 1 without `encryption`; version 2 with it adds the password salt and the revert epoch after the version, and its stored
+/// passwords are the stronger verifiers (`hash_pin_arr`), so neither build reads the other's record.
+const DUR_VERSION: u8 = if cfg!(feature = "encryption") { 2 } else { 1 };
 
 /// The largest record: every PIN set (a 32-byte hash), every row away from its default and with an ACE, every LEB128 value at its widest.
-pub(crate) const DURABLE_MAX: usize = 3 + 1 + 3 * PIN_REC + 2 + USERS * PIN_REC + 1 + ROWS * (1 + 10 + 10 + 1 + 5 + 5) + 1 + ROWS * (1 + 3 + 3);
+pub(crate) const DURABLE_MAX: usize = ext::Ext::DURABLE_LEN + 16 + 5 + 3 + 1 + 3 * PIN_REC + 2 + USERS * PIN_REC + 1 + ROWS * (1 + 10 + 10 + 1 + 5 + 5) + 1 + ROWS * (1 + 3 + 3);
 const PIN_REC: usize = 2 + 32;
 
 fn put_var(v: &mut Vec<u8>, mut x: u64) {
@@ -764,7 +817,10 @@ fn get_pin(r: &mut Reader<'_>, factory: &[u8]) -> Option<Vec<u8>> {
 
 /// The durable fields, from the live state or from a transaction's snapshot.
 struct Dur<'a> {
+    ext: &'a ext::Ext,
     msid_hash: &'a [u8; 32],
+    salt: &'a [u8; 16],
+    epoch: u32,
     sid_pin: &'a [u8],
     admin1_a_enabled: bool,
     admin1_a_pin: &'a [u8],
@@ -792,6 +848,10 @@ impl Dur<'_> {
         let msid: &[u8] = self.msid_hash;
         v.extend_from_slice(DUR_MAGIC);
         v.push(DUR_VERSION);
+        if cfg!(feature = "encryption") {
+            v.extend_from_slice(self.salt);
+            put_var(v, u64::from(self.epoch));
+        }
         v.push(u8::from(self.admin1_a_enabled) | u8::from(self.active) << 1);
         put_pin(v, self.sid_pin, msid);
         put_pin(v, self.admin1_a_pin, msid);
@@ -823,6 +883,9 @@ impl Dur<'_> {
             put_var(v, u64::from(self.ace_rd[n]));
             put_var(v, u64::from(self.ace_wr[n]));
         }
+        if EXT_DURABLE {
+            self.ext.durable_into(v);
+        }
     }
 }
 
@@ -830,7 +893,10 @@ impl Opal {
     fn durable_into(&self, v: &mut Vec<u8>) {
         match self.txn.as_deref() {
             Some(s) => Dur {
+                ext: &self.ext,
                 msid_hash: &self.msid_hash,
+                salt: &self.salt,
+                epoch: self.epoch,
                 sid_pin: &s.sid_pin,
                 admin1_a_enabled: s.admin1_a_enabled,
                 admin1_a_pin: &s.admin1_a_pin,
@@ -842,7 +908,10 @@ impl Opal {
                 ace_wr: &s.ace_wr,
             },
             None => Dur {
+                ext: &self.ext,
                 msid_hash: &self.msid_hash,
+                salt: &self.salt,
+                epoch: self.epoch,
                 sid_pin: &self.sid_pin,
                 admin1_a_enabled: self.admin1_a_enabled,
                 admin1_a_pin: &self.admin1_a_pin,
@@ -863,7 +932,9 @@ impl Opal {
         if r.take(2)? != DUR_MAGIC || r.u8()? != DUR_VERSION {
             return None;
         }
-        let mut o = Opal::new();
+        let (salt, epoch) = if cfg!(feature = "encryption") { (r.take(16)?.try_into().ok()?, u32::try_from(r.var()?).ok()?) } else { ([0; 16], 0) };
+        let mut o = Opal::with_salt(salt);
+        o.epoch = epoch;
         let msid = o.msid_hash;
         let f = r.u8()?;
         o.admin1_a_enabled = f & 1 != 0;
@@ -894,9 +965,15 @@ impl Opal {
             o.ace_rd[n] = u16::try_from(r.var()?).ok()?;
             o.ace_wr[n] = u16::try_from(r.var()?).ok()?;
         }
+        if EXT_DURABLE {
+            o.ext.read_durable(&mut r)?;
+        }
         r.is_done().then_some(o)
     }
 }
+
+/// The MBR control flags and the Single User Mode rows follow the record (features `opal-mbr`, `opal-sum`).
+const EXT_DURABLE: bool = cfg!(any(feature = "opal-mbr", feature = "opal-sum"));
 
 impl OpalState {
     /// The record the NOR log keeps (`nor::KEY_OPAL`).
@@ -1010,12 +1087,33 @@ impl Ssd {
         let locked = o.active && o.ranges.iter().any(|r| (r.rle && r.rl) || (r.wle && r.wl));
         w.skip(48); // header
         put_feature(w, 0x0001, 12, |d| d[0] = 0x11); // synchronous protocol, ComID management
-        put_feature(w, 0x0002, 12, |d| d[0] = 1 | u8::from(o.active) << 1 | u8::from(locked) << 2 | 1 << 3);
+        let mbr = cfg!(feature = "opal-mbr");
+        let enc = self.media_encrypted();
+        put_feature(w, 0x0002, 12, |d| {
+            d[0] = 1 | u8::from(o.active) << 1 | u8::from(locked) << 2 | u8::from(enc) << 3;
+            d[0] |= u8::from(mbr && o.ext.mbr_enable) << 4 | u8::from(mbr && o.ext.mbr_done) << 5 | u8::from(!mbr) << 6; // bit 6: MBR shadowing not supported
+        });
         put_feature(w, 0x0003, 28, |d| {
             d[0] = 1; // alignment required
             d[8..12].copy_from_slice(&(PAGE_SIZE as u32).to_be_bytes());
             d[12..20].copy_from_slice(&1u64.to_be_bytes());
         });
+        if cfg!(feature = "opal-sum") {
+            // Single User Mode: number of locking objects supported, then bit 0 Any, bit 1 All, bit 2 Policy (0: the user configures its range)
+            put_feature(w, 0x0201, 12, |d| {
+                d[0..4].copy_from_slice(&(USERS as u32).to_be_bytes());
+                d[4] = u8::from(o.ext.sum != 0) | u8::from(o.ext.sum == (1 << USERS) - 1) << 1;
+            });
+        }
+        if cfg!(feature = "opal-datastore") {
+            // Additional DataStore Tables: max tables (u16 at 2), max total size (u32 at 4), alignment (u32 at 8)
+            put_feature(w, 0x0202, 12, |d| {
+                d[2..4].copy_from_slice(&1u16.to_be_bytes());
+                d[4..8].copy_from_slice(&(DATASTORE_SIZE as u32).to_be_bytes());
+                d[8..12].copy_from_slice(&1u32.to_be_bytes());
+            });
+        }
+        // features in ascending code order
         put_feature(w, 0x0203, 16, |d| {
             d[0..2].copy_from_slice(&COMID_BASE.to_be_bytes());
             d[2..4].copy_from_slice(&COMID_COUNT.to_be_bytes());
@@ -1059,6 +1157,16 @@ impl Ssd {
                 Err(st) => (st, 0),
             };
         }
+        if cfg!(feature = "opal-sessions") && secp == SECP_BLOCK_SID && spsp != SPSP_BLOCK_SID && tl > 0 && tl <= SEC_XFER_MAX {
+            // ComID management on the ComID (VERIFY_COMID_VALID, STACK_RESET)
+            let st = match self.admin_data_in_with(cmd.prp1, cmd.prp2, tl, |d| self.opal_comid_request(spsp, d)).await {
+                Ok(s) => s,
+                Err(s) => s,
+            };
+            #[cfg(feature = "encryption")]
+            self.crypt_sync().await; // a stack reset ends the session: the Locking SP key closes
+            return (st, 0);
+        }
         if secp != SECP_TCG || spsp != COMID_BASE || tl == 0 || tl > SEC_XFER_MAX {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
@@ -1080,6 +1188,10 @@ impl Ssd {
         for (ns, s, l) in erases {
             self.opal_erase(ns, s, l).await;
         }
+        #[cfg(feature = "encryption")]
+        let keys_changed = self.crypt_sync().await; // new keys for GenKey / Revert, sealing as ranges lock, the Locking SP key opened or closed
+        #[cfg(not(feature = "encryption"))]
+        let keys_changed = false;
         // a malformed ComPacket produces no response (the host reads an empty ComPacket)
         {
             // the response is not part of the durable record: not counted as a change
@@ -1090,7 +1202,9 @@ impl Ssd {
             o.response = resp;
         }
         // a change of passwords, users, ranges, locks or activation is durable (in the NOR log) before the command completes
-        if self.opal.gen() != gen && *Wiped(self.opal.durable()) != *before && (self.nor_sync().await.is_err() || self.nor_opal_unsaved()) {
+        // (and so is a change of the media keys: a new key whose record is lost would leave the data unreadable after a restart)
+        let changed = (self.opal.gen() != gen && *Wiped(self.opal.durable()) != *before) || keys_changed;
+        if changed && (self.nor_sync().await.is_err() || self.nor_record_unsaved()) {
             return (NvmeStatus::INTERNAL_ERROR, 0);
         }
         (NvmeStatus::SUCCESS, 0)
@@ -1110,10 +1224,22 @@ impl Ssd {
         let n = match (secp, spsp) {
             (SECP_INFO, 0) => self.admin_page_with(&page, |w| {
                 w.skip(6);
-                w.bytes(&2u16.to_be_bytes());
-                w.bytes(&[SECP_INFO, SECP_TCG]);
+                if cfg!(feature = "opal-sessions") {
+                    w.bytes(&3u16.to_be_bytes());
+                    w.bytes(&[SECP_INFO, SECP_TCG, SECP_BLOCK_SID]);
+                } else {
+                    w.bytes(&2u16.to_be_bytes());
+                    w.bytes(&[SECP_INFO, SECP_TCG]);
+                }
                 w.len()
             }),
+            (SECP_BLOCK_SID, c) if cfg!(feature = "opal-sessions") && c != SPSP_BLOCK_SID => {
+                let r = self.opal_comid_reply(c);
+                self.admin_page_with(&page, |w| {
+                    w.bytes(&r);
+                    w.len()
+                })
+            }
             (SECP_TCG, 1) => self.admin_page_with(&page, |w| {
                 self.opal_level0_into(w);
                 w.len()
@@ -1145,6 +1271,9 @@ impl Ssd {
             r.wipe();
         }
         o.response = None;
+        drop(o);
+        #[cfg(feature = "encryption")]
+        self.crypt_session_closed(); // the Locking SP key leaves RAM with the session
     }
 
     /// Process one packet; returns the response ComPacket.
@@ -1158,6 +1287,15 @@ impl Ssd {
         let mut erase: Erase = Erase::new();
         let (rtsn, rhsn, body) = {
             let mut o = self.opal.edit();
+            // a session idle past its timeout has ended (feature `opal-sessions`); a live one is touched
+            let now = crate::time::now_ns();
+            if let Some(se) = o.session.as_mut() {
+                if se.timeout_ms > 0 && now.saturating_sub(se.last_ns) > se.timeout_ms * 1_000_000 {
+                    o.end_session();
+                } else {
+                    se.last_ns = now;
+                }
+            }
             if tsn == 0 && hsn == 0 {
                 let (inv, method, args) = call_parts(&top)?;
                 let args = Wiped(args);
@@ -1165,7 +1303,7 @@ impl Ssd {
                     return Some(wrap_compacket(COMID_BASE, 0, 0, &tok_status(Enc::new().start_list().end_list(), MS_INVALID_PARAMETER)));
                 }
                 match method {
-                    UID_M_PROPERTIES => (0, 0, tok_status(Enc::new().start_list().start_list().tok(T_START_NAME).bytes(b"MaxComPacketSize").int(SEC_XFER_MAX as u64).tok(T_END_NAME).tok(T_START_NAME).bytes(b"MaxPacketSize").int(SEC_XFER_MAX as u64 - 20).tok(T_END_NAME).tok(T_START_NAME).bytes(b"MaxIndTokenSize").int(SEC_XFER_MAX as u64 - 56).tok(T_END_NAME).tok(T_START_NAME).bytes(b"MaxPackets").int(1).tok(T_END_NAME).tok(T_START_NAME).bytes(b"MaxSubpackets").int(1).tok(T_END_NAME).tok(T_START_NAME).bytes(b"MaxMethods").int(1).tok(T_END_NAME).end_list().end_list(), MS_OK)),
+                    UID_M_PROPERTIES => (0, 0, tok_status(Enc::new().start_list().start_list().tok(T_START_NAME).bytes(b"MaxComPacketSize").int(SEC_XFER_MAX as u64).tok(T_END_NAME).tok(T_START_NAME).bytes(b"MaxPacketSize").int(SEC_XFER_MAX as u64 - 20).tok(T_END_NAME).tok(T_START_NAME).bytes(b"MaxIndTokenSize").int(SEC_XFER_MAX as u64 - 56).tok(T_END_NAME).tok(T_START_NAME).bytes(b"MaxPackets").int(1).tok(T_END_NAME).tok(T_START_NAME).bytes(b"MaxSubpackets").int(1).tok(T_END_NAME).tok(T_START_NAME).bytes(b"MaxMethods").int(1).tok(T_END_NAME).tok_all(&session_props()).end_list().end_list(), MS_OK)),
                     UID_M_START_SESSION => match start_session(&mut o, &args) {
                         Ok((ssn, host_sn)) => {
                             let e = Enc::new().tok(T_CALL).uid(UID_SMUID).uid(UID_M_SYNC_SESSION).start_list().int(u64::from(host_sn)).int(u64::from(ssn)).end_list().tok(T_END_DATA).start_list().int(0).int(0).int(0).end_list();
@@ -1207,7 +1345,11 @@ impl Ssd {
                 } else {
                     let (inv, method, args) = call_parts(&top)?;
                     let args = Wiped(args);
-                    let (res, st) = method_call(&mut o, inv, method, &args, &sizes, &mut erase);
+                    let (res, st) = if cfg!(feature = "opal-random") && method == UID_M_RANDOM && inv == UID_THISSP {
+                        ext::random(&self.rng, &args) // any session may ask
+                    } else {
+                        method_call(&mut o, inv, method, &args, &sizes, &mut erase)
+                    };
                     let res = Wiped(res);
                     if o.txn.is_some() {
                         if st != MS_OK {
@@ -1308,6 +1450,13 @@ impl Ssd {
         if ns_slot(sqe.nsid).is_none() {
             return false; // only the namespaces with locking rows are covered
         }
+        if cfg!(feature = "opal-mbr") && matches!(sqe.op, Op::Write | Op::WriteZeroes | Op::WriteUncorrectable | Op::Trim | Op::Dsm | Op::Copy) {
+            // the MBR shadow is read-only; Trim and Copy are not parsed: any of them is refused while the shadow is up
+            let (lba, n) = if matches!(sqe.op, Op::Trim | Op::Dsm | Op::Copy) { (0, 1) } else { (sqe.lba, u64::from(sqe.nblocks)) };
+            if self.opal_mbr_denies_write(sqe.nsid, lba, n) {
+                return true;
+            }
+        }
         let o = self.opal.inner.borrow();
         if !o.active {
             return false;
@@ -1378,6 +1527,18 @@ fn range_locked(o: &Opal, nsid: u32, lba: u64, n: u64, read: bool) -> bool {
     false
 }
 
+/// The session timeout properties (feature `opal-sessions`), as name / value pairs.
+fn session_props() -> Vec<u8> {
+    if !cfg!(feature = "opal-sessions") {
+        return Vec::new();
+    }
+    let mut e = Enc::new();
+    for (n, v) in [(&b"DefSessionTimeout"[..], ext::DEF_SESSION_TIMEOUT_MS), (b"MaxSessionTimeout", ext::MAX_SESSION_TIMEOUT_MS), (b"MinSessionTimeout", ext::MIN_SESSION_TIMEOUT_MS)] {
+        e = e.tok(T_START_NAME).bytes(n).int(v).tok(T_END_NAME);
+    }
+    e.finish()
+}
+
 fn call_parts(top: &[V]) -> Option<(u64, u64, Vec<V>)> {
     if top.len() < 4 || top[0] != V::Tok(T_CALL) {
         return None;
@@ -1399,31 +1560,68 @@ impl Enc {
 /// Passwords are kept as PBKDF2-HMAC-SHA-256 hashes (a fixed per-device salt and a small iteration count: this is not a vault),
 /// so a copy of the TPer state does not hold them.  An empty stored value means the empty password (a user nobody has set).
 const PIN_SALT: &[u8] = b"ssd-dma-fw opal pin v1";
+#[cfg(not(feature = "encryption"))]
 const PIN_ITERATIONS: u32 = 64;
+/// PBKDF2 iterations with `encryption`, where a password also guards media keys.
+#[cfg(feature = "encryption")]
+const PIN_KDF_ITERATIONS: u32 = 10_000;
 
-fn hash_pin(pin: &[u8]) -> Vec<u8> {
-    hash_pin_arr(pin).to_vec()
-}
+/// What a password stretches to.  With `encryption`: PBKDF2 over the drive's own salt, which gives both the stored verifier
+/// ([`verifier`]) and the key that wraps the media keys (`keystore::password_kek`), so a password is stretched once for both; the stored
+/// value must not reveal the key, hence the verifier.  Without: the hash that is stored.
+#[cfg(feature = "encryption")]
+type Stretched = zeroize::Zeroizing<[u8; 32]>;
+#[cfg(not(feature = "encryption"))]
+type Stretched = [u8; 32];
 
-/// The same hash without a heap allocation (Level 0 discovery uses it).
-fn hash_pin_arr(pin: &[u8]) -> [u8; 32] {
-    crate::crypto::sha256::pbkdf2_sha256(pin, PIN_SALT, PIN_ITERATIONS)
-}
-
-/// Does `pin` match the stored value?
-fn pin_matches(stored: &[u8], pin: &[u8]) -> bool {
-    if stored.is_empty() {
-        return pin.is_empty();
+fn stretch(salt: &[u8; 16], pin: &[u8]) -> Stretched {
+    #[cfg(feature = "encryption")]
+    {
+        let mut s = [0u8; PIN_SALT.len() + 16];
+        s[..PIN_SALT.len()].copy_from_slice(PIN_SALT);
+        s[PIN_SALT.len()..].copy_from_slice(salt);
+        zeroize::Zeroizing::new(crate::crypto::sha256::pbkdf2_sha256(pin, &s, PIN_KDF_ITERATIONS))
     }
-    let mut h = hash_pin(pin);
-    let ok = ct_eq(stored, &h);
-    h.wipe();
-    ok
+    #[cfg(not(feature = "encryption"))]
+    {
+        let _ = salt;
+        crate::crypto::sha256::pbkdf2_sha256(pin, PIN_SALT, PIN_ITERATIONS)
+    }
 }
 
-fn pin_ok(o: &Opal, sp: u64, auth: u64, pin: &[u8]) -> Option<bool> {
+/// The value stored for a stretched password.
+fn verifier(s: &Stretched) -> [u8; 32] {
+    #[cfg(feature = "encryption")]
+    {
+        crate::crypto::sha256::hmac_sha256(&s[..], b"nvme-rs opal password verifier")
+    }
+    #[cfg(not(feature = "encryption"))]
+    {
+        *s
+    }
+}
+
+/// The stored value of a password, without a heap allocation (Level 0 discovery uses it).
+fn hash_pin_arr(salt: &[u8; 16], pin: &[u8]) -> [u8; 32] {
+    verifier(&stretch(salt, pin))
+}
+
+/// Does `pin` match the stored value?  Also what it stretched to (`None` for the empty password, which is not stretched).
+fn pin_matches(salt: &[u8; 16], stored: &[u8], pin: &[u8]) -> (bool, Option<Stretched>) {
+    if stored.is_empty() {
+        return (pin.is_empty(), None);
+    }
+    let st = stretch(salt, pin);
+    let mut h = verifier(&st);
+    let ok = crate::crypto::ct_eq(stored, &h);
+    crate::types::wipe(&mut h);
+    (ok, Some(st))
+}
+
+/// Does `pin` prove authority `auth` of SP `sp`, and what did it stretch to?  `None`: an unknown or disabled authority.
+fn pin_ok(o: &Opal, sp: u64, auth: u64, pin: &[u8]) -> Option<(bool, Option<Stretched>)> {
     if sp == UID_ADMIN_SP && auth == UID_AUTH_PSID {
-        return Some(ct_eq(PSID, pin)); // the PSID is a factory constant, printed on the label
+        return Some((crate::crypto::ct_eq(PSID, pin), None)); // the PSID is a factory constant, printed on the label
     }
     // None: unknown or disabled authority
     let right: &[u8] = if sp == UID_ADMIN_SP {
@@ -1442,16 +1640,7 @@ fn pin_ok(o: &Opal, sp: u64, auth: u64, pin: &[u8]) -> Option<bool> {
         }
         &u.pin
     };
-    Some(pin_matches(right, pin))
-}
-
-/// Compare two passwords without stopping at the first difference (the time depends on the longer length only).
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    let mut diff = (a.len() ^ b.len()) as u32;
-    for i in 0..a.len().max(b.len()) {
-        diff |= u32::from(a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0));
-    }
-    diff == 0
+    Some(pin_matches(&o.salt, right, pin))
 }
 
 /// Count a try; `Err` when the authority is locked out.
@@ -1461,11 +1650,19 @@ fn try_auth(o: &mut Opal, sp: u64, auth: u64, pin: &[u8]) -> Result<bool, u8> {
     }
     match pin_ok(o, sp, auth, pin) {
         None => Err(MS_NOT_AUTHORIZED),
-        Some(true) => {
+        Some((true, st)) => {
             o.tries.remove(&(sp, auth));
+            #[cfg(feature = "encryption")]
+            if sp == UID_LOCKING_SP {
+                // opens the Locking SP key (`crypto/keystore.rs`); the empty password was not stretched yet
+                let st = st.unwrap_or_else(|| stretch(&o.salt, pin));
+                put_kek(&mut o.auth_keks, auth, crate::crypto::keystore::password_kek(&st));
+            }
+            #[cfg(not(feature = "encryption"))]
+            let _ = st;
             Ok(true)
         }
-        Some(false) => {
+        Some((false, _)) => {
             *o.tries.entry((sp, auth)).or_insert(0) += 1;
             Ok(false)
         }
@@ -1506,9 +1703,10 @@ fn start_session(o: &mut Opal, args: &[V]) -> Result<(u32, u32), u8> {
         }
         auth.push(a);
     }
+    let timeout_ms = if cfg!(feature = "opal-sessions") { ext::session_timeout(&args[3..])? } else { 0 };
     let tsn = o.next_tsn;
     o.next_tsn += 1;
-    o.session = Some(Session { sp, tsn, hsn, write, auth });
+    o.session = Some(Session { sp, tsn, hsn, write, auth, timeout_ms, last_ns: crate::time::now_ns() });
     Ok((tsn, hsn))
 }
 
@@ -1665,12 +1863,13 @@ fn set_method(o: &mut Opal, uid: u64, vals: &[(u64, V)], sizes: &NsSizes) -> Res
         V::Bytes(b) => Some(b.clone()),
         _ => None,
     };
+    let salt = o.salt;
     // a replaced password is cleared before it is freed
-    fn put_pin(dst: &mut Vec<u8>, mut new: Vec<u8>) {
+    let put_pin = |dst: &mut Vec<u8>, mut new: Vec<u8>| {
         dst.wipe();
-        *dst = if new.is_empty() { Vec::new() } else { hash_pin(&new) };
+        *dst = if new.is_empty() { Vec::new() } else { hash_pin_arr(&salt, &new).to_vec() };
         new.wipe();
-    }
+    };
     if s.sp == UID_ADMIN_SP {
         for (c, v) in vals {
             match (uid, *c) {
@@ -1690,7 +1889,8 @@ fn set_method(o: &mut Opal, uid: u64, vals: &[(u64, V)], sizes: &NsSizes) -> Res
             let flag = || -> Result<bool, u8> { Ok(i.ok_or(MS_INVALID_PARAMETER)? != 0) };
             match *c {
                 3 | 4 | 5 | 6 | 9 => {
-                    if !admin {
+                    let may = ext::sum_may(o, &s, n, || admin);
+                    if !may {
                         return Err(MS_NOT_AUTHORIZED);
                     }
                     match *c {
@@ -1707,12 +1907,12 @@ fn set_method(o: &mut Opal, uid: u64, vals: &[(u64, V)], sizes: &NsSizes) -> Res
                 COL_NSID => {
                     // rebinding a row: Admin1 only, never a global range row, to a namespace that exists (or none);
                     // the row starts over so a lock or a range cannot move to another namespace's blocks
-                    if !s.auth.contains(&UID_AUTH_ADMIN1) {
+                    if !s.auth.contains(&UID_AUTH_ADMIN1) || ext::sum_row(o, n) {
                         return Err(MS_NOT_AUTHORIZED);
                     }
                     let to = i.ok_or(MS_INVALID_PARAMETER)?;
                     let to = u32::try_from(to).map_err(|_| MS_INVALID_PARAMETER)?;
-                    if row_global_ns(n).is_some() || (to != 0 && ns_slot(to).map_or(true, |k| sizes[k] == 0)) {
+                    if row_global_ns(n).is_some() || (to != 0 && ns_slot(to).is_none_or(|k| sizes[k] == 0)) {
                         return Err(MS_INVALID_PARAMETER);
                     }
                     if r[n].nsid != to {
@@ -1721,7 +1921,7 @@ fn set_method(o: &mut Opal, uid: u64, vals: &[(u64, V)], sizes: &NsSizes) -> Res
                 }
                 7 | 8 => {
                     let mask = if *c == 7 { o.ace_rd[n] } else { o.ace_wr[n] };
-                    let allowed = admin || s.auth.iter().any(|&a| user_n(a, uid_auth_user).is_some_and(|u| mask & (1 << (u - 1)) != 0));
+                    let allowed = ext::sum_may(o, &s, n, || admin || s.auth.iter().any(|&a| user_n(a, uid_auth_user).is_some_and(|u| mask & (1 << (u - 1)) != 0)));
                     if !allowed {
                         return Err(MS_NOT_AUTHORIZED);
                     }
@@ -1740,7 +1940,7 @@ fn set_method(o: &mut Opal, uid: u64, vals: &[(u64, V)], sizes: &NsSizes) -> Res
                 continue;
             }
             let size = ns_slot(x.nsid).map_or(0, |k| sizes[k]);
-            if x.len != 0 && x.start.checked_add(x.len).map_or(true, |e| e > size) {
+            if x.len != 0 && x.start.checked_add(x.len).is_none_or(|e| e > size) {
                 return Err(MS_INVALID_PARAMETER);
             }
             if x.nsid != 0 && r.iter().enumerate().filter(|(b, y)| y.nsid == x.nsid && row_global_ns(*b).is_none()).count() > MAX_RANGES {
@@ -1760,10 +1960,7 @@ fn set_method(o: &mut Opal, uid: u64, vals: &[(u64, V)], sizes: &NsSizes) -> Res
         if let Some(n) = user_n(uid, uid_cpin_user) {
             if s.auth.contains(&uid_auth_user(n)) {
                 return match vals {
-                    [(3, v)] => {
-                        put_pin(&mut o.users[n - 1].pin, pin_of(v).ok_or(MS_INVALID_PARAMETER)?);
-                        Ok(())
-                    }
+                    [(3, v)] => set_lsp_pin(o, uid_auth_user(n), v, |o| &mut o.users[n - 1].pin),
                     _ => Err(MS_INVALID_PARAMETER),
                 };
             }
@@ -1772,10 +1969,13 @@ fn set_method(o: &mut Opal, uid: u64, vals: &[(u64, V)], sizes: &NsSizes) -> Res
     }
     for (c, v) in vals {
         match *c {
-            3 if uid == UID_CPIN_ADMIN1 => put_pin(&mut o.admin1_pin, pin_of(v).ok_or(MS_INVALID_PARAMETER)?),
+            3 if uid == UID_CPIN_ADMIN1 => set_lsp_pin(o, UID_AUTH_ADMIN1, v, |o| &mut o.admin1_pin)?,
             3 => {
                 if let Some(u) = user_n(uid, uid_cpin_user) {
-                    put_pin(&mut o.users[u - 1].pin, pin_of(v).ok_or(MS_INVALID_PARAMETER)?);
+                    if ext::sum_row(o, u - 1) {
+                        return Err(MS_NOT_AUTHORIZED); // a Single User Mode user's password is its own
+                    }
+                    set_lsp_pin(o, uid_auth_user(u), v, |o| &mut o.users[u - 1].pin)?;
                 } else if let Some(n) = (0..ROWS).find(|&n| uid_ace_rd(n) == uid) {
                     o.ace_rd[n] = ace_users(v);
                 } else if let Some(n) = (0..ROWS).find(|&n| uid_ace_wr(n) == uid) {
@@ -1785,6 +1985,7 @@ fn set_method(o: &mut Opal, uid: u64, vals: &[(u64, V)], sizes: &NsSizes) -> Res
                 }
             }
             5 => match user_n(uid, uid_auth_user) {
+                Some(u) if ext::sum_row(o, u - 1) => return Err(MS_NOT_AUTHORIZED),
                 Some(u) => o.users[u - 1].enabled = v.int().ok_or(MS_INVALID_PARAMETER)? != 0,
                 None => return Err(MS_INVALID_PARAMETER),
             },
@@ -1799,6 +2000,9 @@ fn method_call(o: &mut Opal, inv: u64, method: u64, args: &[V], sizes: &NsSizes,
     let Some(s) = o.session.clone() else {
         return (vec![], MS_FAIL);
     };
+    if let Some(r) = ext::method(o, &s, inv, method, args) {
+        return r; // MBRControl, MBR, DataStore
+    }
     let fail = |st: u8| (Vec::new(), st);
     match method {
         UID_M_GET => match get_method(o, &s, inv, args) {
@@ -1844,11 +2048,18 @@ fn method_call(o: &mut Opal, inv: u64, method: u64, args: &[V], sizes: &NsSizes,
             if !s.write || !is_admin(o, &s) {
                 return fail(MS_NOT_AUTHORIZED);
             }
+            let sum = match ext::sum_selection(args) {
+                Ok(m) => m,
+                Err(st) => return fail(st),
+            };
             if !o.active {
                 o.reset_locking();
                 o.active = true;
                 o.admin1_pin.wipe();
                 o.admin1_pin = o.sid_pin.clone(); // Admin1 starts with the SID password
+                if sum != 0 {
+                    ext::sum_activate(o, sum); // Single User Mode: those ranges belong to their users
+                }
             }
             (vec![], MS_OK)
         }
@@ -1858,10 +2069,11 @@ fn method_call(o: &mut Opal, inv: u64, method: u64, args: &[V], sizes: &NsSizes,
                 return fail(MS_NOT_AUTHORIZED);
             }
             erase_all(sizes, erase);
-            let (nt, blocked) = (o.next_tsn, o.block_sid);
-            *o = Opal::new();
+            let (nt, blocked, salt, epoch, msid) = (o.next_tsn, o.block_sid, o.salt, o.epoch, o.msid_hash);
+            *o = Opal::factory(salt, msid);
             o.next_tsn = nt;
             o.block_sid = blocked;
+            o.epoch = epoch.wrapping_add(1); // every media key is replaced
             (vec![], MS_OK)
         }
         UID_M_REVERTSP if s.sp == UID_LOCKING_SP => {
@@ -1870,16 +2082,21 @@ fn method_call(o: &mut Opal, inv: u64, method: u64, args: &[V], sizes: &NsSizes,
             }
             erase_all(sizes, erase);
             o.reset_locking();
+            o.epoch = o.epoch.wrapping_add(1); // every media key is replaced
             o.txn = None; // the revert is final: it is not undone by an abort (the session, and with it the transaction, is gone)
             o.txn_erase.clear();
             o.session = None;
             (vec![], MS_OK)
         }
         UID_M_GENKEY if s.sp == UID_LOCKING_SP => {
-            if !s.write || !s.auth.contains(&UID_AUTH_ADMIN1) {
+            let row = (0..ROWS).find(|&n| uid_key(n) == inv);
+            // Admin1, or in Single User Mode only the range's user
+            let admin1 = || s.auth.contains(&UID_AUTH_ADMIN1);
+            let may = row.map_or_else(admin1, |n| ext::sum_may(o, &s, n, admin1));
+            if !s.write || !may {
                 return fail(MS_NOT_AUTHORIZED);
             }
-            match (0..ROWS).find(|&n| uid_key(n) == inv) {
+            match row {
                 None => fail(MS_INVALID_PARAMETER),
                 Some(n) => {
                     o.ranges[n].key_gen += 1;
@@ -1931,6 +2148,93 @@ fn erase_all(sizes: &NsSizes, erase: &mut Erase) {
     }
     for nsid in NS_EXT_FIRST..=NS_EXT_LAST {
         erase.push((nsid, 0, WHOLE));
+    }
+}
+
+// ---- media keys (feature `encryption`) -------------------------------------------------------------------------------
+
+/// One locking row as the media key store sees it (the committed state: a transaction's changes count once it commits).
+#[cfg(feature = "encryption")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct KeyRow {
+    pub row: usize,
+    pub nsid: u32,
+    pub start: u64,
+    pub len: u64,
+    pub global: bool,
+    /// Key generation (GenKey, a rebinding, a deleted namespace move it on).
+    pub kgen: u32,
+    /// Read locking is enabled and the range is locked, or locks again at power on: its key is wrapped under the passwords.
+    pub sealed: bool,
+    /// Read-locked now.
+    pub locked: bool,
+}
+
+/// (authority number, password key-encryption key) pairs handed from Opal to the key store.
+#[cfg(feature = "encryption")]
+pub(crate) type AuthKeks = Vec<(u8, crate::crypto::keystore::Kek)>;
+
+/// Record `k` as the key-encryption key of Locking SP authority `auth` (replacing an earlier one); an authority the key store does not
+/// number is not recorded.
+#[cfg(feature = "encryption")]
+fn put_kek(v: &mut AuthKeks, auth: u64, k: crate::crypto::keystore::Kek) {
+    let Some(n) = lsp_authority_number(auth) else { return };
+    v.retain(|(a, _)| *a != n);
+    v.push((n, k));
+}
+
+/// A Locking SP authority's new password, from a C_PIN Set: its verifier goes where `slot` says (the old value wiped), and (feature
+/// `encryption`) its key-encryption key to the media key store, from the one stretch.
+fn set_lsp_pin(o: &mut Opal, auth: u64, v: &V, slot: impl FnOnce(&mut Opal) -> &mut Vec<u8>) -> Result<(), u8> {
+    let V::Bytes(new) = v else { return Err(MS_INVALID_PARAMETER) };
+    let salt = o.salt;
+    let st = stretch(&salt, new);
+    let d = slot(o);
+    d.wipe();
+    *d = if new.is_empty() { Vec::new() } else { verifier(&st).to_vec() };
+    #[cfg(feature = "encryption")]
+    put_kek(&mut o.pin_keks, auth, crate::crypto::keystore::password_kek(&st));
+    #[cfg(not(feature = "encryption"))]
+    let _ = auth;
+    Ok(())
+}
+
+/// A Locking SP authority as the key store numbers it: Admin1 is 0, User *n* is *n*.  One byte in the NOR key record instead of an
+/// 8-byte UID; `None` for any other authority (only these have passwords that open the Locking SP key).
+#[cfg(feature = "encryption")]
+fn lsp_authority_number(uid: u64) -> Option<u8> {
+    if uid == UID_AUTH_ADMIN1 {
+        return Some(0);
+    }
+    (1..=USERS).find(|&n| uid_auth_user(n) == uid).and_then(|n| u8::try_from(n).ok())
+}
+
+#[cfg(feature = "encryption")]
+impl Ssd {
+    /// `f` on each row of the NVM namespaces (NSID 1 and the dynamic ones), in row order: each has a media key.
+    pub(crate) fn opal_each_key_row(&self, mut f: impl FnMut(KeyRow)) {
+        let o = self.opal.inner.borrow();
+        let (ranges, active) = match o.txn.as_deref() {
+            Some(s) => (&s.ranges, s.active),
+            None => (&o.ranges, o.active),
+        };
+        let nvm = ranges.iter().enumerate().filter(|(_, r)| r.nsid == NSID || (NS_DYN_FIRST..NS_DYN_FIRST + NS_DYN_COUNT).contains(&r.nsid));
+        for (n, r) in nvm {
+            f(KeyRow { row: n, nsid: r.nsid, start: r.start, len: r.len, global: row_global_ns(n).is_some(), kgen: r.key_gen, sealed: active && r.rle && (r.rl || r.lor), locked: active && r.rle && r.rl });
+        }
+    }
+
+    /// (revert epoch, key-encryption keys of authorities that authenticated, of passwords set and committed).
+    /// Authorities are numbered for the key store (see [`lsp_authority_number`]).
+    pub(crate) fn opal_take_keks(&self) -> (u32, AuthKeks, AuthKeks) {
+        let mut o = self.opal.inner.borrow_mut();
+        let auth = core::mem::take(&mut o.auth_keks);
+        let pins = if o.txn.is_none() { core::mem::take(&mut o.pin_keks) } else { Vec::new() };
+        (o.epoch, auth, pins)
+    }
+
+    pub(crate) fn opal_session_open(&self) -> bool {
+        self.opal.inner.borrow().session.is_some()
     }
 }
 

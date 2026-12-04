@@ -194,7 +194,8 @@ pub struct Nand {
     oob: Vec<Oob>,
     injected: Vec<u16>,
     blkm: Vec<BlockMeta>,
-    rng: u64,
+    /// Error injection's random stream (reproducible from the seed).
+    rng: crate::crypto::rng::SimRng,
     endurance: u32,
     /// The armed power cut, and the operations to undo when it happens.
     cut: CutArm,
@@ -219,7 +220,7 @@ impl Nand {
             oob: vec![Oob::default(); TOTAL_PAGES],
             injected: vec![0; TOTAL_PAGES],
             blkm: vec![BlockMeta::default(); TOTAL_BLOCKS],
-            rng: if seed != 0 { u64::from(seed) } else { 1 },
+            rng: crate::crypto::rng::SimRng::new(u64::from(seed)),
             endurance: PE_ENDURANCE,
             cut: CutArm::default(),
             undo: Vec::new(),
@@ -240,14 +241,8 @@ impl Nand {
         n
     }
 
-    /// xorshift64*: deterministic PRNG.
     fn rnd(&mut self) -> u32 {
-        let mut x = self.rng;
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        self.rng = x;
-        (x.wrapping_mul(2685821657736338717) >> 32) as u32
+        self.rng.next_u32()
     }
 
     fn raw_bit_errors(&mut self, gb: usize, p: usize) -> u32 {

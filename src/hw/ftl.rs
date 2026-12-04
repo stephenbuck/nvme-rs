@@ -99,6 +99,9 @@ pub enum FtlError {
     Media,
     /// Out of free flash.
     NoSpace,
+    /// The block's media key is not in RAM: its locking range is sealed and no password has opened it (feature `encryption`).  Not a
+    /// media failure: the data is intact.
+    Locked,
 }
 
 impl core::fmt::Display for FtlError {
@@ -106,6 +109,7 @@ impl core::fmt::Display for FtlError {
         match self {
             FtlError::Media => f.write_str("uncorrectable media error"),
             FtlError::NoSpace => f.write_str("out of free flash"),
+            FtlError::Locked => f.write_str("media key locked"),
         }
     }
 }

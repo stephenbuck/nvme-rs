@@ -81,6 +81,9 @@ pub trait KvBackend: Sized {
     fn bytes_used(&self) -> u64;
     /// Has `mount` run?
     fn mounted(&self) -> bool;
+    /// The media keys changed under the store (restored from NOR after start-up): mount again at the next use.  Nothing to do for a
+    /// store that does not keep its data on the media.
+    fn remount(&self) {}
     /// A write failed and the store refuses writes until the next power cycle.
     fn failed(&self) -> bool {
         false

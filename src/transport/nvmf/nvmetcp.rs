@@ -26,7 +26,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use super::auth::{FC_AUTH_RECEIVE, FC_AUTH_SEND};
+use crate::crypto::auth::{FC_AUTH_RECEIVE, FC_AUTH_SEND};
 use crate::config::*;
 use crate::util::crc::crc32c;
 use crate::nvme::*;
@@ -182,6 +182,8 @@ pub(crate) struct TcpConn {
     released: Cell<bool>,
     hdgst: Cell<bool>,
     ddgst: Cell<bool>,
+    /// The host's MAXR2T (ICReq, 0's based): R2Ts outstanding *per command*.  The controller sends one R2T per command for all its
+    /// data, so any value is met; kept for the shell.
     maxr2t: Cell<u32>,
     rx: RefCell<Vec<u8>>,
     tx: RefCell<Vec<u8>>,
@@ -194,7 +196,7 @@ pub(crate) struct TcpConn {
     disc: Cell<bool>,
     disc_cc: Cell<u32>,
     /// Authentication state of a connection that has to authenticate (`None`: not required).
-    auth: RefCell<Option<super::auth::AuthSt>>,
+    auth: RefCell<Option<crate::crypto::auth::AuthSt>>,
 }
 
 struct Assoc {
@@ -367,7 +369,9 @@ impl Ssd {
                     break;
                 }
                 let plen = le32(&rx, 4) as usize;
-                if !(8..=8 + 128 + 64 + MAX_INCAPSULE + 16).contains(&plen) {
+                // the largest PDU a host may send: a command capsule with in-capsule data, or H2CData of the MAXH2CDATA the ICResp
+                // advertised (headers, padding and digests fit in the margin)
+                if !(8..=8 + 128 + 64 + MAX_INCAPSULE.max(MAX_H2C_DATA) + 16).contains(&plen) {
                     drop(rx);
                     let hdr: Vec<u8> = c.rx.borrow()[..8].to_vec();
                     self.tcp_term(&c, FES_INVALID_HEADER, 4, &hdr);
@@ -676,7 +680,9 @@ impl Ssd {
         }
         if host_to_ctrl {
             // transport data block: ask the host for it
-            if c.pending.borrow().len() as u32 > c.maxr2t.get() {
+            // MAXR2T limits R2Ts per command, not commands waiting for data: each gets its one R2T.  More of them waiting than any
+            // queue holds is a host that overran its submission queue.
+            if c.pending.borrow().len() >= QUEUE_DEPTH {
                 return self.tcp_term(c, FES_R2T_LIMIT, 0, &sqe[..8]);
             }
             let ttag = c.next_ttag.get();
@@ -859,7 +865,7 @@ impl Ssd {
 
     /// Authentication Send / Receive on a connection that has to authenticate.
     async fn tcp_auth(&self, c: &Rc<TcpConn>, sqe: &[u8; 64], data: &[u8]) {
-        use super::auth;
+        use crate::crypto::auth;
         let cid = le16(sqe, 2);
         let t = &self.nvme.tcp;
         if c.auth.borrow().is_none() || c.qid.get().is_none() {
@@ -888,11 +894,9 @@ impl Ssd {
             }
             let n = t.auth_ctr.get().wrapping_add(1);
             t.auth_ctr.set(n);
-            let mut seed = Vec::with_capacity(24);
-            seed.extend_from_slice(&n.to_le_bytes());
-            seed.extend_from_slice(&crate::time::now_ns().to_le_bytes());
-            seed.extend_from_slice(&u64::from(c.qid.get().unwrap_or(0)).to_le_bytes());
-            let rnd = crate::crypto::sha256::sha256(&seed);
+            // the challenge must be unpredictable: the protocol generator (OS entropy, or the board's TRNG)
+            let mut rnd = [0u8; 32];
+            self.rng.fill(&mut rnd);
             let done = c.auth.borrow_mut().as_mut().is_some_and(|a| {
                 a.send(data, &hostnqn, SUBNQN, &key, ckey.as_deref(), n as u32, rnd);
                 a.done()
@@ -1036,7 +1040,7 @@ impl Ssd {
                 t.bump(|s| s.connects += 1);
                 let mut dw0 = u32::from(self.cntlid());
                 if need_auth {
-                    *c.auth.borrow_mut() = Some(super::auth::AuthSt::new());
+                    *c.auth.borrow_mut() = Some(crate::crypto::auth::AuthSt::new());
                     dw0 |= 1 << 17; // NVME_CONNECT_AUTHREQ_ATR
                 }
                 reply(self, NvmeStatus::SUCCESS, dw0, 0);
@@ -1181,6 +1185,24 @@ pub fn capsule(sqe: &[u8; 64], data: &[u8], dg: Digests) -> Vec<u8> {
     build_pdu(PDU_CMD, 0, 72, &[(8, sqe)], data, dg.header, dg.data)
 }
 
+/// Read one PDU from a host-side socket: the 8-byte common header, then the rest of its PLEN (at most 16 MiB).
+///
+/// # Errors
+/// The socket's error, or `InvalidData` for a PLEN under 8 or over 16 MiB.
+#[cfg(all(feature = "host", feature = "std"))]
+pub fn read_pdu(s: &mut impl std::io::Read) -> std::io::Result<Vec<u8>> {
+    let mut h = [0u8; 8];
+    s.read_exact(&mut h)?;
+    let plen = crate::util::bytes::get_u32(&h, 4) as usize;
+    if !(8..=1 << 24).contains(&plen) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, std::format!("PDU length {plen}")));
+    }
+    let mut v = h.to_vec();
+    v.resize(plen, 0);
+    s.read_exact(&mut v[8..])?;
+    Ok(v)
+}
+
 #[cfg(feature = "host")]
 /// H2CData PDU.
 #[allow(clippy::too_many_arguments)] // one argument per field of the H2CData PDU it builds
@@ -1274,7 +1296,7 @@ impl Ssd {
     /// Initiator helper: DH-HMAC-CHAP (SHA-256, NULL group) on `conn` after its Connect asked for it.  `Ok(true)` when the
     /// controller accepted the host (and, with `ctrl_secret`, the controller proved itself too); `Ok(false)` when refused.
     pub async fn tcp_authenticate(&self, conn: u16, hostnqn: &str, secret: &[u8], ctrl_secret: Option<&[u8]>, dg: Digests) -> Result<bool, TcpError> {
-        use super::auth;
+        use crate::crypto::auth;
         use super::fabrics::{sqe_auth_recv, sqe_auth_send};
         let tid = 0x1234u16;
         let neg = auth::negotiate(tid);

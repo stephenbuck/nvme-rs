@@ -167,6 +167,10 @@ pub const SANACT_OVERWRITE: u8 = 3;
 pub const SANACT_CRYPTO_ERASE: u8 = 4;
 /// SANICAP bit 1: Block Erase Sanitize supported (the only action this drive has).
 pub const SANICAP_BES: u32 = 1 << 1;
+/// SANICAP bit 0: Crypto Erase Sanitize supported (feature `crypto-erase`).
+pub const SANICAP_CES: u32 = 1 << 0;
+/// FNA bit 2: cryptographic erase is supported as part of the secure erase functionality (Format NVM SES 2; feature `crypto-erase`).
+pub const FNA_CRYPTO_ERASE: u8 = 1 << 2;
 
 // ---- identify CNS values ----------------------------------------------------------
 pub const CNS_NAMESPACE: u8 = 0x00;
@@ -1004,7 +1008,11 @@ pub fn write_identify_controller_fw(ver: NvmeVersion, fr: &[u8], out: &mut [u8])
         put_u16(b, 532, (MAX_XFER_BLOCKS - 1) as u16); // ACWU (0's based blocks): the pair is atomic
     }
     if cfg!(feature = "sanitize") {
-        put_u32(b, 328, SANICAP_BES); // SANICAP: Block Erase sanitize
+        let ces = if cfg!(feature = "crypto-erase") { SANICAP_CES } else { 0 };
+        put_u32(b, 328, SANICAP_BES | ces); // SANICAP: Block Erase sanitize (and Crypto Erase)
+    }
+    if cfg!(feature = "crypto-erase") {
+        b[524] = FNA_CRYPTO_ERASE; // FNA: Format NVM SES 2 erases cryptographically
     }
 }
 

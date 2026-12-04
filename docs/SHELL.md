@@ -116,20 +116,24 @@ One table (`COMMANDS`) and one dispatcher in `src/console/shell.rs` hold every b
 | `ns wp`, `ns create <blocks> [shared] [group N]\|create <bytes> kv\|delete <n> confirm\|attach <n>\|detach <n>` | `wp`: each namespace's write protection and the commands refused (feature `nswp`); namespace management (feature `nsmgmt`); `shared` creates a shareable namespace, `group` sets its ANA group; `kv` creates the key-value namespace (NSID 4, after `ns delete 4`) holding `<bytes>` of keys + values |
 | `lba <nsid> <lba>` | where one logical block lives: the FTL lba, then die (and channel), block within the die, page within the block (plane with multi-plane), global block and physical page; then that flash block's valid pages, state and erase count; or "not mapped", and the uncorrectable mark |
 | `blocks [die]`, `blocks bad` | `bad`: the bad block list and spare; otherwise one line per die: `.` free, `O` open, `B` bad, a digit for a full block (valid pages in tenths: low digits are garbage-collection candidates) |
-| `otp`, `rot` | fuse array (lifecycle, config bits, region locks, ROTPK hash prefixes, security version) and the root-of-trust boot record and counters (features `otp`, `rot`) |
-| `zrwa`, `streams`, `opal`, `pi`, `virt` | read-only views of ZNS random write areas, the Streams directive, Opal locking state, protection information format, and SR-IOV resources (each needs its feature) |
+| `crypto otp`, `crypto rot` | fuse array (lifecycle, config bits, region locks, ROTPK hash prefixes, security version) and the root-of-trust boot record and counters (features `otp`, `rot`) |
+| `zrwa`, `streams`, `pi`, `virt` | read-only views of ZNS random write areas, the Streams directive, protection information format, and SR-IOV resources (each needs its feature) |
 | `pmr`, `pmr flush`, `pmr lossy on\|off` | Persistent Memory Region: enabled / ready / memory space, writes not yet persistent, counters; make everything persistent; choose whether a power loss takes back un-persisted writes (feature `pmr`) |
 | `snap` \| `diff` | `snap` records the I/O and FTL counters, `diff` prints only what changed since (`snap clear` forgets all). `snap a` / `snap b` / `snap c` fill named slots; `diff x y` compares two of `snap`, `a`, `b`, `c`, `now` (y minus x) |
 | `watch <n> <ms> <command...>` | runs a command n times (at most 20), ms apart (at most 10000) |
 | `cmp <nsid> <lba> <n> <hexbyte\|inc\|zero>` | reads and compares with what `write ... <pattern> <n>` stores; the first differing byte (LBA, offset, read, expected) and the count |
 | `opal locks` | every locking row that is a namespace's global row or has a range or a lock: the namespace it guards (rows 20–23 are NSIDs 2–5), read / write lock state and enable, lock on reset, and whether a transaction is open |
-| `opal block-sid confirm` | (features `tcg`, `host`) block SID authentication until the next power cycle; `opal` then shows it as BLOCKED |
-| `opal psid-revert <psid> confirm` | revert the whole drive with the PSID (erases every namespace, SID password back to MSID, Locking SP inactive) |
+| `crypto` | the cryptographic backends in use (compile-time choices): media cipher engine, protocol and simulation random generators with their entropy source, hash / MAC / KDF, key wrap, password stretching, signatures, fabrics authentication, Opal; which security features are built; key and engine counters |
+| `crypto keys` | (feature `encryption`) every media key slot (in RAM or wrapped, sealed under the Opal passwords or under the device key, generation), the Locking SP key, and the key map from media LBAs to slots |
+| `crypto random [n]` | n (default 32) bytes from the protocol random generator |
+| `crypto opal [locks\|mbr]`, `crypto otp`, `crypto rot` | Opal locking state (and its MBR shadow and Single User Mode), the fuse array, the root of trust |
+| `crypto opal block-sid confirm` | (features `tcg`, `host`) block SID authentication until the next power cycle; `crypto opal` then shows it as BLOCKED |
+| `crypto opal psid-revert <psid> confirm` | revert the whole drive with the PSID (erases every namespace, SID password back to MSID, Locking SP inactive) |
 | `compute` | the engine's VM backend (the eBPF interpreter, or none without `cs-ebpf`), programs, range sets, counters |
 | `compute queue` | the Execute completions queued on the compute engine, in posting order (and whether the engine is held): queue, arbitration class, controller, program, queued or aborted |
 | `fabrics` | (feature `tcp`) subsystem and discovery NQN, the socket listener and its counters (when a bridge runs), transports, the open association (host NQN and id), NVMe/TCP counters |
 | `fabrics reset\|allow any\|add <nqn>\|del <nqn>\|digest header\|data on\|off` | host allow-list and digest policy for new connections |
-| `fabrics auth host <nqn> <secret>\|del <nqn>\|ctrl <secret>\|none\|require on\|off` | DH-HMAC-CHAP secrets and policy (docs/NVMETCP.md); secrets are never printed |
+| `crypto auth host <nqn> <secret>\|del <nqn>\|ctrl <secret>\|none\|require on\|off` | DH-HMAC-CHAP secrets and policy (docs/NVMETCP.md); secrets are never printed |
 | `tcp [conns]` | (features `tcp`, `host`) open NVMe/TCP connections: id, admin or I/O queue, digests, commands waiting for data |
 | `tcp discover` | what `nvme discover` would list: the discovery log read over a loopback connection |
 | `tcp stats` | PDU, byte, command, R2T, termination and digest-error counters |

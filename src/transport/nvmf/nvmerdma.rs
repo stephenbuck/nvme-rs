@@ -459,7 +459,7 @@ impl Ssd {
             if sgl == SGL_ID_OFFSET {
                 // an offset that does not fit a usize (a 32-bit board) is out of range, not cut down to one that fits
                 let off = usize::try_from(le64(&sqe, 24)).unwrap_or(usize::MAX);
-                if !host_to_ctrl || dlen > MAX_INCAPSULE || off.checked_add(dlen).map_or(true, |e| e > incap.len()) {
+                if !host_to_ctrl || dlen > MAX_INCAPSULE || off.checked_add(dlen).is_none_or(|e| e > incap.len()) {
                     return fail(self, NvmeStatus::SGL_DATA_LENGTH_INVALID);
                 }
                 data = incap[off..off + dlen].to_vec();

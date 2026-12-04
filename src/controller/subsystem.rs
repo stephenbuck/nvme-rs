@@ -62,6 +62,9 @@ pub fn cntlid_index(cntlid: u16) -> Option<usize> {
 
 pub struct Subsystem {
     pub(crate) ftl: Rc<crate::media::MediaCell>,
+    /// The inline cipher and the media keys (`crypto/sed.rs`).
+    #[cfg(feature = "encryption")]
+    pub(crate) crypt: Rc<crate::crypto::sed::Crypt>,
     pub(crate) ns: Rc<crate::ns::NsState>,
     pub(crate) opal: Rc<crate::opal::OpalState>,
     pub(crate) kv: Rc<crate::kv::KvState>,
@@ -104,8 +107,15 @@ impl core::fmt::Debug for Subsystem {
 impl Subsystem {
     #[must_use]
     pub fn new(media: AnyMedia) -> Self {
+        let ftl = Rc::new(crate::media::MediaCell::new(media));
+        #[cfg(feature = "encryption")]
+        let crypt = Rc::new(crate::crypto::sed::Crypt::new());
+        #[cfg(feature = "encryption")]
+        ftl.set_crypt(crypt.clone());
         Subsystem {
-            ftl: Rc::new(crate::media::MediaCell::new(media)),
+            ftl,
+            #[cfg(feature = "encryption")]
+            crypt,
             ns: Rc::new(crate::ns::NsState::new()),
             opal: Rc::new(crate::opal::OpalState::new()),
             kv: Rc::new(crate::kv::KvState::new()),

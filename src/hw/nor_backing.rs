@@ -80,7 +80,7 @@ impl Ring {
             for i in 0..self.per() {
                 f.read(self.at(s, i), &mut b).map_err(|_| FlashIoError)?;
                 if let Some(seq) = self.check(&b) {
-                    if best.map_or(true, |x| seq > x.0) {
+                    if best.is_none_or(|x| seq > x.0) {
                         best = Some((seq, s, i));
                     }
                 }
@@ -239,7 +239,7 @@ mod pmr {
         pub const BYTES: usize = Ring::bytes(F::ERASE_SIZE) + F::ERASE_SIZE + PMR_SIZE;
         const SPARE: u32 = Ring::bytes(F::ERASE_SIZE) as u32;
         const DATA: u32 = Self::SPARE + F::ERASE_SIZE as u32;
-        const _FIT: () = assert!(PMR_SIZE % F::ERASE_SIZE == 0, "the region is whole sectors");
+        const _FIT: () = assert!(PMR_SIZE.is_multiple_of(F::ERASE_SIZE), "the region is whole sectors");
 
         pub fn new(f: F) -> Self {
             let () = Self::_FIT;

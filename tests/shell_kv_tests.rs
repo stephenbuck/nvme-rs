@@ -112,3 +112,21 @@ fn kv_and_nand_name_their_backends() {
         assert!(!n.contains("ECC"), "no flash, no controller counters: {n}");
     });
 }
+
+/// `kv bench`: put needs confirm; a put run stores the keys, a get run then finds them all (no misses, no errors), and a get with
+/// another value length than was stored counts the size mismatch as errors.
+#[test]
+fn kv_bench_stores_then_retrieves() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        assert!(ssd.shell_exec("kv bench put 1 32 8").await.to_string().starts_with("usage"), "put without confirm");
+        assert!(ssd.shell_exec("kv bench nope 1").await.to_string().starts_with("usage"));
+        let o = ssd.shell_exec("kv bench put 1 32 8 confirm").await.to_string();
+        assert!(o.contains(" 0 errors") && o.contains("store"), "{o}");
+        let o = ssd.shell_exec("kv bench get 1 32 8").await.to_string();
+        assert!(o.contains(" 0 errors") && o.contains("(0 misses)"), "{o}");
+        assert!(ssd.shell_exec("kv get kvb00007").await.to_string().starts_with("32 B"));
+        let o = ssd.shell_exec("kv bench get 1 64 8").await.to_string();
+        assert!(o.contains("first error: kvb000") && o.contains("expected 64"), "{o}");
+    });
+}

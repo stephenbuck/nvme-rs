@@ -110,6 +110,11 @@ fn media_boxes_per_command() {
         for _ in 0..2 {
             let _ = ssd.execute(Op::Write, 100, 32, buf).await; // warm up
         }
+        // and through to the NAND, sizes mixed: the cipher's buffer pool (encryption) grows once to the most writes in flight
+        let _ = ssd.execute(Op::Flush, 0, 0, buf).await;
+        for n in [1u32, 8, 32] {
+            let _ = ssd.execute(Op::Write, 100, n, buf).await;
+        }
         for n in [1u32, 8, 32] {
             m!(rows, format!("write {n} blocks"), ssd.execute(Op::Write, 100, n, buf));
         }
@@ -216,7 +221,7 @@ fn the_newer_shell_commands() {
     let ssd = Ssd::new();
     let rows = run_rows(&ssd, async {
         let mut rows = Vec::new();
-        for c in ["lba 1 7", "blocks", "otp", "rot", "zrwa", "streams", "opal", "nswp", "pi", "virt", "snap", "diff", "topology", "watch 2 1 echo hi"] {
+        for c in ["lba 1 7", "blocks", "crypto otp", "crypto rot", "zrwa", "streams", "crypto opal", "crypto", "crypto keys", "nswp", "pi", "virt", "snap", "diff", "topology", "watch 2 1 echo hi"] {
             let _ = ssd.shell_exec(c).await; // warm up
             m!(rows, c, ssd.shell_exec(c));
         }

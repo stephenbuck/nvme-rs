@@ -65,5 +65,3 @@ pub mod file_pmr;
 pub mod hmb;
 #[cfg(feature = "otp")]
 pub mod otp;
-#[cfg(feature = "rot")]
-pub mod rot;

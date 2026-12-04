@@ -389,7 +389,7 @@ impl Ssd {
             (i.frozen_count, i.frozen_len, i.gen)
         };
         let total = PEL_HEADER_LEN + flen;
-        if offset % 4 != 0 || offset >= total {
+        if !offset.is_multiple_of(4) || offset >= total {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
         let n = (offset + len).min(total) - offset;

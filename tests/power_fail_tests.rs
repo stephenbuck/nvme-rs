@@ -160,7 +160,7 @@ struct ScriptPin(Rc<Vec<(u64, bool)>>);
 impl ScriptPin {
     fn level(&self) -> bool {
         let now = embassy_time::Instant::now().as_micros();
-        self.0.iter().take_while(|(t, _)| *t <= now).last().map_or(true, |&(_, l)| l)
+        self.0.iter().take_while(|(t, _)| *t <= now).last().is_none_or(|&(_, l)| l)
     }
     async fn until(&self, want: bool) -> Result<(), Infallible> {
         while self.level() != want {

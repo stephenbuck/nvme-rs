@@ -140,7 +140,7 @@ impl<T: UsbSerial, const MAXP: usize> ShellIo for UsbConsole<'_, T, MAXP> {
                 s.tx_packets += 1;
             });
         }
-        if !buf.is_empty() && buf.len() % maxp == 0 {
+        if !buf.is_empty() && buf.len().is_multiple_of(maxp) {
             self.dev.write_packet(&[]).await?;
             self.ssd.usb.update(|s| {
                 s.tx_packets += 1;

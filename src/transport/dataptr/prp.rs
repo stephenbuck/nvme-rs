@@ -394,7 +394,7 @@ impl Ssd {
                 let m = self.mem.borrow();
                 let raw = &m.dev[page.dev_off()..page.dev_off() + n * PRP_ENTRY_SIZE];
                 // exactly `n` entries: every chunk converts
-                let mut ents = raw.chunks_exact(PRP_ENTRY_SIZE).filter_map(|c| <[u8; PRP_ENTRY_SIZE]>::try_from(c).ok()).map(u64::from_le_bytes);
+                let mut ents = raw.as_chunks::<PRP_ENTRY_SIZE>().0.iter().map(|c| u64::from_le_bytes(*c));
                 for e in ents.by_ref().take(data) {
                     check_page_ptr(e)?;
                     let l = rem.min(PAGE_SIZE);
@@ -464,8 +464,8 @@ impl Ssd {
     /// If `offset` is not dword aligned, `list_offset` not qword aligned, or `pages` is not exactly the number of pages the buffer spans.
     #[cfg(feature = "host")]
     pub fn prp_build_at(&self, pages: &[u64], offset: usize, len: usize, list_offset: usize) -> PrpBuf {
-        assert!(offset < PAGE_SIZE && offset % 4 == 0, "PRP1 offset must be dword aligned");
-        assert!(list_offset < PAGE_SIZE && list_offset % 8 == 0, "list offset must be qword aligned");
+        assert!(offset < PAGE_SIZE && offset.is_multiple_of(4), "PRP1 offset must be dword aligned");
+        assert!(list_offset < PAGE_SIZE && list_offset.is_multiple_of(8), "list offset must be qword aligned");
         let npages = (offset + len).div_ceil(PAGE_SIZE).max(1);
         assert_eq!(pages.len(), npages, "need exactly {npages} data pages");
         let mut b = PrpBuf {

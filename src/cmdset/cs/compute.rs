@@ -365,7 +365,7 @@ fn run_builtin(pind: usize, mem: &mut RangeMem, p1: u64) -> (u64, u64) {
         DP_SUM32 => {
             let mut sum = 0u64;
             for r in mem.ranges {
-                for w in mem.slm[r.sb as usize..r.sb as usize + r.len as usize].chunks_exact(4) {
+                for w in mem.slm[r.sb as usize..r.sb as usize + r.len as usize].as_chunks::<4>().0.iter() {
                     sum = sum.wrapping_add(u64::from(u32::from_le_bytes([w[0], w[1], w[2], w[3]])));
                 }
             }
@@ -731,7 +731,7 @@ impl Ssd {
         if !super::runtime::supported(ptype) {
             return (NvmeStatus::INVALID_PROGRAM_TYPE, 0);
         }
-        if psize == 0 || psize % gran != 0 {
+        if psize == 0 || !psize.is_multiple_of(gran) {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
         if psize as usize > CP_MAX_PROGRAM_BYTES {
@@ -995,7 +995,7 @@ impl Ssd {
                 };
                 put_set(b, &mut o, 0, &[]);
                 let mut last: Option<u16> = None;
-                while let Some(s) = sets.iter().filter(|s| last.map_or(true, |l| s.rsid > l)).min_by_key(|s| s.rsid) {
+                while let Some(s) = sets.iter().filter(|s| last.is_none_or(|l| s.rsid > l)).min_by_key(|s| s.rsid) {
                     put_set(b, &mut o, s.rsid, &s.ranges);
                     last = Some(s.rsid);
                 }
@@ -1269,7 +1269,7 @@ impl Ssd {
         let c = &sqe.cdw;
         let sb = u64::from(c[10]) | (u64::from(c[11]) << 32);
         let len = c[12] as usize;
-        let in_range = |sb: u64, len: usize| len != 0 && len % 4 == 0 && sb % 4 == 0 && sb + len as u64 <= SLM_SIZE as u64;
+        let in_range = |sb: u64, len: usize| len != 0 && len.is_multiple_of(4) && sb.is_multiple_of(4) && sb + len as u64 <= SLM_SIZE as u64;
         if matches!(sqe.op, Op::MemRead | Op::MemWrite | Op::MemFill) && len > SLM_MAX_XFER {
             return fail(NvmeStatus::COMMAND_SIZE_LIMIT_EXCEEDED); // as a Memory Copy that is too long
         }

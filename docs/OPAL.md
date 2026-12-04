@@ -62,28 +62,45 @@ Send that changes any of it completes only once the record is written (Internal 
 restart of the process or a board's reboot; at boot it is read back and the restart rules apply (sessions end, failed tries and Block
 SID clear, LockOnReset ranges lock).  While a transaction is open the record holds the state at its start: uncommitted changes are
 never made durable.  The record is compact (values at their factory setting cost a byte or nothing; a fully configured TPer is a few
-hundred bytes) and fits the log next to a full error log.  `Ssd::nor_opal_unsaved()` reports a record that did not fit.
+hundred bytes) and fits the log next to a full error log.  `Ssd::nor_record_unsaved()` reports a record that did not fit.
 
-**Media encryption is modelled, not performed.**  Level 0 reports media encryption, and GenKey, Revert and RevertSP erase by
-deallocating the blocks (reads return zeros) instead of making the old data unreadable by changing a key.  Nothing is encrypted in the NAND model.
+**Media encryption** (feature `encryption`, `docs/ENCRYPTION.md`): each locking row has its own AES-256-XTS key, sealed under the
+Locking SP passwords when the range locks at power on; GenKey replaces the row's key, Revert and RevertSP replace every key, and the
+blocks are also deallocated (reads return zeros).  Level 0 reports media encryption only when the cipher really encrypts.  Without
+`encryption` nothing is encrypted and the erases are deallocations only.
 
 ## PSID and Block SID
 
 * **PSID** (`UID_AUTH_PSID`, PIN row `UID_CPIN_PSID`): an Admin SP authority whose password is the constant `PSID` (a factory value that Revert never changes and no table
-  reveals).  A PSID session can run Revert and nothing else.  Host API `opal_psid_revert(psid)`; shell `opal psid-revert <psid> confirm`.
+  reveals).  A PSID session can run Revert and nothing else.  Host API `opal_psid_revert(psid)`; shell `crypto opal psid-revert <psid> confirm`.
 * **Block SID Authentication** (security protocol 02h, ComID 0005h, `opal_block_sid()`): SID authentication is refused (and not counted as a try) until the next power
   cycle; PSID and anonymous sessions are unaffected, and Revert does not lift the block.  Level 0 feature 0402h reports the state (layout from memory, unchecked).
 * Passwords are compared in time that does not depend on where they differ.  Failed-attempt counters are still reset by a power cycle, as for a C_PIN with Persistence = False.
-  Passwords are kept as PBKDF2-HMAC-SHA-256 hashes (a fixed per-device salt, 64 iterations: enough that a copy of the state does not hold them, not a vault).
+  Passwords are kept as PBKDF2-HMAC-SHA-256 hashes.  With `encryption`: a random per-drive salt and 10 000 iterations, and the password also yields the
+  key-encryption key that unwraps the sealed media keys (`docs/ENCRYPTION.md`); without it, a fixed salt and 64 iterations.
+
+## Additions (each its own feature)
+
+* **`opal-random`**: the Random method (on ThisSP, any session): up to 32 bytes from the drive's ChaCha20 generator.
+* **`opal-mbr`**: the MBRControl table (Enable, Done, DoneOnReset) and the 128 KiB MBR byte table (Get / Set by Admin1).  While Enable is
+  set and Done is not, reads of NSID 1's first 128 KiB return the MBR table and writes there are Access Denied; Done is cleared at power
+  on when DoneOnReset says so.  Level 0 Locking feature bits 4..6 report it.
+* **`opal-datastore`**: one 8 KiB DataStore byte table, Get / Set by Admin1; Level 0 feature 0202h.
+* **`opal-sum`**: Single User Mode.  `Activate` with a SingleUserModeSelectionList makes the listed ranges single-user: each range's own
+  user (User *n*+1 for range *n*, initial password empty) owns its configuration, locks and password, and Admin1 may not change them.
+  Level 0 feature 0201h.
+* **`opal-sessions`**: session timeouts (Properties `DefSessionTimeout` 30 s, `MinSessionTimeout` 1 s, `MaxSessionTimeout` 600 s; a
+  StartSession may ask for its own) and ComID management on security protocol 02h: VERIFY_COMID_VALID and STACK_RESET (which ends the
+  open session and aborts its transaction).
+* Shell: `crypto opal mbr` shows the MBR shadow and Single User Mode state.
 
 ## Gaps
 
-* No MBR shadowing, MBRControl or MBR table; no DataStore tables; no Single User Mode feature;   no Interface Control; no ACL / ACE tables beyond the lock ACEs; no Next / Random /
-  GetACL methods; no byte tables; no Admin SP users besides SID / Admin1; Admin SP Admin1 cannot activate the Locking SP unless the SID enabled it.
+* No Interface Control; no ACL / ACE tables beyond the lock ACEs; no Next / GetACL methods; one DataStore table; no Admin SP users besides SID / Admin1; Admin SP Admin1 cannot activate the Locking SP unless the SID enabled it.
 * Copy and Trim are checked conservatively (see above).
-* One ComID, one session, no session timeouts, no sequence numbers or acknowledgements, no ComID management (protocol 02h).
-* No key store: the password hashes use a fixed salt and few iterations, and media encryption is modelled (see above).  Without NOR attached the state lives in RAM
-  only (it survives `power_cycle` of this model, not a restart).
+* One ComID, one session, no sequence numbers or acknowledgements.
+* Without `encryption` there is no key store and erases are deallocations.  Without NOR attached the state lives in RAM only (it survives
+  `power_cycle` of this model, not a restart).
 * A locked drive still answers Identify and the logs, and the admin namespace commands do not check locks.
 
 ## Configurable Namespace Locking (CNL)

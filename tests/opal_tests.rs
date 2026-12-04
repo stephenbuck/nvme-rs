@@ -71,9 +71,17 @@ fn discovery_and_protocol_list() {
             assert!(!l.locking_enabled && !l.locked);
             assert_eq!((l.base_comid, l.num_comids, l.lba_size), (COMID_BASE, COMID_COUNT, PAGE_SIZE as u32));
             assert_eq!(l.num_user_auths, USERS as u16);
-            assert_eq!(l.features, vec![0x0001, 0x0002, 0x0003, 0x0203, 0x0402, 0x0403]);
+            let mut want = vec![0x0001, 0x0002, 0x0003];
+            want.extend(cfg!(feature = "opal-sum").then_some(0x0201));
+            want.extend(cfg!(feature = "opal-datastore").then_some(0x0202));
+            want.extend([0x0203, 0x0402, 0x0403]);
+            assert_eq!(l.features, want, "ascending feature codes");
             let p = ssd.security_receive(SECP_INFO, 0, 16).await.unwrap();
-            assert_eq!(&p[6..10], &[0, 2, SECP_INFO, SECP_TCG]);
+            if cfg!(feature = "opal-sessions") {
+                assert_eq!(&p[6..11], &[0, 3, SECP_INFO, SECP_TCG, SECP_BLOCK_SID], "protocol 02h: ComID management");
+            } else {
+                assert_eq!(&p[6..10], &[0, 2, SECP_INFO, SECP_TCG]);
+            }
             let (a, _) = ssd.commands_effects().await.map(|x| (x.0, x.1)).unwrap();
             assert!(a.iter().any(|&(op, _)| op == OP_SECURITY_SEND) && a.iter().any(|&(op, _)| op == OP_SECURITY_RECEIVE));
         });

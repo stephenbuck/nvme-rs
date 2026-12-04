@@ -47,17 +47,9 @@ pub struct WlResult {
     pub wall_iops: f64,
 }
 
-fn rnd64(s: &Cell<u64>) -> u64 {
-    let mut x = s.get();
-    x ^= x >> 12;
-    x ^= x << 25;
-    x ^= x >> 27;
-    s.set(x);
-    x.wrapping_mul(2685821657736338717)
-}
-
 struct Shared {
-    rng: Cell<u64>,
+    /// Random LBAs (reproducible from the seed).
+    rng: core::cell::RefCell<crate::crypto::rng::SimRng>,
     next_seq: Cell<u64>,
     issued: Cell<u64>,
     completed: Cell<u64>,
@@ -72,7 +64,7 @@ async fn slot_loop(ssd: &Ssd, cfg: &WlCfg, bufs: &[u64], sh: &Shared, slot: usiz
     while sh.issued.get() < cfg.total {
         sh.issued.set(sh.issued.get() + 1);
         let lba = if cfg.random {
-            (rnd64(&sh.rng) % (cfg.span / nb)) * nb
+            sh.rng.borrow_mut().below(cfg.span / nb) * nb
         } else {
             let l = sh.next_seq.get();
             let mut n = l + nb;
@@ -95,7 +87,7 @@ pub async fn run(ssd: &Ssd, cfg: &WlCfg) -> WlResult {
     let bufs: Vec<u64> =
         (0..cfg.qd).map(|_| ssd.host_alloc(cfg.nblocks as usize * PAGE_SIZE)).collect();
     let sh = Shared {
-        rng: Cell::new(if cfg.seed != 0 { cfg.seed } else { 88172645463325252 }),
+        rng: core::cell::RefCell::new(crate::crypto::rng::SimRng::new(cfg.seed)),
         next_seq: Cell::new(0),
         issued: Cell::new(0),
         completed: Cell::new(0),

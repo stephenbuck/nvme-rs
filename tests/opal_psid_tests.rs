@@ -77,9 +77,9 @@ fn shell_command_reverts() {
     let ssd = Ssd::new();
     run(&ssd, async {
         ssd.opal_take_ownership(SID).await.unwrap();
-        assert!(ssd.shell_exec("opal psid-revert nope confirm").await.contains("failed"));
-        assert!(ssd.shell_exec("opal psid-revert").await.contains("usage"));
-        let r = ssd.shell_exec(&format!("opal psid-revert {} confirm", std::str::from_utf8(PSID).unwrap())).await;
+        assert!(ssd.shell_exec("crypto opal psid-revert nope confirm").await.contains("failed"));
+        assert!(ssd.shell_exec("crypto opal psid-revert").await.contains("usage"));
+        let r = ssd.shell_exec(&format!("crypto opal psid-revert {} confirm", std::str::from_utf8(PSID).unwrap())).await;
         assert!(r.contains("reverted"), "{r}");
     });
 }
@@ -129,9 +129,9 @@ fn password_compare_does_not_accept_prefixes() {
 fn shell_shows_and_sets_the_sid_block() {
     let ssd = Ssd::new();
     run(&ssd, async {
-        assert!(ssd.shell_exec("opal").await.contains("SID authentication allowed"));
-        assert!(ssd.shell_exec("opal block-sid").await.contains("usage"));
-        assert!(ssd.shell_exec("opal block-sid confirm").await.contains("blocked until the next power cycle"));
-        assert!(ssd.shell_exec("opal").await.contains("BLOCKED"));
+        assert!(ssd.shell_exec("crypto opal").await.contains("SID authentication allowed"));
+        assert!(ssd.shell_exec("crypto opal block-sid").await.contains("usage"));
+        assert!(ssd.shell_exec("crypto opal block-sid confirm").await.contains("blocked until the next power cycle"));
+        assert!(ssd.shell_exec("crypto opal").await.contains("BLOCKED"));
     });
 }

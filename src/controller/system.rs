@@ -92,6 +92,8 @@ pub struct Ssd {
     pub tel: crate::telemetry::TelState,
     pub opal: Rc<crate::opal::OpalState>,
     pub mctp: crate::mctp::MctpState,
+    /// Unpredictable bytes for protocols (authentication challenges); see `crypto/rng.rs` and [`Ssd::seed_entropy`].
+    pub(crate) rng: crate::crypto::rng::SecretRng,
     #[cfg(feature = "smbus")]
     pub smbus: crate::smbus::SmbusState,
     #[cfg(feature = "uart")]
@@ -120,6 +122,26 @@ impl Default for Ssd {
 }
 
 impl Ssd {
+    /// Mix hardware entropy (32 bytes or more, e.g. the RP2350's TRNG) into the generator for protocol secrets.  A board without an
+    /// operating system calls this at start; until then authentication challenges are unique but guessable.  A `std` build is
+    /// seeded from the operating system already.
+    pub fn seed_entropy(&self, entropy: &[u8]) {
+        self.rng.seed(entropy);
+        #[cfg(feature = "encryption")]
+        self.crypt_entropy_seeded(entropy);
+    }
+
+    /// Without the `encryption` feature nothing is encrypted.
+    #[cfg(not(feature = "encryption"))]
+    pub fn media_encrypted(&self) -> bool {
+        false
+    }
+
+    /// Whether the generator for protocol secrets has real entropy (see [`seed_entropy`](Self::seed_entropy)).
+    pub fn entropy_seeded(&self) -> bool {
+        self.rng.is_seeded()
+    }
+
     /// First boot of a brand-new drive claiming the default NVMe revision (2.4).
     #[must_use]
     pub fn new() -> Self {
@@ -143,6 +165,8 @@ impl Ssd {
     /// The media is assumed to be blank: nothing on it is read back.
     pub fn with_media(media: impl Into<AnyMedia>, ver: NvmeVersion) -> Self {
         let ssd = Self::build(Rc::new(Subsystem::new(media.into())), Smart::first_boot(), ver);
+        #[cfg(feature = "encryption")]
+        ssd.crypt_init();
         #[cfg(feature = "pel")]
         ssd.pel_power_on(false);
         ssd
@@ -200,6 +224,7 @@ impl Ssd {
             opal: sub.opal.clone(),
             sub,
             mctp: crate::mctp::MctpState::new(),
+            rng: crate::crypto::rng::SecretRng::new(),
             #[cfg(feature = "smbus")]
             smbus: crate::smbus::SmbusState::new(),
             #[cfg(feature = "uart")]
@@ -284,6 +309,8 @@ impl Ssd {
         let cix = self.cix;
         self.presence.disarm(); // the power cycle removes the controller itself
         let ana = self.sub.ana.persist(); // namespaces keep their ANA group
+        #[cfg(feature = "encryption")]
+        let crypt = self.sub.crypt.clone(); // the drive keeps its (wrapped) media keys
         self.sub.remove_controller(self.cix);
         #[allow(clippy::drop_non_drop)] // an explicit drop marks where the secondary controllers end
         drop(self.nvme.virt); // the secondary controllers (virtual functions) go with the primary
@@ -319,6 +346,8 @@ impl Ssd {
         ssd.fw.mdst.md.replace(md);
         ssd.fw.mdst.fmt.replace(mdfmt);
         ssd.opal.restore(opal);
+        #[cfg(feature = "encryption")]
+        ssd.sub.crypt.take_over(&crypt); // only the unsealed keys come back: a sealed range needs its password again
         #[cfg(feature = "pmr")]
         ssd.nvme.pmr.restore(pmr);
         #[cfg(feature = "rsv")]

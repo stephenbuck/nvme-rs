@@ -67,7 +67,7 @@ impl<F: BlockingNor> SharedNor<F> {
     /// The region `[base, base + len)` as a flash of its own.
     pub fn part(&self, base: u32, len: usize) -> Result<NorPart<F>, PartError> {
         let es = F::ERASE_SIZE;
-        if len == 0 || base as usize % es != 0 || len % es != 0 {
+        if len == 0 || !(base as usize).is_multiple_of(es) || !len.is_multiple_of(es) {
             return Err(PartError::Unaligned);
         }
         let end = base as usize + len;
@@ -156,7 +156,7 @@ impl<F: BlockingNor> NorFlash for NorPart<F> {
     }
     async fn erase(&mut self, from: u32, to: u32) -> Result<(), NorError> {
         let es = F::ERASE_SIZE as u32;
-        if from % es != 0 || to % es != 0 || from > to {
+        if !from.is_multiple_of(es) || !to.is_multiple_of(es) || from > to {
             return Err(NorError::Unaligned);
         }
         let at = self.span(from, (to - from) as usize).ok_or(NorError::OutOfBounds)?;
@@ -164,7 +164,7 @@ impl<F: BlockingNor> NorFlash for NorPart<F> {
     }
     async fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), NorError> {
         let ws = F::RAW_WRITE_SIZE as u32;
-        if offset % ws != 0 || bytes.len() as u32 % ws != 0 {
+        if !offset.is_multiple_of(ws) || !(bytes.len() as u32).is_multiple_of(ws) {
             return Err(NorError::Unaligned);
         }
         let at = self.span(offset, bytes.len()).ok_or(NorError::OutOfBounds)?;

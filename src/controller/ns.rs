@@ -436,11 +436,11 @@ pub fn write_ctrl_list(ids: &[u16], b: &mut [u8]) {
 #[must_use]
 pub fn parse_ctrl_list(b: &[u8]) -> Vec<u16> {
     let n = (get_u16(b, 0) as usize).min((b.len() - 2) / 2);
-    b[2..2 + n * 2].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect()
+    b[2..2 + n * 2].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect()
 }
 /// The leading non-zero NSIDs of a 4096-byte Identify / log list (at most 1024).
 fn nsid_list(b: &[u8]) -> Vec<u32> {
-    b.chunks_exact(4).take(1024).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).take_while(|&n| n != 0).collect()
+    b.as_chunks::<4>().0.iter().take(1024).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).take_while(|&n| n != 0).collect()
 }
 
 /// Create data for a namespace that may be attached to several controllers (NMIC bit 0).
@@ -525,7 +525,7 @@ impl Ssd {
         let mut k = 0;
         for nsid in (after.saturating_add(1))..=num_namespaces(self.nvme.version) {
             if let Some(c) = self.ns_active_csi(nsid) {
-                if csi.map_or(true, |x| x == c) {
+                if csi.is_none_or(|x| x == c) {
                     put_u32(b, k * 4, nsid);
                     k += 1;
                 }
@@ -547,7 +547,7 @@ impl Ssd {
         let mut k = 0;
         for nsid in (after.saturating_add(1))..=num_namespaces(self.nvme.version) {
             let allocated = self.ns_active_csi(nsid).is_some() && !ns_managed(nsid) || self.ns.get(nsid).is_some();
-            if allocated && csi.map_or(true, |c| self.ns_alloc_csi(nsid) == Some(c)) {
+            if allocated && csi.is_none_or(|c| self.ns_alloc_csi(nsid) == Some(c)) {
                 put_u32(b, k * 4, nsid);
                 k += 1;
             }
@@ -672,11 +672,29 @@ impl Ssd {
     }
 
     pub(crate) async fn admin_ns_mgmt(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {
-        match cmd.cdw10 & 0xF {
+        let r = match cmd.cdw10 & 0xF {
             0 => self.ns_create_cmd(cmd).await,
             1 => self.ns_delete_cmd(cmd).await,
             _ => (NvmeStatus::INVALID_FIELD, 0),
+        };
+        #[cfg(feature = "encryption")]
+        if r.0 == NvmeStatus::SUCCESS {
+            #[cfg(not(feature = "tcg"))]
+            if cmd.cdw10 & 0xF == 1 {
+                // without Opal rows a deleted namespace's key is its own slot: it is replaced (with Opal, the rows' key generations move)
+                let c = self.crypt();
+                let ids = if cmd.nsid == NSID_ALL { NS_DYN_FIRST..NS_DYN_FIRST + NS_DYN_COUNT } else { cmd.nsid..cmd.nsid.saturating_add(1) };
+                for id in ids.filter(|&i| (i as usize) < crate::crypto::engine::KEY_SLOTS && self.ns.get(i).is_none()) {
+                    if c.keys.borrow().has(id as usize) {
+                        c.keys.borrow_mut().rekey(id as usize, &c.rng, &mut c.engine.borrow_mut());
+                        c.changed();
+                    }
+                }
+            }
+            self.crypt_sync().await; // the key map follows the namespaces
+            let _ = self.nor_sync().await;
         }
+        r
     }
 
     async fn ns_create_cmd(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {

@@ -274,9 +274,8 @@ impl AsyncNandDriver for FileNand {
     }
     async fn read(&mut self, ppn: u32, buf: &mut [u8]) -> ReadOutcome {
         self.stats.reads += 1;
-        let erased = match self.load_slot(ppn) {
-            Ok(e) => e,
-            Err(_) => return ReadOutcome { status: NandStatus::Uncorrectable, corrected_bits: 0 },
+        let Ok(erased) = self.load_slot(ppn) else {
+            return ReadOutcome { status: NandStatus::Uncorrectable, corrected_bits: 0 };
         };
         if erased {
             buf[..PAGE_SIZE].fill(0xFF);

@@ -1,4 +1,4 @@
-//! The hand-written LMS (src/hw/rot.rs: LMS_SHA256_M32_H5 with LMOTS_SHA256_N32_W8) against RustCrypto's `lms-signature`, an
+//! The hand-written LMS (src/crypto/rot.rs: LMS_SHA256_M32_H5 with LMOTS_SHA256_N32_W8) against RustCrypto's `lms-signature`, an
 //! independent implementation of RFC 8554 (a dev-dependency only: the release candidate needs `getrandom` and does not build for the
 //! boards, so the firmware keeps its own verifier).
 //!

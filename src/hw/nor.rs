@@ -140,6 +140,8 @@ pub const KEY_NS: u16 = 0x0030;
 pub const KEY_ANA: u16 = 0x0031; // ANA groups, states and change counts
 /// The TCG Opal TPer's durable state: passwords (hashed), users, locking ranges and their locks, ACEs, activation (`cmdset/tcg/opal.rs`).
 pub const KEY_OPAL: u16 = 0x0040;
+/// The media key store (feature `encryption`): wrapped keys only.
+pub const KEY_KEYS: u16 = 0x0041;
 pub const KEY_ERR: u16 = 0x0100; // + error_count % NOR_ERRLOG_ENTRIES
 
 const SEC_MAGIC: u32 = 0x3152_4F4E; // "NOR1"
@@ -185,13 +187,15 @@ pub struct NorLayout {
     pub log_sectors: usize,
     pub slots: usize,
     pub slot_bytes: usize,
+    /// Sectors of the key log, after the image slots: 0 (no key log: its keys stay in the record log) or 2 or more.
+    pub key_sectors: usize,
 }
 
 impl NorLayout {
     #[must_use]
     pub fn new<F: NorFlash>() -> Self {
         let es = F::ERASE_SIZE;
-        NorLayout { base: 0, log_sectors: NOR_LOG_SECTORS, slots: FW_SLOTS, slot_bytes: FW_IMAGE_MAX.div_ceil(es) * es }
+        NorLayout { base: 0, log_sectors: NOR_LOG_SECTORS, slots: FW_SLOTS, slot_bytes: FW_IMAGE_MAX.div_ceil(es) * es, key_sectors: NOR_KEY_SECTORS }
     }
 
     /// [`new`](Self::new), with the firmware slots made smaller when the default does not fit `capacity` bytes (a region of a board's
@@ -204,7 +208,7 @@ impl NorLayout {
             return Some(l);
         }
         let es = F::ERASE_SIZE;
-        let room = capacity.checked_sub(l.log_sectors * es + es)?;
+        let room = capacity.checked_sub((l.log_sectors + l.key_sectors) * es + es)?;
         l.slot_bytes = room / l.slots / es * es;
         (l.slot_bytes > 0).then_some(l)
     }
@@ -212,7 +216,7 @@ impl NorLayout {
     /// Bytes used from `base`.
     #[must_use]
     pub fn total<F: NorFlash>(&self) -> usize {
-        self.log_sectors * F::ERASE_SIZE + self.slots * self.slot_bytes
+        (self.log_sectors + self.key_sectors) * F::ERASE_SIZE + self.slots * self.slot_bytes
     }
 }
 
@@ -256,6 +260,16 @@ pub struct NorStore<F: NorFlash> {
     es: usize,
     ws: usize,
     hdr: usize,
+    /// [`RECORD_RING`], then [`KEY_RING`] (absent when the layout gives the key log no sectors).
+    rings: Vec<Ring>,
+    work: Vec<u8>,
+    pub stats: StoreStats,
+}
+
+/// One log ring: its sectors, where it writes, and its live set.
+struct Ring {
+    /// Its first sector, counted from the layout's base.
+    first: usize,
     sec: Vec<Sec>,
     cur: usize,
     wp: usize,
@@ -265,14 +279,21 @@ pub struct NorStore<F: NorFlash> {
     idx: Vec<Ent>,
     /// Their values, packed in the same order.
     arena: Vec<u8>,
-    work: Vec<u8>,
     bad_tail: bool,
-    pub stats: StoreStats,
 }
+
+/// The record log's index in `NorStore::rings`.
+const RECORD_RING: usize = 0;
+/// The key log's index in `NorStore::rings`, when the layout has one.
+const KEY_RING: usize = 1;
+
+/// Keys kept in their own ring (when the layout has one): the media key record is large, and must not compete with the error log and the
+/// Opal record for the one sector the record log's live set has to fit in.
+pub const KEY_LOG_KEYS: &[u16] = &[KEY_KEYS];
 
 impl<F: NorFlash> core::fmt::Debug for NorStore<F> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("NorStore").finish_non_exhaustive()
+        f.debug_struct("NorStore").field("rings", &self.rings.len()).field("stats", &self.stats).finish_non_exhaustive()
     }
 }
 
@@ -300,119 +321,7 @@ async fn write_rec<F: NorFlash>(flash: &mut F, work: &mut [u8], ws: usize, off: 
     Ok(total)
 }
 
-impl<F: NorFlash> NorStore<F> {
-    fn up(&self, x: usize) -> usize {
-        x.div_ceil(self.ws) * self.ws
-    }
-
-    fn sec_off(&self, i: usize) -> u32 {
-        self.lay.base + (i * self.es) as u32
-    }
-
-    /// Mount: scan the ring, repair torn sectors, restore the invariants (a current sector with a clean tail
-    /// and at least one other erased sector).  This is where the store's memory is reserved.
-    /// Bytes of the flash the layout uses (from offset 0); the panic record may use the last sector above them.
-    pub fn layout_bytes(&self) -> usize {
-        self.lay.base as usize + self.lay.total::<F>()
-    }
-
-    pub fn capacity(&self) -> usize {
-        self.flash.capacity()
-    }
-
-    /// The flash itself, for the panic record.
-    pub(crate) fn flash_mut(&mut self) -> &mut F {
-        &mut self.flash
-    }
-
-    pub async fn mount(flash: F, lay: NorLayout) -> Result<Self, StoreError> {
-        let (es, ws) = (F::ERASE_SIZE, F::WRITE_SIZE.max(4));
-        if lay.log_sectors < 3
-            || lay.slots == 0
-            || lay.base as usize % es != 0
-            || lay.slot_bytes % es != 0
-            || lay.base as usize + lay.total::<F>() > flash.capacity()
-        {
-            return Err(StoreError::Layout);
-        }
-        let hdr = 16usize.div_ceil(ws) * ws;
-        let max_keys = (es - hdr) / (REC_HDR.div_ceil(ws) * ws);
-        let mut s = NorStore {
-            flash,
-            lay,
-            es,
-            ws,
-            hdr,
-            sec: vec![Sec { seq: 0, data: false, end: 0, clean: true }; lay.log_sectors],
-            cur: 0,
-            wp: hdr,
-            next_sec: 1,
-            next_rec: 1,
-            idx: Vec::with_capacity(max_keys),
-            arena: Vec::with_capacity(es),
-            work: vec![0xFF; es],
-            bad_tail: false,
-            stats: StoreStats::default(),
-        };
-        // The work buffer doubles as the sector image while mounting (every later use overwrites what it needs first), so mounting needs
-        // no second sector of RAM.
-        let mut buf = core::mem::take(&mut s.work);
-        for i in 0..lay.log_sectors {
-            s.flash.read(s.sec_off(i), &mut buf).await?;
-            if buf.iter().all(|&b| b == 0xFF) {
-                continue;
-            }
-            let ok = le32(&buf, 0) == SEC_MAGIC && crc32(&buf[0..8]) == le32(&buf, 8);
-            if !ok {
-                s.erase_sector(i).await?; // torn erase or torn header: nothing live was ever here
-                s.stats.mount_repairs += 1;
-                continue;
-            }
-            let (end, clean) = s.scan(&buf);
-            s.sec[i] = Sec { seq: le32(&buf, 4), data: true, end, clean };
-        }
-        buf.fill(0xFF);
-        s.work = buf;
-        s.next_sec = s.sec.iter().filter(|x| x.data).map(|x| x.seq).max().unwrap_or(0) + 1;
-        match (0..lay.log_sectors).filter(|&i| s.sec[i].data).max_by_key(|&i| s.sec[i].seq) {
-            None => s.start_sector(0).await?, // fresh flash
-            Some(c) => {
-                s.cur = c;
-                s.wp = s.sec[c].end;
-                if !s.sec[c].clean {
-                    s.stats.torn_tails += 1;
-                    s.recover_tail().await?;
-                }
-            }
-        }
-        s.ensure_blank().await?;
-        Ok(s)
-    }
-
-    /// Parse the records of a sector image into the live set; returns (end offset, clean tail).
-    fn scan(&mut self, buf: &[u8]) -> (usize, bool) {
-        let mut o = self.hdr;
-        loop {
-            if o + REC_HDR > self.es {
-                return (o, true);
-            }
-            let h = &buf[o..o + REC_HDR];
-            if h.iter().all(|&b| b == 0xFF) {
-                return (o, true);
-            }
-            let (magic, key, len, seq, crc) = (le16(h, 0), le16(h, 2), le16(h, 4) as usize, le32(h, 8), le32(h, 12));
-            if magic != REC_MAGIC || o + REC_HDR + len > self.es || rec_crc(key, len as u16, seq, &buf[o + REC_HDR..o + REC_HDR + len]) != crc {
-                return (o, false);
-            }
-            let newer = self.find(key).map_or(true, |i| seq >= self.idx[i].seq);
-            if newer {
-                let _ = self.live_set(key, &buf[o + REC_HDR..o + REC_HDR + len], seq); // (a corrupt log with more keys than fit is cut off)
-            }
-            self.next_rec = self.next_rec.max(seq + 1);
-            o += self.up(REC_HDR + len);
-        }
-    }
-
+impl Ring {
     /// Position of `key` in the index.
     fn find(&self, key: u16) -> Result<usize, usize> {
         self.idx.binary_search_by_key(&key, |e| e.key)
@@ -420,12 +329,12 @@ impl<F: NorFlash> NorStore<F> {
 
     /// Set the live value of `key` (inserting it in key order).  Memory is reserved, so this never allocates; it fails
     /// only when the key or its value does not fit.
-    fn live_set(&mut self, key: u16, val: &[u8], seq: u32) -> Result<(), StoreError> {
+    fn live_set(&mut self, key: u16, val: &[u8], seq: u32, es: usize) -> Result<(), StoreError> {
         let new = val.len();
         match self.find(key) {
             Ok(i) => {
                 let (off, old) = (self.idx[i].off as usize, self.idx[i].len as usize);
-                if self.arena.len() - old + new > self.es {
+                if self.arena.len() - old + new > es {
                     return Err(StoreError::TooLarge);
                 }
                 let end = self.arena.len();
@@ -444,7 +353,7 @@ impl<F: NorFlash> NorStore<F> {
                 self.idx[i].seq = seq;
             }
             Err(i) => {
-                if self.idx.len() == self.idx.capacity() || self.arena.len() + new > self.es {
+                if self.idx.len() == self.idx.capacity() || self.arena.len() + new > es {
                     return Err(StoreError::TooLarge);
                 }
                 let off = self.idx.get(i).map_or(self.arena.len(), |e| e.off as usize);
@@ -461,16 +370,158 @@ impl<F: NorFlash> NorStore<F> {
         Ok(())
     }
 
-    async fn erase_sector(&mut self, i: usize) -> Result<(), StoreError> {
-        let o = self.sec_off(i);
+    /// An erased sector other than the current one.
+    fn blank_other(&self) -> Option<usize> {
+        let n = self.sec.len();
+        (1..n).map(|k| (self.cur + k) % n).find(|&i| !self.sec[i].data)
+    }
+
+    /// Bytes of a snapshot of the live set with `key` holding `len` bytes.
+    fn snapshot_len_with(&self, key: u16, len: usize, ws: usize) -> usize {
+        let others: usize = self.idx.iter().filter(|e| e.key != key).map(|e| (REC_HDR + e.len as usize).div_ceil(ws) * ws).sum();
+        others + (REC_HDR + len).div_ceil(ws) * ws
+    }
+}
+
+impl<F: NorFlash> NorStore<F> {
+    fn up(&self, x: usize) -> usize {
+        x.div_ceil(self.ws) * self.ws
+    }
+
+    fn sec_off(&self, r: usize, i: usize) -> u32 {
+        self.lay.base + ((self.rings[r].first + i) * self.es) as u32
+    }
+
+    /// The ring that keeps `key`.
+    fn ring_of(&self, key: u16) -> usize {
+        if self.rings.len() > KEY_RING && KEY_LOG_KEYS.contains(&key) { KEY_RING } else { RECORD_RING }
+    }
+
+    /// Bytes of the flash the layout uses (from offset 0); the panic record may use the last sector above them.
+    pub fn layout_bytes(&self) -> usize {
+        self.lay.base as usize + self.lay.total::<F>()
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.flash.capacity()
+    }
+
+    /// The flash itself, for the panic record.
+    pub(crate) fn flash_mut(&mut self) -> &mut F {
+        &mut self.flash
+    }
+
+    /// Mount: scan each ring, repair torn sectors, restore the invariants (a current sector with a clean tail and at least one other
+    /// erased sector).  This is where the store's memory is reserved.
+    pub async fn mount(flash: F, lay: NorLayout) -> Result<Self, StoreError> {
+        let (es, ws) = (F::ERASE_SIZE, F::WRITE_SIZE.max(4));
+        if lay.log_sectors < 3
+            || lay.key_sectors == 1
+            || lay.slots == 0
+            || !(lay.base as usize).is_multiple_of(es)
+            || !lay.slot_bytes.is_multiple_of(es)
+            || lay.base as usize + lay.total::<F>() > flash.capacity()
+        {
+            return Err(StoreError::Layout);
+        }
+        let hdr = 16usize.div_ceil(ws) * ws;
+        let max_keys = (es - hdr) / (REC_HDR.div_ceil(ws) * ws);
+        let ring = |first: usize, n: usize, keys: usize| Ring {
+            first,
+            sec: vec![Sec { seq: 0, data: false, end: 0, clean: true }; n],
+            cur: 0,
+            wp: hdr,
+            next_sec: 1,
+            next_rec: 1,
+            idx: Vec::with_capacity(keys),
+            arena: Vec::with_capacity(es),
+            bad_tail: false,
+        };
+        let mut rings = vec![ring(0, lay.log_sectors, max_keys)];
+        if lay.key_sectors > 0 {
+            // after the image slots: a layout without it has everything else where it was
+            rings.push(ring(lay.log_sectors + lay.slots * lay.slot_bytes / es, lay.key_sectors, KEY_LOG_KEYS.len()));
+        }
+        let mut s = NorStore { flash, lay, es, ws, hdr, rings, work: vec![0xFF; es], stats: StoreStats::default() };
+        for r in 0..s.rings.len() {
+            s.mount_ring(r).await?;
+        }
+        Ok(s)
+    }
+
+    /// Scan ring `r`, repair torn sectors, and restore its invariants.
+    async fn mount_ring(&mut self, r: usize) -> Result<(), StoreError> {
+        // The work buffer doubles as the sector image while mounting (every later use overwrites what it needs first), so mounting needs
+        // no second sector of RAM.
+        let mut buf = core::mem::take(&mut self.work);
+        let n = self.rings[r].sec.len();
+        for i in 0..n {
+            self.flash.read(self.sec_off(r, i), &mut buf).await?;
+            if buf.iter().all(|&b| b == 0xFF) {
+                continue;
+            }
+            let ok = le32(&buf, 0) == SEC_MAGIC && crc32(&buf[0..8]) == le32(&buf, 8);
+            if !ok {
+                self.erase_sector(r, i).await?; // torn erase or torn header: nothing live was ever here
+                self.stats.mount_repairs += 1;
+                continue;
+            }
+            let (end, clean) = self.scan(r, &buf);
+            self.rings[r].sec[i] = Sec { seq: le32(&buf, 4), data: true, end, clean };
+        }
+        buf.fill(0xFF);
+        self.work = buf;
+        let g = &mut self.rings[r];
+        g.next_sec = g.sec.iter().filter(|x| x.data).map(|x| x.seq).max().unwrap_or(0) + 1;
+        match (0..n).filter(|&i| self.rings[r].sec[i].data).max_by_key(|&i| self.rings[r].sec[i].seq) {
+            None => self.start_sector(r, 0).await?, // fresh flash
+            Some(c) => {
+                let g = &mut self.rings[r];
+                g.cur = c;
+                g.wp = g.sec[c].end;
+                if !g.sec[c].clean {
+                    self.stats.torn_tails += 1;
+                    self.recover_tail(r).await?;
+                }
+            }
+        }
+        self.ensure_blank(r).await
+    }
+
+    /// Parse the records of a sector image into the live set; returns (end offset, clean tail).
+    fn scan(&mut self, r: usize, buf: &[u8]) -> (usize, bool) {
+        let mut o = self.hdr;
+        loop {
+            if o + REC_HDR > self.es {
+                return (o, true);
+            }
+            let h = &buf[o..o + REC_HDR];
+            if h.iter().all(|&b| b == 0xFF) {
+                return (o, true);
+            }
+            let (magic, key, len, seq, crc) = (le16(h, 0), le16(h, 2), le16(h, 4) as usize, le32(h, 8), le32(h, 12));
+            if magic != REC_MAGIC || o + REC_HDR + len > self.es || rec_crc(key, len as u16, seq, &buf[o + REC_HDR..o + REC_HDR + len]) != crc {
+                return (o, false);
+            }
+            let newer = self.rings[r].find(key).map_or(true, |i| seq >= self.rings[r].idx[i].seq);
+            if newer {
+                let _ = self.rings[r].live_set(key, &buf[o + REC_HDR..o + REC_HDR + len], seq, self.es); // (a corrupt log with more keys than fit is cut off)
+            }
+            self.rings[r].next_rec = self.rings[r].next_rec.max(seq + 1);
+            o += self.up(REC_HDR + len);
+        }
+    }
+
+    async fn erase_sector(&mut self, r: usize, i: usize) -> Result<(), StoreError> {
+        let o = self.sec_off(r, i);
         self.flash.erase(o, o + self.es as u32).await?;
         self.stats.erases += 1;
-        self.sec[i] = Sec { seq: 0, data: false, end: 0, clean: true };
+        self.rings[r].sec[i] = Sec { seq: 0, data: false, end: 0, clean: true };
         Ok(())
     }
 
-    async fn start_sector(&mut self, i: usize) -> Result<(), StoreError> {
-        let seq = self.next_sec;
+    async fn start_sector(&mut self, r: usize, i: usize) -> Result<(), StoreError> {
+        let seq = self.rings[r].next_sec;
         let h = &mut self.work[..self.hdr];
         h.fill(0xFF);
         h[0..4].copy_from_slice(&SEC_MAGIC.to_le_bytes());
@@ -478,133 +529,125 @@ impl<F: NorFlash> NorStore<F> {
         let crc = crc32(&h[0..8]);
         h[8..12].copy_from_slice(&crc.to_le_bytes());
         h[12..16].copy_from_slice(&0u32.to_le_bytes());
-        let off = self.lay.base + (i * self.es) as u32;
+        let off = self.sec_off(r, i);
         self.flash.write(off, &self.work[..self.hdr]).await?;
-        self.next_sec += 1;
-        self.sec[i] = Sec { seq, data: true, end: self.hdr, clean: true };
-        self.cur = i;
-        self.wp = self.hdr;
+        self.rings[r].next_sec += 1;
+        self.rings[r].sec[i] = Sec { seq, data: true, end: self.hdr, clean: true };
+        self.rings[r].cur = i;
+        self.rings[r].wp = self.hdr;
         Ok(())
     }
 
     /// The current sector ends in a torn record: continue in a fresh sector (or, with no erased sector left,
     /// rebuild this one in place: that only happens after a crash during a snapshot, whose contents are copies).
-    async fn recover_tail(&mut self) -> Result<(), StoreError> {
-        match self.blank_other() {
-            Some(_) => self.rotate(None).await,
+    async fn recover_tail(&mut self, r: usize) -> Result<(), StoreError> {
+        match self.rings[r].blank_other() {
+            Some(_) => self.rotate(r, None).await,
             None => {
-                let c = self.cur;
-                self.erase_sector(c).await?;
-                self.start_sector(c).await?;
-                self.write_snapshot(None).await?;
+                let c = self.rings[r].cur;
+                self.erase_sector(r, c).await?;
+                self.start_sector(r, c).await?;
+                self.write_snapshot(r, None).await?;
                 self.stats.mount_repairs += 1;
                 Ok(())
             }
         }
     }
 
-    fn blank_other(&self) -> Option<usize> {
-        let n = self.sec.len();
-        (1..n).map(|k| (self.cur + k) % n).find(|&i| !self.sec[i].data)
-    }
-
     /// Keep one erased sector besides the current one.
-    async fn ensure_blank(&mut self) -> Result<(), StoreError> {
-        if self.blank_other().is_some() {
+    async fn ensure_blank(&mut self, r: usize) -> Result<(), StoreError> {
+        if self.rings[r].blank_other().is_some() {
             return Ok(());
         }
-        let cur = self.cur;
-        let oldest = (0..self.sec.len()).filter(|&i| i != cur && self.sec[i].data).min_by_key(|&i| self.sec[i].seq);
+        let cur = self.rings[r].cur;
+        let oldest = (0..self.rings[r].sec.len()).filter(|&i| i != cur && self.rings[r].sec[i].data).min_by_key(|&i| self.rings[r].sec[i].seq);
         if let Some(o) = oldest {
-            self.erase_sector(o).await?;
+            self.erase_sector(r, o).await?;
         }
         Ok(())
     }
 
     /// Start a fresh sector holding the live set (with `with` in place of its key's value, or added).
-    async fn rotate(&mut self, with: Option<(u16, &[u8])>) -> Result<(), StoreError> {
-        let b = self.blank_other().ok_or(StoreError::NoBlank)?;
-        self.start_sector(b).await?;
-        self.write_snapshot(with).await?;
+    async fn rotate(&mut self, r: usize, with: Option<(u16, &[u8])>) -> Result<(), StoreError> {
+        let b = self.rings[r].blank_other().ok_or(StoreError::NoBlank)?;
+        self.start_sector(r, b).await?;
+        self.write_snapshot(r, with).await?;
         self.stats.rotations += 1;
-        self.bad_tail = false;
-        self.ensure_blank().await
+        self.rings[r].bad_tail = false;
+        self.ensure_blank(r).await
     }
 
     /// Account for a record of `total` bytes just programmed.
-    fn rec_done(&mut self, total: usize) {
-        self.next_rec += 1;
-        self.wp += total;
-        let c = self.cur;
-        self.sec[c].end = self.wp;
+    fn rec_done(&mut self, r: usize, total: usize) {
+        self.rings[r].next_rec += 1;
+        self.rings[r].wp += total;
+        let c = self.rings[r].cur;
+        self.rings[r].sec[c].end = self.rings[r].wp;
         self.stats.records += 1;
         self.stats.bytes += total as u64;
     }
 
-    async fn write_snapshot(&mut self, with: Option<(u16, &[u8])>) -> Result<(), StoreError> {
-        let (ws, base) = (self.ws, self.sec_off(self.cur));
-        for i in 0..self.idx.len() {
-            let e = self.idx[i];
+    async fn write_snapshot(&mut self, r: usize, with: Option<(u16, &[u8])>) -> Result<(), StoreError> {
+        let (ws, base) = (self.ws, self.sec_off(r, self.rings[r].cur));
+        for i in 0..self.rings[r].idx.len() {
+            let e = self.rings[r].idx[i];
             if with.is_some_and(|(k, _)| k == e.key) {
                 continue; // written below with its new value
             }
-            let val = &self.arena[e.off as usize..e.off as usize + e.len as usize];
-            match write_rec(&mut self.flash, &mut self.work, ws, base + self.wp as u32, e.key, self.next_rec, val).await {
-                Ok(t) => self.rec_done(t),
+            let val = &self.rings[r].arena[e.off as usize..e.off as usize + e.len as usize];
+            match write_rec(&mut self.flash, &mut self.work, ws, base + self.rings[r].wp as u32, e.key, self.rings[r].next_rec, val).await {
+                Ok(t) => self.rec_done(r, t),
                 Err(e) => {
-                    self.bad_tail = true;
+                    self.rings[r].bad_tail = true;
                     return Err(e.into());
                 }
             }
         }
         if let Some((k, v)) = with {
-            self.append(k, v).await?;
+            self.append(r, k, v).await?;
         }
         Ok(())
     }
 
-    async fn append(&mut self, key: u16, val: &[u8]) -> Result<(), StoreError> {
-        let off = self.sec_off(self.cur) + self.wp as u32;
-        match write_rec(&mut self.flash, &mut self.work, self.ws, off, key, self.next_rec, val).await {
+    async fn append(&mut self, r: usize, key: u16, val: &[u8]) -> Result<(), StoreError> {
+        let off = self.sec_off(r, self.rings[r].cur) + self.rings[r].wp as u32;
+        match write_rec(&mut self.flash, &mut self.work, self.ws, off, key, self.rings[r].next_rec, val).await {
             Ok(t) => {
-                self.rec_done(t);
+                self.rec_done(r, t);
                 Ok(())
             }
             Err(e) => {
-                self.bad_tail = true; // the tail is in an unknown state: never append behind it
+                self.rings[r].bad_tail = true; // the tail is in an unknown state: never append behind it
                 Err(e.into())
             }
         }
     }
 
-    /// Bytes of a snapshot of the live set with `key` holding `len` bytes.
-    fn snapshot_len_with(&self, key: u16, len: usize) -> usize {
-        let others: usize = self.idx.iter().filter(|e| e.key != key).map(|e| self.up(REC_HDR + e.len as usize)).sum();
-        others + self.up(REC_HDR + len)
-    }
-
     /// The current value of `key`.
     pub fn get(&self, key: u16) -> Option<&[u8]> {
-        let e = self.idx[self.find(key).ok()?];
-        Some(&self.arena[e.off as usize..e.off as usize + e.len as usize])
+        let r = self.ring_of(key);
+        let e = self.rings[r].idx[self.rings[r].find(key).ok()?];
+        Some(&self.rings[r].arena[e.off as usize..e.off as usize + e.len as usize])
     }
 
     /// Store `val` under `key` (no write when unchanged).  Returns whether anything was written.
     pub async fn put(&mut self, key: u16, val: &[u8]) -> Result<bool, StoreError> {
+        let r = self.ring_of(key);
         if self.get(key) == Some(val) {
             return Ok(false);
         }
         if REC_HDR + val.len() > self.es - self.hdr || val.len() > u16::MAX as usize {
             return Err(StoreError::TooLarge);
         }
-        if self.snapshot_len_with(key, val.len()) > self.es - self.hdr || (self.find(key).is_err() && self.idx.len() == self.idx.capacity()) {
+        if self.rings[r].snapshot_len_with(key, val.len(), self.ws) > self.es - self.hdr || (self.rings[r].find(key).is_err() && self.rings[r].idx.len() == self.rings[r].idx.capacity()) {
             return Err(StoreError::TooLarge);
         }
         let need = self.up(REC_HDR + val.len());
-        let r = if self.bad_tail || self.wp + need > self.es { self.rotate(Some((key, val))).await } else { self.append(key, val).await };
-        r?;
+        let w = if self.rings[r].bad_tail || self.rings[r].wp + need > self.es { self.rotate(r, Some((key, val))).await } else { self.append(r, key, val).await };
+        w?;
         // the value is in the log: now it is the live one (sized above, so this cannot fail)
-        self.live_set(key, val, self.next_rec - 1).map(|()| true)
+        let (es, g) = (self.es, &mut self.rings[r]);
+        g.live_set(key, val, g.next_rec - 1, es).map(|()| true)
     }
 
     // ---- firmware image slots -------------------------------------------------------------------------
@@ -821,9 +864,18 @@ pub struct NorState {
     stats: Cell<NorStats>,
     /// The last flush could not fit the Opal record into the log (the rest was written).
     opal_unsaved: Cell<bool>,
+    /// The same for the media key record (`KEY_KEYS`).
+    #[cfg(feature = "encryption")]
+    keys_unsaved: Cell<bool>,
     #[cfg(feature = "tcg")]
     /// The Opal change count (`OpalState::gen`) the log's record was last written at: an unchanged TPer is not encoded again.
     opal_saved: Cell<Option<u32>>,
+    /// The key store state last written (`KEY_KEYS`): its revision, and whether the fuses' root key wrapped it.
+    #[cfg(feature = "encryption")]
+    keys_saved: Cell<Option<(u32, bool)>>,
+    /// Where the key record is encoded for the log, reserved at boot to its largest size so that a flush does not allocate.
+    #[cfg(feature = "encryption")]
+    keys_buf: RefCell<Vec<u8>>,
     /// Where the Opal record is encoded for the log, reserved at mount to its largest size so that a flush does not allocate.
     #[cfg(feature = "tcg")]
     opal_buf: RefCell<Vec<u8>>,
@@ -861,8 +913,14 @@ impl NorState {
             power_lost: Cell::new(false),
             stats: Cell::new(NorStats::default()),
             opal_unsaved: Cell::new(false),
+            #[cfg(feature = "encryption")]
+            keys_unsaved: Cell::new(false),
             #[cfg(feature = "tcg")]
             opal_saved: Cell::new(None),
+            #[cfg(feature = "encryption")]
+            keys_saved: Cell::new(None),
+            #[cfg(feature = "encryption")]
+            keys_buf: RefCell::new(Vec::new()),
             #[cfg(feature = "tcg")]
             opal_buf: RefCell::new(Vec::new()),
             panic: crate::panicrec::PanicState::default(),
@@ -947,6 +1005,23 @@ impl NorState {
     }
 }
 
+/// Store a record that holds secrets: encoded by `encode` into `buf` (kept between flushes at its largest size, so this does not
+/// allocate), written under `key`, then wiped.  `Some(false)`: it does not fit the log (nothing changed); `None`: the flash failed.
+#[cfg(any(feature = "tcg", feature = "encryption"))]
+async fn put_secret<F: NorFlash>(st: &mut NorStore<F>, key: u16, buf: &RefCell<Vec<u8>>, encode: impl FnOnce(&mut Vec<u8>)) -> Option<bool> {
+    let mut v = core::mem::take(&mut *buf.borrow_mut());
+    v.clear();
+    encode(&mut v);
+    let r = st.put(key, &v).await;
+    crate::types::wipe(&mut v);
+    *buf.borrow_mut() = v;
+    match r {
+        Ok(_) => Some(true),
+        Err(StoreError::TooLarge) => Some(false),
+        Err(_) => None,
+    }
+}
+
 impl Ssd {
     /// Ask for a flush `delay_ns` from now (an earlier request wins).  Cheap; a no-op without NOR.
     pub(crate) fn nor_touch(&self, delay_ns: u64) {
@@ -955,7 +1030,7 @@ impl Ssd {
             return;
         }
         let d = now_ns() + delay_ns;
-        if n.deadline.get().map_or(true, |x| d < x) {
+        if n.deadline.get().is_none_or(|x| d < x) {
             n.deadline.set(Some(d));
             n.wake.signal(());
         }
@@ -1070,25 +1145,30 @@ impl Ssd {
             // last, and on its own: a record too large for the log leaves everything else saved and is reported, not retried forever
             let gen = self.opal.gen();
             if self.nor.opal_saved.get() != Some(gen) {
-                let mut v = core::mem::take(&mut *self.nor.opal_buf.borrow_mut());
-                v.clear();
-                self.opal.durable_into(&mut v);
-                let r = st.put(KEY_OPAL, &v).await;
-                crate::types::wipe(&mut v); // it holds password hashes
-                *self.nor.opal_buf.borrow_mut() = v;
-                match r {
-                    Ok(_) => self.nor.opal_unsaved.set(false),
-                    Err(StoreError::TooLarge) => self.nor.opal_unsaved.set(true),
-                    Err(_) => return false,
-                }
+                let Some(fits) = put_secret(st, KEY_OPAL, &self.nor.opal_buf, |v| self.opal.durable_into(v)).await else { return false };
+                self.nor.opal_unsaved.set(!fits);
                 self.nor.opal_saved.set(Some(gen));
+            }
+        }
+        #[cfg(feature = "encryption")]
+        {
+            let rev = self.crypt_record_state();
+            if self.nor.keys_saved.get() != Some(rev) {
+                let Some(fits) = put_secret(st, KEY_KEYS, &self.nor.keys_buf, |v| self.crypt_durable_into(v)).await else { return false };
+                self.nor.keys_unsaved.set(!fits);
+                self.nor.keys_saved.set(Some(rev));
             }
         }
         true
     }
 
-    /// The Opal state changed but could not be written to the NOR log (it does not fit the space left): it is lost at the next restart.
-    pub fn nor_opal_unsaved(&self) -> bool {
+    /// A record that holds secrets (the Opal state, the media keys) changed but could not be written to the NOR log (it does not fit
+    /// the space left): it is lost at the next restart.
+    pub fn nor_record_unsaved(&self) -> bool {
+        #[cfg(feature = "encryption")]
+        if self.nor.keys_unsaved.get() {
+            return true;
+        }
         self.nor.opal_unsaved.get()
     }
 
@@ -1131,8 +1211,17 @@ impl Ssd {
             // the record is the TPer's state: passwords, ranges and locks as they were (LockOnReset ranges lock again); the log holds
             // what the TPer now is (or nothing, for a factory TPer), unless the record could not be read
             self.nor.opal_buf.borrow_mut().reserve(crate::opal::DURABLE_MAX);
-            let restored = st.get(KEY_OPAL).map_or(true, |b| self.opal.restore_durable(b));
+            let restored = st.get(KEY_OPAL).is_none_or(|b| self.opal.restore_durable(b));
             self.nor.opal_saved.set(restored.then(|| self.opal.gen()));
+        }
+        #[cfg(feature = "encryption")]
+        {
+            self.nor.keys_buf.borrow_mut().reserve(crate::crypto::keystore::KeyStore::DURABLE_MAX);
+            // the media keys as they were (sealed ones stay wrapped until a password opens them).  No record (a new drive), or one that
+            // cannot be read: the keys made at start are new, and are written by the flush below, before anything is encrypted with them
+            let restored = st.get(KEY_KEYS).is_some_and(|b| self.crypt_restore_durable(b));
+            self.nor.keys_saved.set(restored.then(|| self.crypt_record_state()));
+            self.crypt_sync().await;
         }
         self.nor_restore_fw(&mut st).await;
         self.panic_boot(&mut st).await;
@@ -1257,12 +1346,14 @@ impl Ssd {
 
     /// Orderly shutdown: flush everything and mark the shutdown clean (so the next boot does not count an
     /// unsafe shutdown).  `Err` when the flash failed.
+    #[allow(clippy::result_unit_err)] // the caller only needs "it failed": no detail to report (a typed error is a later API change)
     pub async fn nor_clean_shutdown(&self) -> Result<(), ()> {
         self.nor.clean.set(true);
         self.nor_sync().await
     }
 
     /// Flush everything now.
+    #[allow(clippy::result_unit_err)] // the caller only needs "it failed": no detail to report (a typed error is a later API change)
     pub async fn nor_flush(&self) -> Result<(), ()> {
         self.nor_sync().await
     }
@@ -1320,7 +1411,7 @@ pub struct SimNor<const W: usize = 4>(Rc<RefCell<SimInner>>);
 impl<const W: usize> SimNor<W> {
     #[must_use]
     pub fn new(size: usize) -> Self {
-        assert!(size % 4096 == 0);
+        assert!(size.is_multiple_of(4096));
         SimNor(Rc::new(RefCell::new(SimInner {
             data: vec![0xFF; size],
             erases: vec![0; size / 4096],
@@ -1437,7 +1528,7 @@ impl<const W: usize> NorFlash for SimNor<W> {
 
     async fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), NorError> {
         let o = offset as usize;
-        if o % W != 0 || bytes.len() % W != 0 {
+        if !o.is_multiple_of(W) || !bytes.len().is_multiple_of(W) {
             return Err(NorError::Unaligned);
         }
         {

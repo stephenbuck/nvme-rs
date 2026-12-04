@@ -583,7 +583,7 @@ fn sgl_segments<D: PciemDevice>(i: &Inner<'_, D>, sgl1: &[u8], len: usize) -> Re
             }
             2 | 3 => {
                 let n = (le32(&cur, 8) as usize).min(4096);
-                if n == 0 || n % 16 != 0 {
+                if n == 0 || !n.is_multiple_of(16) {
                     return Err(NvmeStatus::INVALID_FIELD);
                 }
                 let mut buf = vec![0u8; n];
@@ -591,7 +591,7 @@ fn sgl_segments<D: PciemDevice>(i: &Inner<'_, D>, sgl1: &[u8], len: usize) -> Re
                     return Err(NvmeStatus::DATA_TRANSFER_ERROR);
                 }
                 let mut next = None;
-                for (k, d) in buf.chunks_exact(16).enumerate() {
+                for (k, d) in buf.as_chunks::<16>().0.iter().enumerate() {
                     match d[15] >> 4 {
                         0 => {
                             let n = le32(d, 8) as usize;
@@ -1158,7 +1158,7 @@ mod linux {
         }
 
         fn ring_u32(&self, off: usize) -> *mut u32 {
-            debug_assert!(off % 4 == 0 && off + 4 <= RING_BYTES, "ring word {off} outside the ring");
+            debug_assert!(off.is_multiple_of(4) && off + 4 <= RING_BYTES, "ring word {off} outside the ring");
             // SAFETY: inside the mapped ring (head at 0, tail at 64: the only offsets passed).
             unsafe { self.ring.add(off) as *mut u32 }
         }

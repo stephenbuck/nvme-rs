@@ -24,7 +24,6 @@ use core::cell::{Cell, RefCell};
 
 use crate::config::*;
 use crate::ftl::FtlError;
-use crate::media::AnyMedia;
 use crate::nvme::*;
 use crate::system::Ssd;
 use crate::util::crc::crc32c;
@@ -101,7 +100,7 @@ impl Ssd {
                 let magic_ok = get_u32(&b, 0) == MAGIC;
                 if r.is_ok() && magic_ok && get_u32(&b, 4) == crc32c(&b[8..PAGE_SIZE]) {
                     let seq = get_u64(&b, 8);
-                    if best.as_ref().map_or(true, |x| seq > x.0) {
+                    if best.as_ref().is_none_or(|x| seq > x.0) {
                         let mut w = [0u32; ZNS_ZONES];
                         for (i, x) in w.iter_mut().enumerate() {
                             *x = get_u32(&b, 16 + 4 * i);
@@ -148,7 +147,7 @@ impl Ssd {
 
     /// Write the zone table if a sticky state differs from what is on the flash.  Returns when it is durable.
     #[allow(clippy::await_holding_refcell_ref)] // bounce page / zone table borrowed across flash awaits: the caller or this function holds `Store::lock`
-    pub(super) async fn zns_sync_table(&self, m: &mut AnyMedia) -> Result<(), FtlError> {
+    pub(super) async fn zns_sync_table(&self, m: &mut crate::media::SealedMedia) -> Result<(), FtlError> {
         let zns = &self.nvme.zns;
         let now: [u32; ZNS_ZONES] = {
             let zs = zns.zones.borrow();
@@ -176,7 +175,7 @@ impl Ssd {
     }
 
     /// Trim every block of zone `z` (Reset, Format).
-    pub(super) fn zns_trim_zone(&self, m: &mut AnyMedia, z: usize) {
+    pub(super) fn zns_trim_zone(&self, m: &mut crate::media::SealedMedia, z: usize) {
         for p in 0..ZNS_ZONE_CAP {
             if m.is_mapped(data_lba(z, p)) {
                 m.trim(data_lba(z, p));
@@ -205,6 +204,13 @@ impl Ssd {
         .await;
         drop(m);
         r.map_err(|_| NvmeStatus::INTERNAL_ERROR)
+    }
+
+    /// The media keys were restored (NOR boot) after the zone table may have been read with the start-up keys: read it again at the next
+    /// use.  Nothing has changed the zones in between (the host is let in after the NOR boot).
+    #[cfg_attr(not(feature = "encryption"), allow(dead_code))] // called only when the media keys are restored from NOR (feature `encryption`)
+    pub(crate) fn zns_remount(&self) {
+        self.nvme.zns.store.mounted.set(false);
     }
 
     /// Firmware task: recover the zones when the controller starts.

@@ -61,7 +61,7 @@ fn ownership_users_ranges_and_locks_survive_a_restart() {
         ssd.opal_set(&a, uid_ace_wr(1), &[(3, ace(&[1]))]).await.unwrap();
         assert!(ssd.opal_end_session(&a).await);
         assert_eq!(get(ssd, 100).await.0, DENIED);
-        assert!(!ssd.nor_opal_unsaved());
+        assert!(!ssd.nor_record_unsaved());
         // no clean shutdown: the state was made durable by the commands themselves
     });
     boot(&f, |ssd| async move {
@@ -156,7 +156,7 @@ fn a_fully_configured_tper_fits_the_nor_log_beside_a_full_error_log() {
             ssd.opal_set(&a, uid_auth_user(u), &[(5, V::Int(1))]).await.unwrap();
         }
         assert!(ssd.opal_end_session(&a).await);
-        assert!(!ssd.nor_opal_unsaved(), "the Opal record did not fit");
+        assert!(!ssd.nor_record_unsaved(), "the Opal record did not fit");
     });
     boot(&f, |ssd| async move {
         let u = ssd.opal_start_session(UID_LOCKING_SP, true, Some((uid_auth_user(8), b"user-8"))).await.unwrap();

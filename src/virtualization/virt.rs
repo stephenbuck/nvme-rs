@@ -253,7 +253,7 @@ impl Ssd {
                     if cntlid != 0 {
                         return (NvmeStatus::INVALID_CONTROLLER_ID, 0);
                     }
-                    if nr % gran != 0 || u32::from(nr) > v.available(rt) + u32::from(v.primary(rt)) {
+                    if !nr.is_multiple_of(gran) || u32::from(nr) > v.available(rt) + u32::from(v.primary(rt)) {
                         return (NvmeStatus::INVALID_NUM_RESOURCES, 0);
                     }
                     if rt == RT_VQ {
@@ -269,7 +269,7 @@ impl Ssd {
                     return (NvmeStatus::INVALID_SECONDARY_STATE, 0);
                 }
                 let have = if rt == RT_VQ { cur.vq } else { cur.vi };
-                if nr % gran != 0 || nr > max_sec || u32::from(nr) > v.available(rt) + u32::from(have) {
+                if !nr.is_multiple_of(gran) || nr > max_sec || u32::from(nr) > v.available(rt) + u32::from(have) {
                     return (NvmeStatus::INVALID_NUM_RESOURCES, 0);
                 }
                 let mut s = v.sec.borrow_mut();

@@ -187,7 +187,7 @@ impl Ssd {
             let badd = get_u64(d, 0);
             let bsize = u64::from(get_u32(d, 8));
             let bytes = bsize * PAGE_SIZE as u64;
-            if bsize == 0 || badd % PAGE_SIZE as u64 != 0 || !in_host(badd, bytes) {
+            if bsize == 0 || !badd.is_multiple_of(PAGE_SIZE as u64) || !in_host(badd, bytes) {
                 return (NvmeStatus::INVALID_FIELD, 0);
             }
             pages += bsize;

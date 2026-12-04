@@ -309,7 +309,7 @@ fn dump_nor(path: &str, values: bool, extract: Option<(usize, &str)>) -> R<J> {
                 clean = false;
                 break;
             }
-            if live.get(&key).map_or(true, |(q, _)| seq >= *q) {
+            if live.get(&key).is_none_or(|(q, _)| seq >= *q) {
                 live.insert(key, (seq, val.to_vec()));
             }
             recs.push(J::Obj(ro));

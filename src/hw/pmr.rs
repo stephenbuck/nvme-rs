@@ -114,8 +114,10 @@ impl Default for UndoLog {
 /// Where the durable bytes of the region live outside the process.
 pub trait PmrBacking {
     /// The stored contents, or `None` when the backing is new.  A stored image of another size is an error.
+    #[allow(clippy::result_unit_err)] // the caller only needs "it failed": no detail to report (a typed error is a later API change)
     fn load(&mut self) -> Result<Option<Vec<u8>>, ()>;
     /// Make `data` the contents of the region at `off`.
+    #[allow(clippy::result_unit_err)] // the caller only needs "it failed": no detail to report (a typed error is a later API change)
     fn store(&mut self, off: usize, data: &[u8]) -> Result<(), ()>;
 }
 
@@ -454,7 +456,7 @@ impl Ssd {
 
     /// Write `data` at `off` of the region (skips the PCIe checks and the enable).  `false` = out of range.
     pub fn pmr_write(&self, off: usize, data: &[u8]) -> bool {
-        if off.checked_add(data.len()).map_or(true, |e| e > PMR_SIZE) {
+        if off.checked_add(data.len()).is_none_or(|e| e > PMR_SIZE) {
             return false;
         }
         self.nvme.pmr.put(off, data);
@@ -486,6 +488,7 @@ impl Ssd {
     }
 
     /// Keep the durable bytes in `backing`: its contents (if any) become the region, and what becomes durable is written to it.
+    #[allow(clippy::result_unit_err)] // the caller only needs "it failed": no detail to report (a typed error is a later API change)
     pub fn pmr_attach_backing(&self, mut backing: Box<dyn PmrBacking>) -> Result<(), ()> {
         if let Some(b) = backing.load()? {
             if b.len() != PMR_SIZE {

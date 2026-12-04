@@ -88,7 +88,7 @@ impl Ssd {
     /// Read a dword of extended config space.  Offsets outside the SR-IOV capability read 0.
     pub fn pci_ext_read(&self, off: u16) -> u32 {
         let s = &self.nvme.sriov;
-        if !(SRIOV_CAP_OFFSET..END).contains(&off) || off % 4 != 0 {
+        if !(SRIOV_CAP_OFFSET..END).contains(&off) || !off.is_multiple_of(4) {
             return 0;
         }
         match off - SRIOV_CAP_OFFSET {
@@ -124,7 +124,7 @@ impl Ssd {
     /// Write a dword of extended config space (read-only registers ignore it).
     pub fn pci_ext_write(&self, off: u16, v: u32) {
         let s = &self.nvme.sriov;
-        if !(SRIOV_CAP_OFFSET..END).contains(&off) || off % 4 != 0 {
+        if !(SRIOV_CAP_OFFSET..END).contains(&off) || !off.is_multiple_of(4) {
             return;
         }
         match off - SRIOV_CAP_OFFSET {

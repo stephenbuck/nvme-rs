@@ -89,7 +89,7 @@ pub const CONFIGS: [FdpConfig; 2] = [
     FdpConfig { nrg: 1, nruh: 2, rgif: 0, persistent: true },
 ];
 
-const _: () = assert!(CONFIGS[0].nruh as usize <= MAX_RUH && NUM_DIES % NUM_CHANNELS == 0);
+const _: () = assert!(CONFIGS[0].nruh as usize <= MAX_RUH && NUM_DIES.is_multiple_of(NUM_CHANNELS));
 
 impl FdpConfig {
     #[must_use]
@@ -562,7 +562,7 @@ impl Ssd {
         {
             let m = self.mem.borrow();
             let d = &m.dev[self.buf_off(id)..self.buf_off(id) + count * 2];
-            for (i, c) in d.chunks_exact(2).enumerate() {
+            for (i, c) in d.as_chunks::<2>().0.iter().enumerate() {
                 let pid = u32::from(u16::from_le_bytes([c[0], c[1]]));
                 let (rg, ph) = ((pid >> rgbits) as usize, (pid & ((1 << rgbits) - 1)) as usize);
                 if rg >= cfg.nrg as usize || ph >= nph || i >= targets.len() {
@@ -674,7 +674,7 @@ impl Ssd {
             return Err(r.status);
         }
         let d = self.host_copy_out(buf, r.dw0 as usize * 4);
-        Ok(d.chunks_exact(4).map(|c| (c[0], c[1] & 1 != 0)).collect())
+        Ok(d.as_chunks::<4>().0.iter().map(|c| (c[0], c[1] & 1 != 0)).collect())
     }
 
     async fn fdp_log(&self, lid: u8, lsp: u8, len: usize) -> Result<Vec<u8>, NvmeStatus> {
