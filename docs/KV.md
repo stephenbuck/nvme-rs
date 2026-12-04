@@ -76,7 +76,7 @@ keeps; a table record without them is read as the factory namespace.  Shell: `ns
 |---|---|---|
 | Store | 01h | VS = CDW10, SO = CDW11[15:8] (bit 8 only-if-exists -> 87h, bit 9 only-if-new -> 89h, bit 10 no-compress: accepted, nothing is compressed); atomic |
 | Retrieve | 02h | HBS = CDW10; transfers min(HBS, size) from the start of the value; **DW0 = full value size**; missing key 87h |
-| List | 06h | HBS = CDW10; CDW11 KL/key = start; returns NRK (u32) then (KL u16, key, pad to 4 B) per complete key that fits |
+| List | 06h | HBS = CDW10; CDW11 KL/key = start (inclusive); returns NRK (u32) then (KL u16, key, pad to 4 B) per complete key that fits |
 | Delete | 10h | atomic; missing key: success, or 87h when Key Value Configuration EDNEK = 1 |
 | Exist | 14h | success / 87h, no data |
 
@@ -96,14 +96,18 @@ No time is modelled: a command completes when the backend has done its work (a S
 backend's work goes through the FTL.  `KV_CAPACITY` shrinks for `size-psram` (256 KiB) and `size-tiny` (16 KiB).
 
 ## Assumptions (spec silent or unclear)
-1. List returns the keys **after** the given key (exclusive), ascending byte order; KL = 0 starts at the beginning.
+1. List returns the keys from the given key on, the key itself first when it exists (KV 1.0e 3.2.2: "starting at the KV key specified"), in ascending byte order; KL = 0 starts at the beginning.  To page, start the next List at `kv_key_successor` of the last key returned.
 2. KL = 0 is Invalid Key Size for Store / Retrieve, Invalid Field for Delete / Exist; KL > 16 is Invalid Field.
 3. Both store-option bits 8 and 9 set is Invalid Field; reserved command bits set is Invalid Field.
-4. The specification text does not give SCT for 85h-89h clearly; implemented as generic status (SCT 0).
+4. 81h-89h are generic status values (SCT 0): KV 1.0e 3.1.2, "No command specific status values are defined".
 5. Key bytes beyond KL are ignored.  Format 0 only; compression not supported.
 
+Flush (00h) on NSID 4 succeeds at once: every Store and Delete is durable when it completes.  Reservations (feature `rsv`) work on NSID 4
+as on the NVM namespaces: Register / Report / Acquire / Release, Reservation Conflict (83h) on Store, Delete and Retrieve (not Exist or
+List), RESCAP in Identify byte 27.  A Set Features of FID 20h is a Set Feature event in the Persistent Event Log (feature `pel`).
+
 ## Not implemented
-Reservation Conflict (83h), Format In Progress as a visible status (Format holds
+Format In Progress as a visible status (Format holds
 off I/O instead), more than one key-value namespace, attaching / detaching it,
 multiple KV formats, SGL/PRP lists, fused operations, ANA / endurance groups.
 

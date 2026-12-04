@@ -34,8 +34,14 @@ pub struct HostBehavior {
     pub acre: u8,
     pub etdas: u8,
     pub lbafee: u8,
-    pub hdisns: u16,
+    /// Host Dispersed Namespace Support (byte 3).
+    pub hdisns: u8,
+    /// Copy Descriptor Formats Enable (bytes 5:4): bit n enables Copy Descriptor Format n (n = 2, 3, 4); bits 1:0 unused, 15:5 reserved.
+    pub cdfe: u16,
 }
+
+/// CDFE bits that may be set (formats 0 to 4; 0 and 1 are always enabled when supported, their bits are unused).
+pub const CDFE_VALID: u16 = 0x1F;
 
 impl HostBehavior {
     #[must_use]
@@ -44,13 +50,14 @@ impl HostBehavior {
         b[0] = self.acre;
         b[1] = self.etdas;
         b[2] = self.lbafee;
-        b[4..6].copy_from_slice(&self.hdisns.to_le_bytes());
+        b[3] = self.hdisns;
+        b[4..6].copy_from_slice(&self.cdfe.to_le_bytes());
         b
     }
     #[must_use]
     pub fn parse(b: &[u8]) -> Option<HostBehavior> {
-        let h = HostBehavior { acre: b[0], etdas: b[1], lbafee: b[2], hdisns: u16::from_le_bytes([b[4], b[5]]) };
-        (h.acre <= 1 && h.etdas <= 1 && h.lbafee <= 1 && h.hdisns <= 1).then_some(h)
+        let h = HostBehavior { acre: b[0], etdas: b[1], lbafee: b[2], hdisns: b[3], cdfe: u16::from_le_bytes([b[4], b[5]]) };
+        (h.acre <= 1 && h.etdas <= 1 && h.lbafee <= 1 && h.hdisns <= 1 && h.cdfe & !CDFE_VALID == 0).then_some(h)
     }
 }
 
@@ -145,6 +152,12 @@ impl Ssd {
             return Err(r.status);
         }
         let b = self.host_copy_out(buf, HBS_LEN);
-        Ok(HostBehavior { acre: b[0], etdas: b[1], lbafee: b[2], hdisns: u16::from_le_bytes([b[4], b[5]]) })
+        HostBehavior::parse(&b).ok_or(NvmeStatus::INVALID_FIELD)
+    }
+
+    /// Is Copy Descriptor Format `f` enabled by the host (CDFE)?  Formats 0 and 1 need no enabling.
+    #[must_use]
+    pub fn hbs_copy_format_enabled(&self, f: u32) -> bool {
+        f < 2 || f < 16 && self.nvme.hbs.cur.borrow().cdfe & (1 << f) != 0
     }
 }

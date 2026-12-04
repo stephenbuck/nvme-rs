@@ -90,8 +90,8 @@ pub trait KvClient {
     fn put(&self, key: &[u8], val: &[u8]) -> Result<(), ClientError>;
     /// Delete `key`; whether it was there.
     fn delete(&self, key: &[u8]) -> Result<bool, ClientError>;
-    /// Each key after `after` (all, when it is empty) in ascending order, with its value's length, until `each` returns `false`.
-    fn scan(&self, after: &[u8], each: &mut dyn FnMut(&[u8], usize) -> bool) -> Result<(), ClientError>;
+    /// Each key from `from` on (the key itself, if it exists, comes first; all keys when it is empty) in ascending order, with its value's length, until `each` returns `false`.
+    fn scan(&self, from: &[u8], each: &mut dyn FnMut(&[u8], usize) -> bool) -> Result<(), ClientError>;
     /// The configuration byte kept with the store (bit 0: EDNEK); 0 for a new store.
     fn config(&self) -> Result<u8, ClientError>;
     fn set_config(&self, v: u8) -> Result<(), ClientError>;
@@ -248,9 +248,9 @@ impl<C: KvClient> KvBackend for ClientKv<C> {
         Ok(self.c.value_len(key)?.is_some())
     }
 
-    async fn list(&self, _ssd: &Ssd, after: &[u8], each: &mut dyn FnMut(&[u8]) -> bool) -> Result<(), NvmeStatus> {
+    async fn list(&self, _ssd: &Ssd, from: &[u8], each: &mut dyn FnMut(&[u8]) -> bool) -> Result<(), NvmeStatus> {
         self.ready()?;
-        Ok(self.c.scan(after, &mut |k, _| each(k))?)
+        Ok(self.c.scan(from, &mut |k, _| each(k))?)
     }
 
     fn len(&self) -> usize {
@@ -303,7 +303,7 @@ impl KvClient for NullClient {
     fn delete(&self, _key: &[u8]) -> Result<bool, ClientError> {
         Err(ClientError::Unavailable)
     }
-    fn scan(&self, _after: &[u8], _each: &mut dyn FnMut(&[u8], usize) -> bool) -> Result<(), ClientError> {
+    fn scan(&self, _from: &[u8], _each: &mut dyn FnMut(&[u8], usize) -> bool) -> Result<(), ClientError> {
         Err(ClientError::Unavailable)
     }
     fn config(&self) -> Result<u8, ClientError> {

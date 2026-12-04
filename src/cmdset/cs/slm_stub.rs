@@ -8,3 +8,6 @@ impl Ssd {
         0
     }
 }
+
+/// Without the SLM there is no SLM Identify Controller (never called: the CSI is refused first).
+pub fn write_slm_identify_controller(_out: &mut [u8]) {}

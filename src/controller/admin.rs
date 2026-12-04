@@ -985,7 +985,8 @@ impl Ssd {
                 } else if cns == CNS_NVM_CONTROLLER {
                     match csi {
                         CSI_NVM | CSI_KV => {} // all zero; no KV specific controller fields
-                        CSI_SLM | CSI_COMPUTE if cfg!(feature = "cs") => crate::compute::write_cs_identify_controller(b),
+                        CSI_COMPUTE if cfg!(feature = "cs") => crate::compute::write_cs_identify_controller(b),
+                        CSI_SLM if cfg!(feature = "cs") => crate::slm::write_slm_identify_controller(b),
                         CSI_ZNS if cfg!(feature = "zns") => crate::zns::write_zns_identify_controller(b),
                         _ => return Err(NvmeStatus::INVALID_FIELD),
                     }
@@ -1794,6 +1795,15 @@ impl Ssd {
         let kv_ns = cfg!(feature = "kv") && cmd.nsid == NSID_KV && self.nvme.version >= NvmeVersion::V2_0 && self.ns.kv().is_some();
         let zns_ns = cfg!(feature = "zns") && cmd.nsid == NSID_ZNS && self.nvme.version >= NvmeVersion::V2_0;
         let nvm_ns = if cmd.nsid == NSID_ALL { None } else { self.ns_io(cmd.nsid) };
+        // the memory namespace: one format (index 0), and formatting it clears every byte (SLM 1.2 sections 4.1.3, 4.1.6.1)
+        #[cfg(feature = "cs")]
+        if cmd.nsid == NSID_SLM {
+            if lbaf != 0 || cmd.cdw10 >> 4 & 0x1F != 0 {
+                return (NvmeStatus::INVALID_FORMAT, 0);
+            }
+            self.nvme.cs.erase_slm();
+            return (NvmeStatus::SUCCESS, 0);
+        }
         if cmd.nsid != NSID_ALL && nvm_ns.is_none() && !kv_ns && !zns_ns {
             return (NvmeStatus::INVALID_NAMESPACE, 0);
         }

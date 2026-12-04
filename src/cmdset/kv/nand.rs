@@ -879,10 +879,11 @@ impl KvBackend for NandKv {
         Ok(self.idx.borrow().get(key).is_some())
     }
 
-    async fn list(&self, _ssd: &Ssd, after: &[u8], each: &mut dyn FnMut(&[u8]) -> bool) -> Result<(), NvmeStatus> {
+    async fn list(&self, _ssd: &Ssd, from: &[u8], each: &mut dyn FnMut(&[u8]) -> bool) -> Result<(), NvmeStatus> {
         let idx = self.idx.borrow();
-        let from = if after.is_empty() { 0 } else { idx.live().partition_point(|s| s.key() <= after) };
-        for s in &idx.live()[from..] {
+        // List starts at the key given (KV 1.0e 3.2.2): inclusive
+        let first = idx.live().partition_point(|s| s.key() < from);
+        for s in &idx.live()[first..] {
             if !each(s.key()) {
                 break;
             }

@@ -205,7 +205,7 @@ macro_rules! w {
 // * **Command log.**  Every I/O command (`fw.rs`: `process` start, `complete_r` end) and every admin command (`admin_process` end) is recorded as a structured
 //   [`CmdRec`]: an in-flight table (`cmds`), an always-on ring of the last [`LAST_N`] completions (`lastcmd`) and an opt-in ring of [`TRACE_N`] with filters (`trace`).
 //   Fixed arrays, no heap.  With the `defmt` feature each I/O completion is also a `defmt::trace!` line.
-// * **Commands** (in `COMMANDS` with the rest): inspection (`regs identify getfeat setfeat cmds lastcmd`; log pages are the built-in `log`), data path (`read write hexdump verify fill trim bench`),
+// * **Commands** (in `COMMANDS` with the rest): inspection (`regs identify features cmds lastcmd`; log pages are the built-in `log`), data path (`read write hexdump verify fill trim bench`),
 //   latency and health (`lat wear bad scrub trace`), faults (`inject list|clear|delay|uncorrectable|bitflip`, `selftest pf flr`), operations (`set save ratelimit
 //   ns create|delete|attach|detach time dumpstate`) and shell utilities (`echo repeat alias unalias run source`, `-h`, `;`, history, Tab, `more`).
 // * Destructive commands need the word `confirm` as their last argument.
@@ -926,9 +926,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("bench", "bench 1 rand r 5"),
     ("lba", "lba 1 100"),
     ("blocks", "blocks 0"),
-    ("getfeat", "getfeat volatile-wc"),
-    ("setfeat", "setfeat volatile-wc 1"),
-    ("setfeat", "setfeat temp-threshold 0x15e save"),
+    ("features", "features get volatile-wc ; features set volatile-wc 1 ; features set temp-threshold 0x15e save"),
     ("log", "log 02 ; log 02 512"),
     ("identify", "identify ns 1"),
     ("trace", "trace on err ; trace dump 5"),
@@ -945,8 +943,8 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("pmr", "pmr lossy on"),
 ];
 
-/// Commands whose first argument is a feature (name or id).
-const FEATURE_ARG: &[&str] = &["getfeat", "setfeat"];
+/// Commands (with their subcommand) whose next argument is a feature (name or id).
+const FEATURE_ARG: &[&str] = &["features get", "features set"];
 /// Commands whose first argument is a namespace id.
 const NSID_ARG: &[&str] = &["read", "write", "verify", "fill", "trim", "bench", "lba", "cmp"];
 
@@ -1201,7 +1199,7 @@ impl Ssd {
             }
             CSI_SLM => {
                 w!(o, "NSZE {} bytes  NF {}  NOWG {} dwords\n", u64_(0), b[8], 1u64 << (u32_(9) & 63));
-                w!(o, "memory copy: MCMCL {} bytes  MCMSSRL {} bytes  MCMSRC {} ranges  MCDFS {:#06x}\n", u64_(13), u32_(21), u32::from(b[25]) + 1, u16_(26));
+                w!(o, "memory copy: MCMCL {} bytes  MCMSSRL {} bytes  MCMSRC {} ranges\n", u64_(13), u32_(21), u32::from(b[25]) + 1);
                 w!(o, "copy format 0: {}  data size 2^{} bytes\n", if b[527] & 0x80 != 0 { "valid" } else { "not valid" }, b[512]);
             }
             _ => {
@@ -1217,13 +1215,13 @@ impl Ssd {
     }
 
     async fn sh_getfeat(&self, a: &[&str], o: &mut ShellOut) {
-        let Some(fid) = a.first().and_then(|s| fid_of(s)) else { return o.push_str("usage: getfeat <fid hex|name> [sel]   names: arbitration power-mgmt temp-threshold kato timestamp ...\n") };
+        let Some(fid) = a.first().and_then(|s| fid_of(s)) else { return o.push_str("usage: features get <fid hex|name> [sel]   names: arbitration power-mgmt temp-threshold kato timestamp ...\n") };
         let sel = a.get(1).and_then(|s| num(s)).unwrap_or(0) as u8 & 7;
         let buf = self.admin_buf();
         self.host_fill(buf, 64, 0);
         let c = self.admin(AdminCmd { prp1: buf, ..AdminCmd::get_features(fid, sel) }).await;
         if !c.status.is_success() {
-            return w!(o, "getfeat {fid:#04x} ({}): {}\n", fid_name(fid), c.status);
+            return w!(o, "get feature {fid:#04x} ({}): {}\n", fid_name(fid), c.status);
         }
         w!(o, "feature {fid:#04x} ({})  value {:#010x} ({})\n", fid_name(fid), c.dw0, c.dw0);
         let d = self.host_copy_out(buf, 32);
@@ -1234,11 +1232,11 @@ impl Ssd {
     }
 
     async fn sh_setfeat(&self, a: &[&str], o: &mut ShellOut) {
-        let (Some(fid), Some(val)) = (a.first().and_then(|s| fid_of(s)), a.get(1).and_then(|s| num(s))) else { return o.push_str("usage: setfeat <fid hex|name> <value> [save]\n") };
+        let (Some(fid), Some(val)) = (a.first().and_then(|s| fid_of(s)), a.get(1).and_then(|s| num(s))) else { return o.push_str("usage: features set <fid hex|name> <value> [save]\n") };
         let save = a.get(2) == Some(&"save");
         let buf = self.admin_buf();
         let c = self.admin(AdminCmd { prp1: buf, ..AdminCmd::set_features(fid, val as u32, save) }).await;
-        w!(o, "setfeat {fid:#04x} ({}) = {val:#x}: {}  result {:#x}\n", fid_name(fid), c.status, c.dw0);
+        w!(o, "set feature {fid:#04x} ({}) = {val:#x}: {}  result {:#x}\n", fid_name(fid), c.status, c.dw0);
         // a saved value goes to NOR now rather than at the next flush
         if save && c.status.is_success() {
             self.sh_save(o).await;
@@ -1784,7 +1782,7 @@ impl Ssd {
     /// `slm read|write|fill|copy ...`: Memory Read / Write / Fill / Copy commands on the local memory namespace.
     #[cfg(all(feature = "cs", feature = "host"))]
     async fn sh_slm_cmd(&self, a: &[&str], o: &mut ShellOut) {
-        const SLM_USAGE: &str = "usage: slm [stats]                   backend, size, counters\n       slm write <off> <hex>            write bytes to local memory\n       slm read <off> <len>             hexdump (len <= 256)\n       slm fill <off> <len> [pattern]   32-bit pattern, default 0\n       slm copy <dst> <off:len>[,..]    gather ranges to dst\n       slm bench read|write|fill|copy <bytes> <secs 1..60> [confirm]   one command at a time across the memory; all but read need confirm\nnumbers: decimal or 0x hex; offsets and lengths are dword multiples\n";
+        const SLM_USAGE: &str = "usage: slm [stats]                   backend, size, counters\n       slm write <off> <hex>            write bytes to local memory\n       slm read <off> <len>             hexdump (len <= 256)\n       slm fill <off> <len>             zero the range       \n       slm copy <dst> <off:len>[,..]    gather ranges to dst\n       slm bench read|write|fill|copy <bytes> <secs 1..60> [confirm]   one command at a time across the memory; all but read need confirm\nnumbers: decimal or 0x hex; offsets and lengths are dword multiples\n";
         fn fail(o: &mut ShellOut, e: NvmeStatus) {
             w!(o, "failed: {}\n", e.text_in(StatusSet::Compute));
         }
@@ -1803,15 +1801,15 @@ impl Ssd {
                 },
                 _ => o.push_str("len must be 1..256\n"),
             },
-            ["fill", off, len, rest @ ..] if rest.len() <= 1 => match (num(off), num(len), rest.first().map_or(Some(0), |p| num(p))) {
-                (Some(off), Some(len), Some(p)) => match self.slm_fill_pattern(off, len as usize, p as u32).await {
-                    Ok(()) => w!(o, "filled {len} B at {off:#x} with {:#010x}\n", p as u32),
+            ["fill", off, len] => match (num(off), num(len)) {
+                (Some(off), Some(len)) => match self.slm_fill(off, len as usize).await {
+                    Ok(()) => w!(o, "zeroed {len} B at {off:#x}\n"),
                     Err(e) => fail(o, e),
                 },
                 _ => o.push_str(SLM_USAGE),
             },
             ["copy", dst, src] => match (num(dst), Self::cs_ranges(src)) {
-                (Some(dst), Some(r)) => match self.slm_copy(dst, &r).await {
+                (Some(dst), Some(r)) => match self.slm_copy_enabled(dst, &r).await {
                     Ok(()) => w!(o, "copied {} B to {dst:#x}\n", r.iter().map(|x| u64::from(x.1)).sum::<u64>()),
                     Err(e) => fail(o, e),
                 },
@@ -1842,6 +1840,12 @@ impl Ssd {
             return w!(o, "slm bench: {len} B does not fit the local memory ({size} B{})\n", if kind == "copy" { ", half of it for a copy" } else { "" });
         }
         let data = alloc::vec![0xA5u8; len as usize];
+        #[cfg(feature = "hbs")]
+        if kind == "copy" {
+            if let Err(e) = self.slm_enable_copy_formats().await {
+                return w!(o, "slm bench: enabling the copy formats failed: {e:?}\n");
+            }
+        }
         let (t0, mut off) = (bench_ns(), 0u64);
         let (mut ops, mut errs) = (0u64, 0u64);
         let mut first_err = None;
@@ -1854,7 +1858,7 @@ impl Ssd {
             let r = match kind {
                 "read" => self.slm_read(off, len as usize).await.map(drop),
                 "write" => self.slm_write(off, &data).await,
-                "fill" => self.slm_fill_pattern(off, len as usize, 0x5A5A_5A5A).await,
+                "fill" => self.slm_fill(off, len as usize).await,
                 _ => self.slm_copy(span + off, &[(off, len as u32)]).await,
             };
             lat.add(bench_ns() - ts);
@@ -3477,20 +3481,15 @@ impl Ssd {
         w!(o, "average {per} corrected bits per corrected page\n");
     }
 
-    fn sh_heap(&self, a: &[&str], o: &mut ShellOut) {
+    /// The `heap:` part of `mem`: the counting allocator's totals, when one is installed.
+    fn sh_heap(o: &mut ShellOut) {
         use crate::heapstat;
-        match a.first().copied() {
-            Some("mark") => heapstat::mark(),
-            Some("reset") => heapstat::reset_peak(),
-            Some(_) => return o.push_str("usage: heap [mark | reset]\n"),
-            None => {}
-        }
         if !heapstat::installed() {
-            return o.push_str("no counting allocator installed (wrap the global allocator in heapstat::Counting)\n");
+            return o.push_str("heap: no counting allocator installed (wrap the global allocator in heapstat::Counting)\n");
         }
         let h = heapstat::read();
-        w!(o, "allocations {}  frees {}  live {} blocks, {} bytes  peak {} bytes\n", h.allocs, h.frees, h.allocs.saturating_sub(h.frees), h.live_bytes, h.peak_bytes);
-        w!(o, "allocations since `heap mark`: {}\n", h.since_mark);
+        w!(o, "heap: allocations {}  frees {}  live {} blocks, {} bytes  peak {} bytes\n", h.allocs, h.frees, h.allocs.saturating_sub(h.frees), h.live_bytes, h.peak_bytes);
+        w!(o, "allocations since `mem mark`: {}\n", h.since_mark);
     }
 
     // ---- qd ----
@@ -3769,7 +3768,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("topology", "NVM subsystem: controllers, shared resources, namespace attachment"),
     ("ana", "asymmetric namespace access: `ana` shows, `ana <cntlid> <group> opt|nonopt|inacc|loss|change` sets"),
     ("queues", "the admin and I/O queues (size, outstanding and tracked commands, CQ, priority and commands served), commands in flight, the oldest one, PRP pool"),
-    ("features", "current feature values"),
+    ("features", "[get <fid|name> [sel] | set <fid|name> <value> [save]]: current values; Get / Set Features"),
     ("ftl", "flash translation layer: the media, NAND driver and GC policy backends, free blocks and wear"),
     ("log", "<lid hex> [bytes]: a log page, decoded for 01 (errors) 02 (SMART) 03 (firmware slots), hex dump otherwise; with a byte count always a hex dump"),
     ("tasks", "supervised services"),
@@ -3789,7 +3788,7 @@ const COMMANDS: &[(&str, &str)] = &[
     #[cfg(feature = "fdp")]
     ("fdp", "Flexible Data Placement: configuration, per handle usage"),
     ("debug", "[args] developer hook (empty stub for now)"),
-    ("mem", "configured memory sizes (not live heap)"),
+    ("mem", "[mark | reset]: memory sizes, live use, heap counters (`mark`: count from now; `reset`: clear the peak)"),
     ("config", "compile-time geometry, limits and Cargo features"),
     #[cfg(feature = "smbus")]
     ("smbus", "SMBus / I2C addresses, bus owner, frame counters"),
@@ -3800,7 +3799,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("gc", "[run]: garbage collection: policy and thresholds, blocks per die, cheapest victim, counters, write amplification; `run` does one pass"),
     ("aer", "async event requests waiting, events queued, masked types"),
     #[cfg(feature = "zns")]
-    ("zones", "[n | changed | die] zoned namespace: zone states and write pointers; changed zone lists; zone placement on the dies"),
+    ("zones", "[n | changed | die | zrwa] zone states and write pointers; changed lists; die placement; random write areas"),
     #[cfg(feature = "tcp")]
     ("crypto", "[keys | random [n] | opal [locks|mbr|block-sid confirm|psid-revert <psid> confirm] | otp | rot | auth ...]: cryptography: the backends in use (cipher engine, random generators and their entropy, hash / MAC / KDF / key wrap, signatures), the media keys and key map; `opal`, `otp` and `rot` are the Opal, fuse array and root of trust views; `auth` sets the fabrics DH-HMAC-CHAP secrets"),
     ("fabrics", "[reset | allow any|list|add <hostnqn>|del <hostnqn> | digest header|data on|off] NVMe-oF state: subsystem NQN, transports, the open association, TCP counters; with arguments the connection policy"),
@@ -3817,12 +3816,10 @@ const COMMANDS: &[(&str, &str)] = &[
     ("sanitize", "sanitize status; `sanitize start confirm` runs a block erase (destroys all data)"),
     ("reset", "ctrl | subsystem | stats: controller / NVM subsystem reset, clear counters"),
     ("panic", "the panic record found at boot (message, location, uptime, last log lines); `clear` erases it from flash"),
-    ("powerfail", "raise the power-fail signal (hold-up flush: drain the write buffer, write the TRIM journal); `status`, `plp on|off`, `budget <us>`"),
+    ("powerfail", "power-fail signal (hold-up flush); `status`, `plp on|off`, `budget <us>`, `nssr confirm` (abrupt subsystem reset)"),
     ("inject", "faults: read-error <ppn> <bits>, program-fail <block>, zone ro|offline <n>, pcie <error>"),
     ("regs", "controller registers (CAP VS CC CSTS AQA ASQ ACQ) decoded"),
     ("identify", "ctrl [cmdset] | ns [nsid] | kv | zns | compute | slm | list: decoded Identify data of any namespace's command set"),
-    ("getfeat", "<fid|name> [sel]: Get Features"),
-    ("setfeat", "<fid|name> <value> [save]: Set Features; `save` sets the Save bit and writes the saved value to NOR now"),
     ("cmds", "commands in flight"),
     ("lastcmd", "[n]: the last completed commands (I/O and admin)"),
     ("trace", "on [err] [op=x] [q=n] [ns=n] | off | filter | dump [n] [skip] | clear | record [on|off]: command records with phase times"),
@@ -3837,7 +3834,6 @@ const COMMANDS: &[(&str, &str)] = &[
     ("wear", "erase counts: distribution, most worn and coldest blocks, and whether static wear levelling is due"),
     ("scrub", "[pages] | reset: read pages to flag blocks for refresh"),
     ("selftest", "short | ext | abort: device self-test"),
-    ("pf", "confirm: abrupt subsystem reset (no shutdown notification)"),
     ("flr", "PCIe function level reset"),
     ("save", "persist to NOR now"),
     ("ratelimit", "show [nsid] | set <nsid> <iops> <kib_s> <burst_us>"),
@@ -3851,7 +3847,6 @@ const COMMANDS: &[(&str, &str)] = &[
     ("more", "<command...>: page long output (interactive sessions)"),
     ("cmp", "<nsid> <lba> <n> <hexbyte|inc|zero>: read and compare with the pattern `write` stores; first mismatch"),
     ("nand", "the media backend (the FTL, or another media) and the NAND driver under it, the geometry, and the flash controller's counters (reads, programs, erases, ECC, read retries, failures)"),
-    ("heap", "[mark | reset]: heap allocations, live and peak bytes (needs the counting allocator), allocations since `heap mark`"),
     ("cut", "now | after <n> writes | in <ms> | cancel | status: request a power cut (the owner of the drive power-cycles it)"),
     ("fault", "read <die> [n] | prog <die> [n]: make programs fail / pages unreadable on a die"),
     ("ctl", "every controller of the subsystem: kind, attached namespaces, ANA states"),
@@ -3861,7 +3856,6 @@ const COMMANDS: &[(&str, &str)] = &[
     ("lba", "<nsid> <lba>: where a block lives (die, channel, block, page) and its flash block's valid pages and erase count; unmapped or uncorrectable; with a metadata format its metadata, and the PI (guard checked against the data, application and reference tags)"),
     ("blocks", "[die] | bad: map of block states (F free, O open, U full, B bad) with valid pages and wear; `bad` lists the bad blocks"),
     #[cfg(feature = "zns")]
-    ("zrwa", "zones with a random write area: write pointer and window fill"),
     #[cfg(feature = "streams")]
     ("streams", "Streams directive: enabled controllers, per-namespace streams and write counts"),
     #[cfg(feature = "pi")]
@@ -4002,14 +3996,14 @@ fn pcie_error_by_name(n: &str) -> Option<crate::pcie::PcieError> {
 
 /// Command categories shown by `help`: (name, heading, members).  Both the categories and the members of each are in name order (`categories_and_members_are_sorted` checks it).  A member that is not compiled in (or not registered) is left out.
 const CATEGORIES: &[(&str, &str, &[&str])] = &[
-    ("controller", "controller state and features:\n", &["ana", "ctl", "events", "fabrics", "features", "getfeat", "identify", "log", "ns", "queues", "ratelimit", "regs", "save", "setfeat", "topology", "virt"]),
-    ("data", "data path and namespaces:\n", &["bench", "cmp", "compute", "fill", "hexdump", "kv", "lba", "pi", "read", "sanitize", "scrub", "slm", "streams", "trim", "verify", "write", "zones", "zrwa"]),
+    ("controller", "controller state and features:\n", &["ana", "ctl", "events", "fabrics", "features", "identify", "log", "ns", "queues", "ratelimit", "regs", "save", "topology", "virt"]),
+    ("data", "data path and namespaces:\n", &["bench", "cmp", "compute", "fill", "hexdump", "kv", "lba", "pi", "read", "sanitize", "scrub", "slm", "streams", "trim", "verify", "write", "zones"]),
     ("firmware", "firmware and persistence:\n", &["boot", "fw", "nor"]),
     ("hardware", "transports and hardware:\n", &["fdp", "hmb", "pcie", "pmr", "rsv", "smbus", "tcp", "telnet", "uart", "usb"]),
     ("health", "health and performance:\n", &["aer", "blocks", "diff", "dma", "errors", "ftl", "gc", "lat", "nand", "power", "smart", "snap", "stats", "temp", "wear"]),
     ("security", "security and encryption:\n", &["crypto"]),
     ("shell", "the shell itself:\n", &["alias", "echo", "expect", "help", "more", "repeat", "run", "unalias", "watch"]),
-    ("system", "system:\n", &["board", "config", "debug", "dumpstate", "export", "flr", "heap", "mem", "panic", "pf", "powerfail", "reset", "status", "tasks", "time", "uptime", "version", "watchdog"]),
+    ("system", "system:\n", &["board", "config", "debug", "dumpstate", "export", "flr", "mem", "panic", "powerfail", "reset", "status", "tasks", "time", "uptime", "version", "watchdog"]),
     ("test", "fault injection and self-test:\n", &["cut", "fault", "inject", "selftest"]),
     ("trace", "command log and tracing:\n", &["cmds", "dmesg", "lastcmd", "trace"]),
 ];
@@ -4096,7 +4090,12 @@ impl Ssd {
             "topology" => self.sh_topology(o),
             "ana" => self.sh_ana(args, o),
             "queues" => self.sh_queues(o),
-            "features" => self.sh_features(o),
+            "features" => match args {
+                [] => self.sh_features(o),
+                ["get", rest @ ..] => self.sh_getfeat(rest, o).await,
+                ["set", rest @ ..] => self.sh_setfeat(rest, o).await,
+                _ => o.push_str("usage: features | features get <fid|name> [sel] | features set <fid|name> <value> [save]\n"),
+            },
             "ftl" => self.sh_ftl(o),
             "log" => self.sh_log(args, o).await,
             "tasks" => self.sh_tasks(o),
@@ -4115,7 +4114,7 @@ impl Ssd {
             #[cfg(feature = "fdp")]
             "fdp" => self.sh_fdp(o),
             "debug" => self.sh_debug(args, o),
-            "mem" => self.sh_mem(o),
+            "mem" => self.sh_mem(args, o),
             "config" => self.sh_config(o),
             #[cfg(feature = "smbus")]
             "smbus" => self.sh_smbus(o),
@@ -4126,7 +4125,10 @@ impl Ssd {
             "gc" => self.sh_gc(args, o).await,
             "aer" => self.sh_aer(o),
             #[cfg(feature = "zns")]
-            "zones" => self.sh_zones(args, o),
+            "zones" => match args {
+                ["zrwa"] => self.sh_zrwa(o),
+                _ => self.sh_zones(args, o),
+            },
             // `kv` alone prints the counters; put, get, ... change the store (host builds)
             #[cfg(all(feature = "kv", feature = "host"))]
             "kv" if !args.is_empty() => self.sh_kv_cmd(args, o).await,
@@ -4152,8 +4154,6 @@ impl Ssd {
             }
             "regs" => self.sh_regs(o),
             "identify" => self.sh_identify(args, o).await,
-            "getfeat" => self.sh_getfeat(args, o).await,
-            "setfeat" => self.sh_setfeat(args, o).await,
             "cmds" => self.sh_cmds(o),
             "lastcmd" => self.sh_lastcmd(args, o),
             "trace" => self.sh_trace(args, o),
@@ -4172,13 +4172,6 @@ impl Ssd {
             "wear" => self.sh_wear(o),
             "scrub" => self.sh_scrub(args, o).await,
             "selftest" => self.sh_selftest(args, o).await,
-            "pf" => {
-                if args.last() != Some(&"confirm") {
-                    o.push_str("usage: pf confirm   (subsystem reset with no shutdown notification: not args real power loss)\n");
-                } else {
-                    w!(o, "abrupt NVM subsystem reset: {:?}\n", self.ctrl_subsystem_reset().await);
-                }
-            }
             "flr" => {
                 #[cfg(feature = "pcie")]
                 {
@@ -4215,8 +4208,6 @@ impl Ssd {
             "lba" => self.sh_lba(args, o).await,
             "blocks" => self.sh_blocks(args, o),
             "crypto" => self.sh_crypto(args, o).await,
-            #[cfg(feature = "zns")]
-            "zrwa" => self.sh_zrwa(o),
             #[cfg(feature = "streams")]
             "streams" => self.sh_streams(o),
             #[cfg(feature = "pi")]
@@ -4230,7 +4221,6 @@ impl Ssd {
             "watch" => o.push_str("usage: watch <n> <ms> <command...>\n"),
             "cmp" => self.sh_cmp(args, o).await,
             "nand" => self.sh_nand(o),
-            "heap" => self.sh_heap(args, o),
             "cut" => self.sh_cut(args, o),
             "fault" => self.sh_fault(args, o),
             "ctl" => self.sh_ctl(o),
@@ -4610,7 +4600,14 @@ impl Ssd {
     /// nothing.  Reached only through the shell, so the OTP "debug interfaces locked" check applies to it.
     pub fn debug_stub(&self, _args: &[&str], _o: &mut ShellOut) {}
 
-    fn sh_mem(&self, o: &mut ShellOut) {
+    /// `mem [mark | reset]`: configured sizes, live use, and the heap counters; `mark` starts the allocations-since count, `reset` the peak.
+    fn sh_mem(&self, a: &[&str], o: &mut ShellOut) {
+        match a {
+            [] => {}
+            ["mark"] => crate::heapstat::mark(),
+            ["reset"] => crate::heapstat::reset_peak(),
+            _ => return o.push_str("usage: mem [mark | reset]\n"),
+        }
         let kib = |b: usize| b / 1024;
         o.push_str("configured sizes (KiB), not live heap:\n");
         w!(o, "  NAND {}  L2P {}  host RAM model {}\n", kib(TOTAL_PAGES * PAGE_SIZE), kib(LOGICAL_BLOCKS * 4), kib(HOST_MEM_SIZE));
@@ -4619,6 +4616,7 @@ impl Ssd {
         #[cfg(feature = "zns")]
         w!(o, "  ZNS data {} (hidden flash pages)\n", kib(ZNS_ZONES * ZNS_ZONE_CAP as usize * PAGE_SIZE));
         self.mem_live(o);
+        Self::sh_heap(o);
     }
 
     fn sh_config(&self, o: &mut ShellOut) {
@@ -4978,7 +4976,12 @@ impl Ssd {
                 }
                 None => o.push_str("usage: powerfail budget <microseconds>\n"),
             },
-            _ => o.push_str("usage: powerfail | powerfail status | powerfail plp on|off | powerfail budget <us>\n"),
+            // what the device can do to itself short of losing power (it cannot cut its own): reset with no shutdown notification
+            Some("nssr") => match a.get(1).copied() {
+                Some("confirm") => w!(o, "abrupt NVM subsystem reset (no shutdown notification): {:?}\n", self.ctrl_subsystem_reset().await),
+                _ => o.push_str("usage: powerfail nssr confirm   (an abrupt NVM subsystem reset with no shutdown notification: not a real power loss)\n"),
+            },
+            _ => o.push_str("usage: powerfail | powerfail status | powerfail plp on|off | powerfail budget <us> | powerfail nssr confirm\n"),
         }
     }
 
@@ -5352,10 +5355,11 @@ impl Ssd {
                     b'\t' => {
                         last_cr = false;
                         let word = core::str::from_utf8(&line[..len]).unwrap_or("");
-                        // a command name, or the first argument of a command that completes one
-                        let (cmd, start) = match word.split_once(' ') {
+                        // a command name, or the first argument of a command that completes one (`features get|set` take a feature
+                        // name after the subcommand: the "command" is everything before the word being completed)
+                        let (cmd, start) = match word.rsplit_once(' ') {
                             None => ("", 0),
-                            Some((c, rest)) if !rest.contains(' ') => (c, c.len() + 1),
+                            Some((c, _)) if !c.contains(' ') || FEATURE_ARG.contains(&c) => (c, c.len() + 1),
                             Some(_) => continue,
                         };
                         let (mut common, mut list) = ([0u8; 24], ShellOut::new());

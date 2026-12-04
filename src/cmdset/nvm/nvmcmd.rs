@@ -354,7 +354,7 @@ impl Ssd {
 
     /// A cross-namespace Copy's source: namespace `snsid` must be an attached NVM namespace, and its range readable by this host
     /// (Opal read lock, reservation).  Its (base, size) in the FTL's LBA space.  (Whether its format can be copied is `copy_mode`'s.)
-    fn copy_source(&self, sqe: &Sqe, snsid: u32, slba: u64, nlb: u64) -> Result<(u64, u64), Status> {
+    pub(crate) fn copy_source(&self, sqe: &Sqe, snsid: u32, slba: u64, nlb: u64) -> Result<(u64, u64), Status> {
         let Some(e) = self.ns_io(snsid) else { return Err(Status::Other(NvmeStatus::INVALID_NAMESPACE)) };
         if self.opal_read_denied(snsid, slba, nlb) {
             return Err(Status::Other(NvmeStatus::ACCESS_DENIED));

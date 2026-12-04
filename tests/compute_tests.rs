@@ -112,13 +112,11 @@ fn identify_structures_wire_format() {
     assert!(id.f0_val);
     assert_eq!(id.f0_ds, 0);
     assert_eq!(id.mcmsrc as usize + 1, SLM_MAX_COPY_RANGES);
-    assert_eq!(id.mcdfs, SLM_COPY_FORMATS);
-    assert_eq!(id.mcdfs, 1 << 4, "format 4 only");
     assert_eq!(id.mcmcl, SLM_MAX_XFER as u64);
     assert_eq!(&b[0..8], &(SLM_SIZE as u64).to_le_bytes());
     assert_eq!(b[527] & 0x80, 0x80); // format 0 descriptor VAL = bit 127
 
-    assert_eq!(parse_cs_identify_controller(&build_cs_identify_controller()), 0x0001_0300);
+    assert_eq!(parse_cs_identify_controller(&build_cs_identify_controller()), 0x0001_0200);
 }
 
 #[test]
@@ -207,8 +205,8 @@ fn discovery_and_identify() {
         assert_eq!(ssd.identify_namespace(NSID_SLM).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
 
         // controller side: specification version of each command set
-        assert_eq!(ssd.cs_spec_version(CSI_COMPUTE).await.unwrap(), 0x0001_0300);
-        assert_eq!(ssd.cs_spec_version(CSI_SLM).await.unwrap(), 0x0001_0300);
+        assert_eq!(ssd.cs_spec_version(CSI_COMPUTE).await.unwrap(), 0x0001_0200);
+        assert_eq!(ssd.cs_spec_version(CSI_SLM).await.unwrap(), SLM_SPEC_VERSION);
         assert_eq!(ssd.cs_spec_version(9).await.unwrap_err(), NvmeStatus::INVALID_FIELD);
 
         // the NVM namespace still works exactly as before
@@ -777,11 +775,13 @@ fn slm_read_write_fill() {
         assert!(m[16..48].iter().all(|&b| b == 0));
         assert_eq!(&m[48..], &big[48..64]);
 
-        // fill with a pattern: repeated little endian through the range, the rest untouched
-        ssd.slm_fill_pattern(64, 20, 0x4433_2211).await.unwrap();
+        // Fill writes zeros whatever CDW13 holds (SLM 1.2 section 3.2.2: CDW13 is reserved), the rest untouched
+        let mut c = [0u32; 16];
+        (c[10], c[12], c[13]) = (64, 20, 0x4433_2211);
+        assert_eq!(ssd.execute_cmd(1, Op::MemFill, NSID_SLM, c, 0).await.unwrap().status, Status::Success);
         let m = ssd.slm_read(60, 28).await.unwrap();
         assert_eq!(&m[..4], &big[60..64]);
-        assert_eq!(&m[4..24], &[0x11, 0x22, 0x33, 0x44].repeat(5)[..]);
+        assert!(m[4..24].iter().all(|&b| b == 0));
         assert_eq!(&m[24..], &big[84..88]);
         // longer than one command may move
         assert_eq!(ssd.slm_fill(0, SLM_MAX_XFER + 4).await.unwrap_err(), NvmeStatus::COMMAND_SIZE_LIMIT_EXCEEDED);
@@ -811,6 +811,9 @@ fn slm_read_write_fill() {
 fn slm_copy() {
     let ssd = Ssd::new();
     run(&ssd, async {
+        // the formats must be enabled in Host Behavior Support first (SLM 1.2 section 3.2.1)
+        assert_eq!(ssd.slm_copy(4096, &[(0, 8)]).await.unwrap_err(), NvmeStatus::INVALID_FIELD);
+        ssd.slm_enable_copy_formats().await.unwrap();
         let d = pattern(1024, 3);
         ssd.slm_write(0, &d).await.unwrap();
         // gather three source ranges into consecutive destination bytes
@@ -851,7 +854,8 @@ fn slm_copy() {
         c[10] = 4096;
         c[12] = 4 << 8;
         let r = ssd.execute_cmd(1, Op::MemCopy, NSID_SLM, c, hb).await.unwrap();
-        assert_eq!(r.status.to_nvme(), NvmeStatus::INCOMPATIBLE_NS_OR_FORMAT);
+        // a namespace that is not memory: Invalid Namespace or Format, the code SLM 1.2 recommends
+        assert_eq!(r.status.to_nvme(), NvmeStatus::INVALID_NAMESPACE);
     });
 }
 
@@ -866,6 +870,7 @@ fn slm_copy() {
 fn counters_and_the_compute_shell_command() {
     let ssd = Ssd::new();
     run(&ssd, async {
+        ssd.slm_enable_copy_formats().await.unwrap();
         assert_eq!(ssd.cs_stats(), CsStats::default());
         ssd.slm_write(0, &pattern(4096, 5)).await.unwrap();
         ssd.slm_read(0, 64).await.unwrap();
@@ -1351,6 +1356,7 @@ fn window(len: usize, poison: Option<usize>) -> (SlmBackend, std::rc::Rc<core::c
 fn an_external_slm_backend_serves_the_commands_and_sets_the_size() {
     let ssd = Ssd::new();
     run(&ssd, async {
+        ssd.slm_enable_copy_formats().await.unwrap();
         assert_eq!((ssd.slm_backend(), ssd.slm_size()), ("ram", SLM_SIZE as u64));
         ssd.slm_write(0, &[9; 16]).await.unwrap();
         let (w, accesses) = window(64 * 1024, None);
@@ -1360,9 +1366,11 @@ fn an_external_slm_backend_serves_the_commands_and_sets_the_size() {
         // the new memory starts as the backend has it, and every command goes through it
         assert_eq!(ssd.slm_read(0, 16).await.unwrap(), vec![0; 16]);
         ssd.slm_write(100 * 4, &[1, 2, 3, 4, 5, 6, 7, 8]).await.unwrap();
-        ssd.slm_fill_pattern(1024, 12, 0xDDCC_BBAA).await.unwrap(); // the provided fill, through `write`
+        ssd.slm_write(1024, &[0xAA, 0xBB, 0xCC, 0xDD]).await.unwrap();
+        ssd.slm_fill(1028, 8).await.unwrap(); // the provided fill, through `write`
         ssd.slm_copy(2048, &[(400, 8), (1024, 4)]).await.unwrap(); // the provided copy, through `read` and `write`
         assert_eq!(ssd.slm_read(2048, 12).await.unwrap(), vec![1, 2, 3, 4, 5, 6, 7, 8, 0xAA, 0xBB, 0xCC, 0xDD]);
+        assert_eq!(ssd.slm_read(1028, 8).await.unwrap(), vec![0; 8]);
         assert!(accesses.get() >= 6);
         // Identify and the range checks follow the backend's size
         assert_eq!(ssd.slm_identify_namespace().await.unwrap().nsze, 64 * 1024);
@@ -1381,6 +1389,7 @@ fn an_external_slm_backend_serves_the_commands_and_sets_the_size() {
 fn a_backend_fault_fails_the_command_that_met_it() {
     let ssd = Ssd::new();
     run(&ssd, async {
+        ssd.slm_enable_copy_formats().await.unwrap();
         let (w, _) = window(16 * 1024, Some(512));
         ssd.slm_install(w);
         assert_eq!(ssd.slm_read(500, 16).await.unwrap_err(), NvmeStatus::UNRECOVERED_READ);
@@ -1427,5 +1436,87 @@ fn device_programs_come_from_the_registry() {
         for p in REGISTRY {
             assert!(c.contains(&format!("device-defined {}: {}", p.name, p.about)), "{c}");
         }
+    });
+}
+
+/// SLM 1.2 section 3.2.1: Memory Copy from logical blocks of an NVM namespace (format 2h), and the status of each wrong source.
+#[cfg(feature = "hbs")]
+#[test]
+fn memory_copy_from_logical_blocks_and_its_source_checks() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        // two blocks of NSID 1 with known bytes
+        let buf = ssd.host_alloc(2 * PAGE_SIZE);
+        let data: Vec<u8> = (0..2 * PAGE_SIZE).map(|i| (i * 7 % 251) as u8).collect();
+        ssd.host_copy_in(buf, &data);
+        assert_eq!(ssd.write(10, 2, buf).await, Status::Success);
+        assert_eq!(ssd.slm_copy_blocks_from(0, &[(1, 10, 2)]).await.unwrap_err(), NvmeStatus::INVALID_FIELD, "format 2h not enabled");
+        ssd.slm_enable_copy_formats().await.unwrap();
+        ssd.slm_copy_blocks_from(4096, &[(1, 11, 1), (1, 10, 1)]).await.unwrap();
+        let m = ssd.slm_read(4096, 2 * PAGE_SIZE).await;
+        // slm_read moves at most SLM_MAX_XFER; read each block
+        let (a, b) = match m {
+            Ok(m) => (m[..PAGE_SIZE].to_vec(), m[PAGE_SIZE..].to_vec()),
+            Err(_) => (ssd.slm_read(4096, PAGE_SIZE).await.unwrap(), ssd.slm_read(4096 + PAGE_SIZE as u64, PAGE_SIZE).await.unwrap()),
+        };
+        assert_eq!(a, data[PAGE_SIZE..]);
+        assert_eq!(b, data[..PAGE_SIZE]);
+        // sources: the destination itself, 0, an absent NSID, a namespace without logical blocks
+        assert_eq!(ssd.slm_copy_blocks_from(0, &[(NSID_SLM, 0, 1)]).await.unwrap_err(), NvmeStatus::INCOMPATIBLE_NS_OR_FORMAT);
+        assert_eq!(ssd.slm_copy_blocks_from(0, &[(0, 0, 1)]).await.unwrap_err(), NvmeStatus::INVALID_FIELD);
+        assert_eq!(ssd.slm_copy_blocks_from(0, &[(0x7777, 0, 1)]).await.unwrap_err(), NvmeStatus::INVALID_FIELD);
+        assert_eq!(ssd.slm_copy_blocks_from(0, &[(NSID_COMPUTE, 0, 1)]).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
+        // format 4h: a source that is not the memory
+        assert_eq!(ssd.slm_copy_fmt(4096, &[(0, 8)], 4, None).await, Ok(()));
+    });
+}
+
+/// SLM 1.2: Flush has no effect and succeeds; Format NVM (index 0 only) zeroes the memory; Namespace Management refuses CSI 03h;
+/// Identify Controller reports the SLM version and CDFS format 4h; reservations apply to the memory commands.
+#[test]
+fn the_memory_namespace_takes_flush_format_and_reservations() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        ssd.slm_write(0, &[9; 64]).await.unwrap();
+        assert_eq!(ssd.execute_cmd(1, Op::Flush, NSID_SLM, [0; 16], 0).await.unwrap().status, Status::Success);
+        assert_eq!(ssd.cs_spec_version(CSI_SLM).await.unwrap(), SLM_SPEC_VERSION);
+        let id = ssd.identify_csi(0x01, 0, 0).await.unwrap();
+        assert_ne!(u16::from_le_bytes([id[534], id[535]]) & 1 << 4, 0, "CDFS: format 4h");
+        // Format NVM: format index 0 only, and the memory is zero after it
+        let fmt = |lbaf: u32| AdminCmd { opcode: 0x80, nsid: NSID_SLM, cdw10: lbaf, ..Default::default() };
+        assert_eq!(ssd.admin(fmt(1)).await.status, NvmeStatus::INVALID_FORMAT);
+        assert_eq!(ssd.admin(fmt(0)).await.status, NvmeStatus::SUCCESS);
+        assert_eq!(ssd.slm_read(0, 64).await.unwrap(), vec![0; 64]);
+        // Namespace Management create with CSI 03h
+        assert_eq!(ssd.ns_create_raw(&[0u8; 4096], CSI_SLM).await.unwrap_err(), NvmeStatus::INVALID_FIELD);
+    });
+}
+
+#[cfg(feature = "rsv")]
+#[test]
+fn reservations_cover_the_memory_commands() {
+    use nvme_rs::rsv::RT_EA;
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        ssd.create_io_queue_pair(2, 16).await.unwrap();
+        ssd.rsv_bind_queue(1, Some(0xA));
+        ssd.rsv_bind_queue(2, Some(0xB));
+        let conflict = Status::Other(NvmeStatus::RESERVATION_CONFLICT);
+        let buf = ssd.host_alloc(PAGE_SIZE);
+        let mem = |q: u16, op: Op| {
+            let ssd = &ssd;
+            async move {
+                let mut c = [0u32; 16];
+                c[12] = 16;
+                ssd.execute_cmd(q, op, NSID_SLM, c, buf).await.unwrap().status
+            }
+        };
+        assert_eq!(ssd.rsv_register(1, NSID_SLM, 0, false, 0, 0, 0x11).await, Status::Success);
+        assert_eq!(ssd.rsv_acquire(1, NSID_SLM, 0, RT_EA, false, 0x11, 0).await, Status::Success);
+        assert_eq!(mem(1, Op::MemWrite).await, Status::Success);
+        for op in [Op::MemRead, Op::MemWrite, Op::MemFill] {
+            assert_eq!(mem(2, op).await, conflict, "{op:?}");
+        }
+        assert_eq!(mem(2, Op::Flush).await, Status::Success);
     });
 }

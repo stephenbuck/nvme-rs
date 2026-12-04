@@ -15,8 +15,10 @@ fn slm_write_read_fill_copy() {
         assert!(ssd.shell_exec("slm write 0 01020304").await.contains("wrote 4 B"));
         let r = ssd.shell_exec("slm read 0 4").await;
         assert!(r.contains("01 02 03 04"), "{r}");
-        assert!(ssd.shell_exec("slm fill 16 16 0xA5A5A5A5").await.contains("filled 16 B"));
+        assert!(ssd.shell_exec("slm write 16 a5a5a5a5").await.contains("wrote 4 B"));
+        assert!(ssd.shell_exec("slm fill 20 12").await.contains("zeroed 12 B"));
         assert!(ssd.shell_exec("slm read 16 4").await.contains("a5 a5 a5 a5"));
+        assert!(ssd.shell_exec("slm fill 16 16 0xA5A5A5A5").await.contains("usage"), "no pattern argument");
         assert!(ssd.shell_exec("slm copy 64 0:4,16:4").await.contains("copied 8 B"));
         let r = ssd.shell_exec("slm read 64 8").await;
         assert!(r.contains("01 02 03 04 a5 a5 a5 a5"), "{r}");
@@ -31,10 +33,10 @@ fn the_slm_command_shows_the_backend_and_moves_bytes() {
         let r = ssd.shell_exec("slm").await;
         assert!(r.contains("backend ram") && r.contains("0 reads, 0 writes"), "{r}");
         assert!(ssd.shell_exec("slm write 0 0a0b0c0d").await.contains("wrote 4 B"));
-        assert!(ssd.shell_exec("slm fill 8 8 0x11223344").await.contains("filled 8 B"));
+        assert!(ssd.shell_exec("slm fill 8 8").await.contains("zeroed 8 B"));
         assert!(ssd.shell_exec("slm copy 32 0:4,8:4").await.contains("copied 8 B"));
         let r = ssd.shell_exec("slm read 32 8").await;
-        assert!(r.contains("0a 0b 0c 0d 44 33 22 11"), "{r}");
+        assert!(r.contains("0a 0b 0c 0d 00 00 00 00"), "{r}");
         let r = ssd.shell_exec("slm stats").await;
         assert!(r.contains("1 reads, 1 writes, 1 fills, 1 copies"), "{r}");
         assert!(ssd.shell_exec("slm read 2 4").await.contains("failed"), "unaligned");

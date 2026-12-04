@@ -15,13 +15,13 @@ fn default_is_all_zero_and_set_round_trips() {
     let ssd = Ssd::new();
     run(&ssd, async {
         assert_eq!(ssd.hbs_read().await, Ok(HostBehavior::default()));
-        let h = HostBehavior { acre: 1, etdas: 1, lbafee: 1, hdisns: 1 };
+        let h = HostBehavior { acre: 1, etdas: 1, lbafee: 1, hdisns: 1, cdfe: 0x1C };
         assert_eq!(ssd.hbs_set(&h).await, NvmeStatus::SUCCESS);
         assert_eq!(ssd.hbs_read().await, Ok(h));
         assert_eq!(ssd.hbs_get(), h);
         assert_eq!(ssd.hbs_sets(), 1);
         // a different combination replaces all fields
-        let g = HostBehavior { acre: 0, etdas: 1, lbafee: 0, hdisns: 0 };
+        let g = HostBehavior { acre: 0, etdas: 1, lbafee: 0, hdisns: 0, cdfe: 0 };
         assert_eq!(ssd.hbs_set(&g).await, NvmeStatus::SUCCESS);
         assert_eq!(ssd.hbs_read().await, Ok(g));
     });
@@ -33,13 +33,13 @@ fn values_outside_the_table_are_refused_and_change_nothing() {
     run(&ssd, async {
         let h = HostBehavior { acre: 1, ..Default::default() };
         assert_eq!(ssd.hbs_set(&h).await, NvmeStatus::SUCCESS);
-        for (i, v) in [(0usize, 2u8), (1, 2), (2, 9), (4, 2)] {
+        for (i, v) in [(0usize, 2u8), (1, 2), (2, 9), (3, 2), (4, 0x20)] {
             let mut b = h.to_bytes();
             b[i] = v;
             assert_eq!(ssd.hbs_set_raw(&b).await, NvmeStatus::INVALID_FIELD, "byte {i}");
         }
         let mut b = h.to_bytes();
-        b[5] = 1; // HDISNS = 256
+        b[5] = 1; // CDFE bit 8: reserved
         assert_eq!(ssd.hbs_set_raw(&b).await, NvmeStatus::INVALID_FIELD);
         assert_eq!(ssd.hbs_get(), h, "unchanged");
         assert_eq!(ssd.hbs_sets(), 1);
@@ -51,7 +51,7 @@ fn reserved_bytes_are_ignored_on_set_and_zero_on_get() {
     let ssd = Ssd::new();
     run(&ssd, async {
         let mut b = HostBehavior { lbafee: 1, ..Default::default() }.to_bytes();
-        b[3] = 0xFF;
+        b[6] = 0xFF;
         b[100] = 0xAA;
         b[511] = 0x55;
         assert_eq!(ssd.hbs_set_raw(&b).await, NvmeStatus::SUCCESS);
@@ -91,7 +91,7 @@ fn needs_a_buffer_and_cannot_be_saved() {
 fn a_controller_reset_clears_it() {
     let ssd = Ssd::new();
     run(&ssd, async {
-        assert_eq!(ssd.hbs_set(&HostBehavior { acre: 1, etdas: 1, lbafee: 1, hdisns: 0 }).await, NvmeStatus::SUCCESS);
+        assert_eq!(ssd.hbs_set(&HostBehavior { acre: 1, etdas: 1, lbafee: 1, hdisns: 0, cdfe: 0 }).await, NvmeStatus::SUCCESS);
         ssd.ctrl_disable().await.unwrap();
         let (asq, acq) = (ssd.host_alloc(8 * 64), ssd.host_alloc(8 * 16));
         ssd.ctrl_enable(8, asq, acq).await.unwrap();

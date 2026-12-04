@@ -655,3 +655,45 @@ fn report_reflects_the_generation_and_holder_flags() {
         assert_eq!(ssd.rsv_stats().reports, 3);
     });
 }
+
+/// Reservations on the key-value namespace (KV 1.3 Figures 4 and 5): Register / Acquire work on NSID 4, Store / Delete / Retrieve from
+/// a host without access get Reservation Conflict (83h), Exist and List do not; Identify reports RESCAP.  Flush is accepted too.
+#[cfg(feature = "kv")]
+#[test]
+fn the_key_value_namespace_takes_reservations() {
+    use nvme_rs::kv::kv_cdw;
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        three_hosts(&ssd).await;
+        let buf = ssd.host_alloc(PAGE_SIZE);
+        ssd.host_fill(buf, 8, 0x5A);
+        let kv = |q: u16, op: Op, len: u32| {
+            let ssd = &ssd;
+            async move {
+                match ssd.execute_cmd(q, op, NSID_KV, kv_cdw(b"key", len, 0), buf).await {
+                    Ok(c) => c.status,
+                    Err(e) => panic!("{e:?}"),
+                }
+            }
+        };
+        assert_eq!(kv(2, Op::KvStore, 8).await, Status::Success, "no reservation yet");
+        assert_eq!(kv(2, Op::Flush, 0).await, Status::Success, "Flush on the key-value namespace");
+        assert_eq!(ssd.rsv_register(1, NSID_KV, 0, false, 0, 0, KA).await, Status::Success);
+        assert_eq!(ssd.rsv_acquire(1, NSID_KV, 0, RT_EA, false, KA, 0).await, Status::Success);
+        // the holder goes on; another host is refused the data commands, not Exist / List / Flush
+        assert_eq!(kv(1, Op::KvStore, 8).await, Status::Success);
+        assert_eq!(kv(1, Op::KvRetrieve, 8).await, Status::Success);
+        for op in [Op::KvStore, Op::KvRetrieve, Op::KvDelete] {
+            assert_eq!(kv(3, op, 8).await, CONFLICT, "{op:?}");
+        }
+        assert_eq!(kv(3, Op::KvExist, 0).await, Status::Success);
+        assert_eq!(kv(3, Op::KvList, 64).await, Status::Success);
+        assert_eq!(kv(3, Op::Flush, 0).await, Status::Success);
+        // released: everyone again
+        assert_eq!(ssd.rsv_release(1, NSID_KV, 0, RT_EA, false, KA).await, Status::Success);
+        assert_eq!(kv(3, Op::KvDelete, 0).await, Status::Success);
+        // Identify Namespace (CSI 01h) byte 27: RESCAP
+        let id = ssd.identify_csi(nvme_rs::nvme::CNS_NVM_NAMESPACE, NSID_KV, nvme_rs::nvme::CSI_KV).await.unwrap();
+        assert_eq!(id[27], RESCAP_VALUE);
+    });
+}

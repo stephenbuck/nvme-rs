@@ -2,9 +2,9 @@
 
 Implemented from the **revision 1.3** specifications (ratified 2026-07-31):
 
-* NVM Express Computational Programs Command Set Specification 1.3
+* NVM Express Computational Programs Command Set Specification 1.2
   <https://nvmexpress.org/wp-content/uploads/NVM-Express-Computational-Programs-Command-Set-Specification-Revision-1.3-Ratified-2026.07.31.pdf>
-* NVM Express Subsystem Local Memory Command Set Specification 1.3
+* NVM Express Subsystem Local Memory Command Set Specification 1.2
   <https://nvmexpress.org/wp-content/uploads/NVM-Express-Subsystem-Local-Memory-Command-Set-Specification-Revision-1.3-Ratified-2026.07.31.pdf>
 
 Both command sets exist only when the controller claims **NVMe 2.0 or later**
@@ -114,9 +114,9 @@ Sanitize In Progress while a sanitize runs.
    reported as 1 MiB; the real limit is enforced by Program Too Big.
 3. NUMD in the new log headers is the total dword count of the page.
 4. "Program effects visible at dispatch, not at completion" (section 4).
-5. Memory Copy supports descriptor format 4 only; other formats are Invalid Field.  The SLM Identify Namespace reports this in a Copy Descriptor Formats Supported mask (bit n = format n, so 10h) at bytes 27:26 (**position assumed**), and a Copy checks its format against that mask.
+5. Memory Copy supports descriptor formats 2h (logical blocks of an NVM namespace), 3h (the same with 40-byte descriptors, with `pi`; their PI fields are not used) and 4h (bytes of the memory), reported in the Identify Controller's CDFS (bytes 535:534).  A host enables each in Host Behavior Support CDFE (bytes 5:4) before use (`slm_enable_copy_formats()`); a format that is not enabled is Invalid Field.  Source checks per SLM 1.2: the memory itself as a 2h/3h source is Incompatible Namespace or Format; 0, FFFFFFFFh or an absent NSID is Invalid Field; a namespace of the other kind is Invalid Namespace or Format.  Every copy is inside the subsystem, so Fast Copy Only is always met.  Namespace Not Reachable (88h) never arises: the one reachability association holds every namespace.
 5b. **Host Addressable Namespaces log (85h)**: dword 0 = the page's dwords; from byte 32, one 32-byte entry per namespace the host reads and writes directly (here the SLM namespace): NSID (3:0), CSI (4), flags (5, bit 0 = Memory Read / Write / Fill / Copy accepted), size in bytes (15:8), copy formats supported (17:16).  **The log id and name (85h) are from memory and the layout is my own guess** (the specification text was not available) and is listed in Supported Log Pages and scoped to the compute namespace like 82h-84h.  Host API `cp_host_addressable()`.
-6. Memory Fill repeats the 32-bit pattern in CDW13 through the range (zero if the field is left clear); the field's position is from memory.  Read, Write and Fill longer than `SLM_MAX_XFER` fail with Command Size Limit Exceeded, as a Copy does.
+6. Memory Fill writes zeros (CDW13 is reserved).  Read, Write and Fill longer than `SLM_MAX_XFER` fail with Command Size Limit Exceeded, as a Copy does.  Flush on NSID 3 succeeds and does nothing; reservations cover the memory commands (Memory Read reads, the others write); Format NVM takes format index 0 only and zeroes the memory; Namespace Management neither creates (CSI 03h) nor deletes the memory namespace (Invalid Field; "all" leaves it).  SLM Identify Controller reports SLM 1.2 (`SLM_SPEC_VERSION`), Computational Programs 1.2.
 7. Loading a program piece with offset 0 restarts the download of that index.
 
 ## 7. Not implemented

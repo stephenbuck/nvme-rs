@@ -41,6 +41,9 @@ impl Ssd {
     pub(crate) fn kv_get_feature(&self, _cmd: &AdminCmd) -> (NvmeStatus, u32) {
         (NvmeStatus::INVALID_FIELD, 0)
     }
+    pub(crate) async fn kv_flush(&self) -> (Status, u64, u64) {
+        (Status::Other(NvmeStatus::INVALID_NAMESPACE), 0, 0)
+    }
     pub(crate) async fn do_kv(&self, _id: usize, _sqe: &Sqe) -> (Status, u64, u64) {
         (Status::InvalidField, 0, 0)
     }

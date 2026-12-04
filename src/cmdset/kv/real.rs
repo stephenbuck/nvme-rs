@@ -180,6 +180,10 @@ pub fn write_kv_identify_namespace_of(cap: u64, gen: u32, nuse: u64, out: &mut [
     put_u64(b, 0, cap); // NSZE
     put_u64(b, 16, nuse); // NUSE
     b[25] = 0; // NKVF: one format
+    #[cfg(feature = "rsv")]
+    {
+        b[27] = crate::rsv::RESCAP_VALUE; // RESCAP: reservations work on this namespace as on the NVM ones
+    }
     put_u32(b, 32, PAGE_SIZE as u32); // NOVG
     put_str(b, 48, 16, &crate::ns::ns_name(NSID_KV, gen)); // NGUID, as in the descriptor list
     let f = kv_format0();
@@ -255,6 +259,22 @@ pub fn kv_cdw(key: &[u8], cdw10: u32, cdw11_hi: u32) -> [u32; 16] {
     c[10] = cdw10;
     c[11] = (key.len() as u32 & 0xFF) | cdw11_hi;
     c
+}
+
+/// The smallest key that sorts after `k` (byte-string order, keys of 1 to 16 bytes), to page through List, which starts at the key it is
+/// given: `k` + 00h while it is shorter than 16 bytes; else `k` without its trailing FFh bytes, the last one left plus one.  `None` when
+/// nothing sorts after `k` (16 bytes of FFh).
+#[must_use]
+pub fn kv_key_successor(k: &[u8]) -> Option<Key> {
+    if k.len() < KV_MAX_KEY_LEN {
+        let mut s = k.to_vec();
+        s.push(0);
+        return Some(s);
+    }
+    let i = k.iter().rposition(|&b| b != 0xFF)?;
+    let mut s = k[..=i].to_vec();
+    s[i] += 1;
+    Some(s)
 }
 
 /// Store option bits (CDW11 bits 15:8).
@@ -354,6 +374,16 @@ impl Ssd {
                 self.fw_kv_list(id, sqe, key).await
             }
         }
+    }
+
+    /// Flush (KV 1.3 Figure 5): a Store or Delete is durable when it completes, so there is nothing left to write; the namespace must
+    /// exist and its store be up.
+    pub(crate) async fn kv_flush(&self) -> IoRes {
+        if self.ns.kv().is_none() {
+            return fail(NvmeStatus::INVALID_NAMESPACE);
+        }
+        self.kv_mount().await;
+        (Status::Success, 0, 0)
     }
 
     async fn fw_kv_store(&self, id: usize, sqe: &Sqe, key: &[u8]) -> IoRes {
@@ -571,7 +601,7 @@ impl Ssd {
     }
 
     #[cfg(feature = "host")]
-    /// List the keys after `start` (empty = from the beginning) that fit in `hbs` bytes.
+    /// List the keys from `start` on (`start` itself first, if it exists; empty = from the beginning) that fit in `hbs` bytes.
     pub async fn kv_list_buf(&self, start: &[u8], hbs: usize) -> Result<Vec<Key>, NvmeStatus> {
         let host = self.kv_buf();
         self.host_fill(host, KV_MAX_VALUE, 0);
@@ -590,7 +620,14 @@ impl Ssd {
     pub async fn kv_list_all(&self, page_bytes: usize) -> Result<Vec<Key>, NvmeStatus> {
         let mut all: Vec<Key> = Vec::new();
         loop {
-            let start = all.last().cloned().unwrap_or_default();
+            // List includes the key it starts at: continue from the one after the last key listed
+            let start = match all.last() {
+                None => Key::new(),
+                Some(k) => match kv_key_successor(k) {
+                    Some(s) => s,
+                    None => return Ok(all),
+                },
+            };
             let part = self.kv_list_buf(&start, page_bytes).await?;
             if part.is_empty() {
                 return Ok(all);

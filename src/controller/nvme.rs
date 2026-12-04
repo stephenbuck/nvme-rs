@@ -1027,7 +1027,9 @@ pub fn write_identify_controller_fw(ver: NvmeVersion, fr: &[u8], out: &mut [u8])
     // with `pi` their 16 byte PI counterparts 1 and 3 (the 32b and 64b guard formats)
     if ver >= NvmeVersion::V2_0 && cfg!(feature = "copy") {
         let (f1, f3) = if cfg!(feature = "pi") { (OCFS_FMT1, OCFS_FMT3) } else { (0, 0) };
-        put_u16(b, 534, if ver >= NvmeVersion::V2_1 { OCFS_FMT0 | OCFS_FMT2 | f1 | f3 } else { OCFS_FMT0 | f1 });
+        // CDFS: format 4h (byte-addressed sources) with the memory namespace's Memory Copy (SLM 1.2 section 3.2.1)
+        let f4 = if cfg!(feature = "cs") { 1 << 4 } else { 0 };
+        put_u16(b, 534, if ver >= NvmeVersion::V2_1 { OCFS_FMT0 | OCFS_FMT2 | f1 | f3 | f4 } else { OCFS_FMT0 | f1 });
     }
     b[525] = 1; // VWC: volatile write cache present
     put_u16(b, 526, (AWUN_BLOCKS - 1) as u16); // AWUN (0's based, blocks)

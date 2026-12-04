@@ -554,7 +554,11 @@ impl Ssd {
             && self.nvme.version >= NvmeVersion::V2_0
             && sqe.nsid == NSID_ZNS
             && matches!(sqe.op, Op::Read | Op::Write | Op::Flush | Op::Trim);
-        if zoned_io || matches!(sqe.op, Op::Execute | Op::MemRead | Op::MemWrite | Op::MemFill | Op::MemCopy | Op::KvStore | Op::KvRetrieve | Op::KvDelete | Op::KvExist | Op::KvList | Op::ZoneAppend | Op::ZoneSend | Op::ZoneRecv) {
+        // Flush is one of the key-value namespace's commands too (KV 1.3 Figure 5)
+        // and of the memory namespace, where it has no effect (SLM 1.2 section 2.1.3)
+        let kv_flush = sqe.op == Op::Flush
+            && (cfg!(feature = "kv") && sqe.nsid == crate::nvme::NSID_KV || cfg!(feature = "cs") && sqe.nsid == crate::nvme::NSID_SLM);
+        if zoned_io || kv_flush || matches!(sqe.op, Op::Execute | Op::MemRead | Op::MemWrite | Op::MemFill | Op::MemCopy | Op::KvStore | Op::KvRetrieve | Op::KvDelete | Op::KvExist | Op::KvList | Op::ZoneAppend | Op::ZoneSend | Op::ZoneRecv) {
             let (s, t, r) = self.do_ext(id, &sqe).await;
             self.complete_r(&sqe, s, t, r).await;
             return;

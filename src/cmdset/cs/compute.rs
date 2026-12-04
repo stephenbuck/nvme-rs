@@ -53,8 +53,8 @@ pub trait Mem {
     fn store(&mut self, off: u64, v: u8) -> bool;
 }
 
-/// Specification Version Descriptor of both command sets: revision 1.3.0.
-pub const CS_SPEC_VERSION: u32 = 0x0001_0300;
+/// Specification Version Descriptor of the Computational Programs command set: revision 1.2.0 (the SLM has its own, [`crate::slm::SLM_SPEC_VERSION`]).
+pub const CS_SPEC_VERSION: u32 = 0x0001_0200;
 /// Program type: eBPF (see [`crate::ebpf`]).
 pub const PTYPE_EBPF: u8 = 0x01;
 /// Program type: WebAssembly (vendor specific; feature `cs-wasm`, docs/WASM.md).

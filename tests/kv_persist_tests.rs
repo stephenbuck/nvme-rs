@@ -47,7 +47,11 @@ async fn dump(ssd: &Ssd) -> BTreeMap<Vec<u8>, Vec<u8>> {
         for k in &keys {
             m.insert(k.clone(), ssd.kv_retrieve(k).await.unwrap());
         }
-        after = keys.last().unwrap().clone();
+        // List starts at the key it is given: continue from the one after the last
+        match nvme_rs::kv::kv_key_successor(keys.last().unwrap()) {
+            Some(s) => after = s,
+            None => break,
+        }
     }
     m
 }

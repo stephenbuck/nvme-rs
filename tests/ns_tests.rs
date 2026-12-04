@@ -214,7 +214,9 @@ fn delete_validation() {
     let ssd = Ssd::new();
     run(&ssd, async {
         // the compute, memory and zoned namespaces can be deleted once (without their command set, the NSID is not one to delete)
-        for n in [2, 3, 5] {
+        // the memory namespace is not Namespace Management's (SLM 1.2 section 4.1.8)
+        assert_eq!(ssd.ns_delete(3).await.unwrap_err(), NvmeStatus::INVALID_FIELD, "fixed NSID 3");
+        for n in [2, 5] {
             if ns_csi(NvmeVersion::V2_0, n).is_some() {
                 assert_eq!(ssd.ns_delete(n).await, Ok(()), "fixed NSID {n}");
                 assert_eq!(ssd.ns_delete(n).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE, "fixed NSID {n}, deleted");
@@ -239,8 +241,8 @@ fn delete_validation() {
         };
         assert_eq!(ids, vec![1, 6]);
         ssd.ns_delete(NSID_ALL).await.unwrap();
-        // every namespace goes, the key-value, compute, memory and zoned ones too
-        assert_eq!(ssd.identify_allocated_ns_list(0).await.unwrap(), Vec::<u32>::new());
+        // every namespace goes, the key-value, compute and zoned ones too; the memory namespace is not Namespace Management's
+        assert_eq!(ssd.identify_allocated_ns_list(0).await.unwrap(), vec![NSID_SLM]);
         assert_eq!(ssd.nvm_capacity().await.unwrap().1, LOGICAL_BLOCKS as u64 * PAGE_SIZE as u64);
     });
 }
@@ -577,9 +579,9 @@ fn fixed_namespaces_keep_working() {
         // deleting NSID 1 leaves the namespaces of the other command sets working
         ssd.ns_delete(NSID).await.unwrap();
         assert!(ssd.kv_store(b"a", b"b").await.is_ok());
-        // "all" takes every namespace, the key-value, compute, memory and zoned ones too
+        // "all" takes every namespace, the key-value, compute and zoned ones too; not the memory namespace
         ssd.ns_delete(NSID_ALL).await.unwrap();
-        assert_eq!(ssd.identify_ns_list(0).await.unwrap(), Vec::<u32>::new());
+        assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![NSID_SLM]);
         assert_eq!(ssd.kv_store(b"k", b"v").await, Err(NvmeStatus::INVALID_NAMESPACE));
         assert_eq!(ssd.ns_create_kv(4096).await, Ok(NSID_KV));
         assert_eq!(ssd.kv_store(b"k", b"v").await, Ok(()));
@@ -879,10 +881,10 @@ fn the_zoned_compute_and_memory_namespaces_can_be_deleted_and_created_again() {
         assert_eq!(ssd.zns_read(0, 1).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE, "I/O to a deleted namespace");
         assert_eq!(ssd.ns_delete(NSID_ZNS).await, Err(NvmeStatus::INVALID_NAMESPACE), "deleted already");
         assert_eq!(ssd.ns_delete(NSID_COMPUTE).await, Ok(()));
-        assert_eq!(ssd.ns_delete(NSID_SLM).await, Ok(()));
-        assert_eq!(ssd.slm_read(0, 16).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
-        assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![1, 4]);
-        assert_eq!(ssd.changed_ns_list(false).await.unwrap(), vec![NSID_COMPUTE, NSID_SLM]);
+        // the memory namespace is not Namespace Management's (SLM 1.2 section 4.1.8)
+        assert_eq!(ssd.ns_delete(NSID_SLM).await, Err(NvmeStatus::INVALID_FIELD));
+        assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![1, 3, 4]);
+        assert_eq!(ssd.changed_ns_list(false).await.unwrap(), vec![NSID_COMPUTE]);
         // created again with their command sets: whole size only, one of each
         assert_eq!(ssd.ns_create_raw(&create_data(NSZE_BLOCKS / 2), CSI_ZNS).await, Err(NvmeStatus::INVALID_FIELD), "part of the zones");
         assert_eq!(ssd.ns_create_raw(&create_data(NSZE_BLOCKS + 1), CSI_ZNS).await, Err(NvmeStatus::NS_INSUFFICIENT_CAPACITY));
@@ -891,13 +893,12 @@ fn the_zoned_compute_and_memory_namespaces_can_be_deleted_and_created_again() {
         assert_eq!(ssd.ns_create_raw(&f, CSI_ZNS).await, Err(NvmeStatus::INVALID_FORMAT));
         assert_eq!(ssd.ns_create_raw(&create_data(NSZE_BLOCKS), CSI_ZNS).await, Ok(NSID_ZNS));
         assert_eq!(ssd.ns_create_raw(&create_data(NSZE_BLOCKS), CSI_ZNS).await, Err(NvmeStatus::NS_ID_UNAVAILABLE), "one zoned namespace");
-        assert_eq!(ssd.ns_create_raw(&create_data(ssd.slm_size()), CSI_SLM).await, Ok(NSID_SLM));
+        assert_eq!(ssd.ns_create_raw(&create_data(ssd.slm_size()), CSI_SLM).await, Err(NvmeStatus::INVALID_FIELD));
         assert_eq!(ssd.ns_create_raw(&create_data(1), CSI_COMPUTE).await, Ok(NSID_COMPUTE));
         assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![1, 2, 3, 4, 5]);
         // empty, and a new identity
         assert_eq!(ssd.zns_read(0, 1).await.unwrap(), vec![0; PAGE_SIZE]);
         assert_eq!(ssd.zns_zone(0).await.unwrap().wp, 0, "the zones are empty");
-        assert_eq!(ssd.slm_read(0, 16).await.unwrap(), vec![0; 16]);
         assert_eq!(ssd.cp_execute(0, nvme_rs::compute::RangeSel::Ranges(&[(0, 4)]), &[], 0, 0).await, Err(NvmeStatus::PROGRAM_NOT_ACTIVATED));
         assert_ne!(ssd.identify_ns_descriptors(NSID_ZNS).await.unwrap(), gen0, "a new NGUID");
     });
@@ -909,12 +910,12 @@ fn deleting_every_namespace_takes_the_fixed_ones_too_and_survives_a_power_cycle(
     let ssd = Ssd::new();
     run(&ssd, async {
         ssd.ns_delete(NSID_ALL).await.unwrap();
-        assert_eq!(ssd.identify_allocated_ns_list(0).await.unwrap(), Vec::<u32>::new(), "NVM, KV, compute, memory and zoned: all gone");
+        assert_eq!(ssd.identify_allocated_ns_list(0).await.unwrap(), vec![NSID_SLM], "NVM, KV, compute and zoned: all gone; the memory stays");
         assert_eq!(ssd.ns_create_raw(&create_data(1), CSI_COMPUTE).await, Ok(NSID_COMPUTE));
     });
     let ssd = ssd.power_cycle();
     run(&ssd, async {
-        assert_eq!(ssd.identify_allocated_ns_list(0).await.unwrap(), vec![NSID_COMPUTE], "the deleted ones stay deleted");
+        assert_eq!(ssd.identify_allocated_ns_list(0).await.unwrap(), vec![NSID_COMPUTE, NSID_SLM], "the deleted ones stay deleted");
     });
 }
 

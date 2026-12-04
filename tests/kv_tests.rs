@@ -350,6 +350,22 @@ fn capacity_limits() {
 // ---- List -----------------------------------------------------------------------------------------------------
 
 #[test]
+fn key_successor_is_the_next_key_in_list_order() {
+    use nvme_rs::kv::kv_key_successor as next;
+    assert_eq!(next(b"a"), Some(b"a\0".to_vec()));
+    assert_eq!(next(&[0xFF; 15]), Some([[0xFF; 15].as_slice(), &[0]].concat()));
+    let mut k = [7u8; 16];
+    k[15] = 0xFF;
+    k[14] = 0xFF;
+    assert_eq!(next(&k), Some([7u8; 13].iter().copied().chain([8]).collect::<Vec<_>>())); // 14 x 07 then FF FF: the FFs go, the last 07 becomes 08
+    assert_eq!(next(&[0xFF; 16]), None);
+    // in list order a key is followed by its successor: "pear" < "pear\0" < "pear\0\0" < "peas"
+    let k = b"pear".to_vec();
+    let s = next(&k).unwrap();
+    assert!(k < s && s < b"pear\0\0".to_vec() && s < b"peas".to_vec(), "{s:?}");
+}
+
+#[test]
 fn list_keys() {
     let ssd = Ssd::new();
     run(&ssd, async {
@@ -362,11 +378,15 @@ fn list_keys() {
         // everything, in a stable order
         assert_eq!(ssd.kv_list(b"").await.unwrap(), keys);
         assert_eq!(ssd.kv_list(b"").await.unwrap(), keys);
-        // starting after a key
-        assert_eq!(ssd.kv_list(b"apple").await.unwrap(), keys[2..].to_vec());
+        // starting at a key (KV 1.0e 3.2.2): the key itself first when it exists
+        assert_eq!(ssd.kv_list(b"apple").await.unwrap(), keys[1..].to_vec());
         assert_eq!(ssd.kv_list(b"fi").await.unwrap(), keys[2..].to_vec()); // not present: the keys sorting after it
-        assert_eq!(ssd.kv_list(b"fig").await.unwrap(), keys[3..].to_vec());
-        assert!(ssd.kv_list(&[0xFF; 16]).await.unwrap().is_empty());
+        assert_eq!(ssd.kv_list(b"fig").await.unwrap(), keys[2..].to_vec());
+        assert_eq!(ssd.kv_list(&[0xFF; 16]).await.unwrap(), vec![vec![0xFF; 16]]);
+        // paging from one key after the last one listed, even one key per page
+        // paging continues from the key after the last one listed: every key once, even when a page (4 + 20 bytes) holds one 16 byte key
+        assert_eq!(ssd.kv_list_all(4 + 20).await.unwrap(), keys);
+        assert_eq!(ssd.kv_list_all(64).await.unwrap(), keys);
 
         // only complete keys that fit are returned: 4-byte header + 4 bytes for "a", 8 for "apple"...
         let two = ssd.kv_list_buf(b"", 4 + 4 + 8).await.unwrap();

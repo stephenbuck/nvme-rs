@@ -501,6 +501,7 @@ fn command_sets_stay_off_the_heap() {
         m!("zns flush", ssd.zns_flush());
         m!("zns open", ssd.zns_open(0));
         m!("zns close", ssd.zns_close(0));
+        ssd.slm_enable_copy_formats().await.unwrap();
         m!("slm write", ssd.slm_write(0, &blk));
         m!("slm read", ssd.slm_read(0, 4096));
         m!("slm fill", ssd.slm_fill(0, 4096));

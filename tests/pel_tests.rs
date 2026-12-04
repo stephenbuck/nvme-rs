@@ -11,7 +11,6 @@ use embassy_time::Timer;
 use nvme_rs::config::*;
 use nvme_rs::fwupdate::*;
 use nvme_rs::keepalive::FID_KATO;
-use nvme_rs::timestamp::FID_TIMESTAMP;
 use nvme_rs::nvme::*;
 use nvme_rs::pel::*;
 use nvme_rs::{AdminCmd, Ssd};
@@ -91,7 +90,7 @@ fn a_held_context_freezes_what_the_host_reads() {
         ssd.pel_release().await.unwrap();
         let l = ssd.pel_snapshot().await.unwrap();
         assert_eq!(l.tnev, tnev + 1);
-        assert_eq!(last(&l, ET_SET_FEATURE).data[0], FID_KATO);
+        assert_eq!(last(&l, ET_SET_FEATURE).data[4], FID_KATO);
     });
 }
 
@@ -107,7 +106,11 @@ fn set_feature_timestamp_and_failed_commands() {
         assert_eq!(ssd.pel_len(), before + 1);
         let l = ssd.pel_snapshot().await.unwrap();
         let e = last(&l, ET_SET_FEATURE);
-        assert_eq!((e.data[0], u32::from_le_bytes(e.data[4..8].try_into().unwrap())), (FID_KATO, 20));
+        // Base 2.3 Figure 250: layout dword (6 command dwords, completion Dword 0 logged), CDW10 (the FID), CDW11 (the value), ...
+        let dw = |i: usize| u32::from_le_bytes(e.data[4 * i..4 * i + 4].try_into().unwrap());
+        assert_eq!(e.data.len(), 32);
+        assert_eq!(dw(0), 6 | 1 << 3);
+        assert_eq!((dw(1) & 0xFF, dw(2)), (u32::from(FID_KATO), 20));
 
         Timer::after_millis(5).await;
         assert!(ssd.set_timestamp(1_700_000_000_000).await.is_success());
@@ -117,7 +120,8 @@ fn set_feature_timestamp_and_failed_commands() {
         assert!((1_700_000_000_000..1_700_000_001_000).contains(&new), "{new}");
         let old = u64::from_le_bytes(t.data[..8].try_into().unwrap());
         assert!(old < 1_000_000, "the clock had been counting from boot: {old}");
-        assert_eq!(last(&l, ET_SET_FEATURE).data[0], FID_TIMESTAMP);
+        // Timestamp is prohibited in the Set Feature events (Base 2.3 Figure 249): the last one is still the KATO
+        assert_eq!(last(&l, ET_SET_FEATURE).data[4], FID_KATO);
         // the event is stamped with the clock as it was when the command started; later events use the new clock
         assert!(t.ts_ms < 1_000_000, "{}", t.ts_ms);
         assert!(ssd.set_feature(FID_KATO, 21).await.status.is_success());
@@ -241,7 +245,7 @@ fn the_log_survives_a_power_cycle_but_not_its_context() {
         assert_eq!(count(&l, ET_POWER_ON), 2);
         assert_eq!(count(&l, ET_SMART), 2);
         assert_eq!(l.power_cycles, cycles + 1);
-        assert_eq!(last(&l, ET_SET_FEATURE).data[0], FID_KATO);
+        assert_eq!(last(&l, ET_SET_FEATURE).data[4], FID_KATO);
         assert_eq!(l.events[0].etype, ET_POWER_ON, "history kept in order");
     });
 }

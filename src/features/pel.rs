@@ -68,6 +68,28 @@ pub const ET_FORMAT_DONE: u8 = 0x08;
 pub const ET_SANITIZE_START: u8 = 0x09;
 pub const ET_SANITIZE_DONE: u8 = 0x0A;
 pub const ET_SET_FEATURE: u8 = 0x0B;
+
+/// Is a successful Set Features of `fid` recorded?  Base 2.3 Figure 249 for an I/O controller: Timestamp (0Eh) is prohibited, Power
+/// Management (02h) and Asynchronous Event Configuration (0Bh) are not recommended; the rest may be, and Key Value Configuration (20h)
+/// shall be (KV Command Set, Feature Support).  Logging a Set Features that changes nothing is allowed, so no comparison is made.
+#[must_use]
+pub fn set_feature_logged(fid: u8) -> bool {
+    !matches!(fid, 0x02 | 0x0B | 0x0E)
+}
+
+/// The Set Feature event data (Base 2.3 Figure 250): the Set Feature Event Layout dword (Dword Count 6: Command Dwords 10 to 15;
+/// Logged Command Completion Dword 0 set; no memory buffer), the six command dwords, then completion Dword 0.
+#[must_use]
+pub fn set_feature_event(cmd: &AdminCmd, dw0: u32) -> [u8; 32] {
+    const DWC: u32 = 6;
+    const LCCDW0: u32 = 1 << 3;
+    let mut d = [0u8; 32];
+    let words = [DWC | LCCDW0, cmd.cdw10, cmd.cdw11, cmd.cdw12, cmd.cdw13, cmd.cdw14, cmd.cdw15, dw0];
+    for (i, w) in words.iter().enumerate() {
+        d[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
+    }
+    d
+}
 pub const ET_THERMAL: u8 = 0x0D;
 const SUPPORTED_TYPES: [u8; 11] = [ET_SMART, ET_FW_COMMIT, ET_TIMESTAMP, ET_POWER_ON, ET_NS_CHANGE, ET_FORMAT_START, ET_FORMAT_DONE, ET_SANITIZE_START, ET_SANITIZE_DONE, ET_SET_FEATURE, ET_THERMAL];
 
@@ -286,10 +308,9 @@ impl Ssd {
         match cmd.opcode {
             OP_SET_FEATURES => {
                 let fid = (cmd.cdw10 & 0xFF) as u8;
-                let mut d = [0u8; 8];
-                d[0] = fid;
-                d[4..8].copy_from_slice(&cmd.cdw11.to_le_bytes());
-                self.pel_push(t0, ET_SET_FEATURE, &d);
+                if set_feature_logged(fid) {
+                    self.pel_push(t0, ET_SET_FEATURE, &set_feature_event(cmd, dw0));
+                }
                 if fid == crate::timestamp::FID_TIMESTAMP {
                     let mut t = [0u8; 16];
                     t[..8].copy_from_slice(&p.prev_ts.get().to_le_bytes());

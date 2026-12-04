@@ -136,11 +136,12 @@ impl Redb {
         w.commit().map_err(io)?;
         Ok(had)
     }
-    fn scan(&self, after: &[u8], each: &mut dyn FnMut(&[u8], usize) -> bool) -> Result<(), ClientError> {
+    fn scan(&self, from: &[u8], each: &mut dyn FnMut(&[u8], usize) -> bool) -> Result<(), ClientError> {
         let (db, name) = self.table()?;
         let r = db.begin_read().map_err(io)?;
         let t = r.open_table(data(name)).map_err(io)?;
-        let lo: Bound<&[u8]> = if after.is_empty() { Bound::Unbounded } else { Bound::Excluded(after) };
+        // List starts at the key given (KV 1.0e 3.2.2): inclusive
+        let lo: Bound<&[u8]> = if from.is_empty() { Bound::Unbounded } else { Bound::Included(from) };
         for e in t.range((lo, Bound::Unbounded)).map_err(io)? {
             let (k, v) = e.map_err(io)?;
             if !each(k.value(), v.value().len()) {
@@ -190,8 +191,8 @@ macro_rules! forward_to_redb {
         fn delete(&self, key: &[u8]) -> Result<bool, ClientError> {
             self.r.borrow().delete(key)
         }
-        fn scan(&self, after: &[u8], each: &mut dyn FnMut(&[u8], usize) -> bool) -> Result<(), ClientError> {
-            self.r.borrow().scan(after, each)
+        fn scan(&self, from: &[u8], each: &mut dyn FnMut(&[u8], usize) -> bool) -> Result<(), ClientError> {
+            self.r.borrow().scan(from, each)
         }
         fn config(&self) -> Result<u8, ClientError> {
             self.r.borrow().config()

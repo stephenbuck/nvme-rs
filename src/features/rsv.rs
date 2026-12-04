@@ -432,6 +432,12 @@ impl Ssd {
         let write = match sqe.op {
             Op::Write | Op::Trim | Op::Dsm | Op::WriteUncorrectable | Op::WriteZeroes | Op::Copy | Op::ZoneAppend => true,
             Op::Read | Op::Compare | Op::Verify => false,
+            // KV 1.3 Figure 4: Reservation Conflict for Store, Delete (writes) and Retrieve (a read); not Exist or List
+            Op::KvStore | Op::KvDelete => true,
+            Op::KvRetrieve => false,
+            // SLM 1.2 Figure 5: the memory namespace takes reservations; Memory Read reads, the others write
+            Op::MemWrite | Op::MemFill | Op::MemCopy => true,
+            Op::MemRead => false,
             _ => return false,
         };
         self.rsv_conflicts(sqe.qid, sqe.nsid, write)
@@ -629,7 +635,10 @@ impl Ssd {
     pub(crate) async fn do_rsv(&self, id: usize, sqe: &Sqe) -> (Status, u64) {
         let now = crate::time::now_ns();
         let invalid = |s: NvmeStatus| (Status::Other(s), now);
-        if self.ns_io(sqe.nsid).is_none() {
+        // the key-value namespace takes reservations too (KV 1.3 Figure 5); it is outside the namespace table
+        let kv = cfg!(feature = "kv") && sqe.nsid == crate::nvme::NSID_KV && self.ns.kv().is_some()
+            || cfg!(feature = "cs") && sqe.nsid == crate::nvme::NSID_SLM;
+        if self.ns_io(sqe.nsid).is_none() && !kv {
             return invalid(NvmeStatus::INVALID_NAMESPACE);
         }
         let cdw10 = sqe.cdw[10];

@@ -70,8 +70,9 @@ pub trait KvBackend: Sized {
     /// Delete `key`: `Ok(false)` = it was not there, `Ok(true)` = deleted (durable when it returns).
     async fn delete(&self, ssd: &Ssd, key: &[u8]) -> Result<bool, NvmeStatus>;
     async fn exists(&self, ssd: &Ssd, key: &[u8]) -> Result<bool, NvmeStatus>;
-    /// The keys after `after` (all, when it is empty) in ascending byte-string order, until `each` returns `false`.
-    async fn list(&self, ssd: &Ssd, after: &[u8], each: &mut dyn FnMut(&[u8]) -> bool) -> Result<(), NvmeStatus>;
+    /// The keys from `from` on (the key itself first, if it exists; all keys when it is empty) in ascending byte-string order, until
+    /// `each` returns `false`.
+    async fn list(&self, ssd: &Ssd, from: &[u8], each: &mut dyn FnMut(&[u8]) -> bool) -> Result<(), NvmeStatus>;
 
     /// Keys stored, and their bytes + their values' (NUSE).
     fn len(&self) -> usize;
