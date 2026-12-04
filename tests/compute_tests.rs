@@ -1398,3 +1398,34 @@ fn a_backend_fault_fails_the_command_that_met_it() {
         assert!(out.contains("backend window") && out.contains("4 backend faults"), "{out}");
     });
 }
+
+/// The device-defined programs come from one registry (`src/cmdset/cs/device/`): its order is the program index, its length the number
+/// of device-defined slots, and the Program List, Execute and the shell follow it.
+#[test]
+fn device_programs_come_from_the_registry() {
+    use nvme_rs::device::{index_of, REGISTRY};
+    assert_eq!(REGISTRY.len(), CP_DEVICE_PROGRAMS);
+    assert_eq!([DP_CRC32, DP_COUNT_BYTE, DP_FILL, DP_SUM32].map(|i| REGISTRY[i].name), ["crc32", "count", "fill", "sum32"]);
+    for (i, p) in REGISTRY.iter().enumerate() {
+        assert_eq!(index_of(p.name), Some(i));
+        assert!(!p.about.is_empty() && !p.name.contains(' '), "{}", p.name);
+    }
+    assert_eq!(index_of("no-such-program"), None);
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        let list = ssd.cp_program_list().await.unwrap();
+        for (i, slot) in list.iter().enumerate().take(REGISTRY.len()) {
+            assert_eq!(slot.peocc, PEOCC_DEVICE, "slot {i}");
+            ssd.cp_activate(i as u16).await.unwrap();
+        }
+        assert_ne!(list[REGISTRY.len()].peocc, PEOCC_DEVICE, "the downloadable slots follow");
+        ssd.slm_write(0, &[7, 1, 7, 2, 7, 3, 7, 4]).await.unwrap();
+        let sel = RangeSel::Ranges(&[(0, 8)]);
+        assert_eq!(ssd.cp_execute(index_of("count").unwrap() as u16, sel, &[], 7, 0).await, Ok(4));
+        assert_eq!(ssd.cp_execute(index_of("sum32").unwrap() as u16, sel, &[], 0, 0).await, Ok(0x0207_0107 + 0x0407_0307)); // little-endian words
+        let c = ssd.shell_exec("compute").await;
+        for p in REGISTRY {
+            assert!(c.contains(&format!("device-defined {}: {}", p.name, p.about)), "{c}");
+        }
+    });
+}

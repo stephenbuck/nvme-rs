@@ -147,7 +147,10 @@ pub const SLM_SIZE: usize = 256 * 1024;
 /// Program indexes 0 .. CP_MAX_PROGRAMS-1; the first `CP_DEVICE_PROGRAMS` are
 /// device-defined (built in), the rest are downloadable.
 pub const CP_MAX_PROGRAMS: usize = 8;
-pub const CP_DEVICE_PROGRAMS: usize = 4;
+#[cfg(feature = "cs")]
+pub const CP_DEVICE_PROGRAMS: usize = crate::cmdset::cs::device::REGISTRY.len(); // the registry decides (src/cmdset/cs/device/)
+#[cfg(not(feature = "cs"))]
+pub const CP_DEVICE_PROGRAMS: usize = 0;
 /// MAXACT: programs that can be activated at once.
 pub const CP_MAX_ACTIVE: usize = 4;
 /// MAXMEMRS / MAXMEMR: memory range sets, and ranges per set.

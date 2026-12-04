@@ -12,6 +12,8 @@ pub mod compute;
 #[path = "compute_stub.rs"]
 pub mod compute;
 #[cfg(feature = "cs")]
+pub mod device;
+#[cfg(feature = "cs")]
 pub mod runtime;
 #[cfg(feature = "cs")]
 pub mod slm;

@@ -1488,16 +1488,12 @@ impl Ssd {
         h.as_bytes().as_chunks::<2>().0.iter().map(|c| core::str::from_utf8(c).ok().and_then(|x| u8::from_str_radix(x, 16).ok())).collect()
     }
 
-    /// A program given as a number or the name of a device-defined one.
+    /// A program given as a number or the name of a device-defined one (the registry, `src/cmdset/cs/device/`).
     #[cfg(all(feature = "cs", feature = "host"))]
     fn cs_prog(s: &str) -> Option<u16> {
-        use crate::cs::compute::*;
-        match s {
-            "crc32" => Some(DP_CRC32 as u16),
-            "count" => Some(DP_COUNT_BYTE as u16),
-            "fill" => Some(DP_FILL as u16),
-            "sum32" => Some(DP_SUM32 as u16),
-            _ => num(s).and_then(|n| u16::try_from(n).ok()),
+        match crate::cs::device::index_of(s) {
+            Some(i) => u16::try_from(i).ok(),
+            None => num(s).and_then(|n| u16::try_from(n).ok()),
         }
     }
 
@@ -4962,8 +4958,12 @@ impl Ssd {
         w!(o, "engine: {}\n", crate::cs::compute::ENGINE_BACKEND);
         w!(o, "programs (index: kind, state):\n");
         for (i, p) in cs.programs.borrow().iter().enumerate() {
-            let kind = if i < CP_DEVICE_PROGRAMS { "device-defined" } else { "downloadable" };
-            if p.peocc == 0 && i >= CP_DEVICE_PROGRAMS {
+            if let Some(d) = crate::cs::device::REGISTRY.get(i) {
+                w!(o, "  {i}: device-defined {}: {}{}\n", d.name, d.about, if p.active { " (active)" } else { "" });
+                continue;
+            }
+            let kind = "downloadable";
+            if p.peocc == 0 {
                 w!(o, "  {i}: {kind}, empty\n");
             } else {
                 w!(o, "  {i}: {kind}, type {:#04x}, {} B, {}{}\n", p.ptype, p.psize, if p.active { "active" } else { "inactive" }, if p.running > 0 { ", running" } else { "" });

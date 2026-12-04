@@ -58,7 +58,13 @@ types, sizes, buffer, then state (in use, not activated, ...).
   `0` CRC-32 (IEEE) of the mapped bytes, `1` count of bytes equal to CPARAM1,
   `2` fill the ranges with the byte CPARAM1 (returns the byte count), `3` sum of
   the little-endian dwords (64-bit accumulator).
-* **4..7 are downloadable**: type **01h = eBPF** (`docs/EBPF.md`, feature `cs-ebpf`) and type **F0h = WebAssembly** (vendor specific; `docs/WASM.md`, feature `cs-wasm`: wasmi, with a WASI subset).
+* **The device-defined programs are a registry** (`src/cmdset/cs/device/`): one module per program, each exporting a `DeviceProgram`
+  (`name`, `about`, `run(mem, args) -> Result<u64, SlmFault>`), listed in `device::REGISTRY`, whose order is the program index and whose
+  length is `CP_DEVICE_PROGRAMS`.  To add a built-in function: write its module (it gets a `DeviceMem`, the Execute's ranges end to end:
+  byte access through `Mem`, `for_each_piece`, `fill`; and `DeviceArgs`: CPARAM1, CPARAM2, the program data) and append it to the registry.
+  The Program List, Execute, the shell (`compute`, a program named by its `name`) and the downloadable slots after them follow.  Append
+  only: an index is what hosts call a program by (`DP_*` are checked against the registry at compile time).
+* **4..7 are downloadable** (with the four built-ins above; the slots after the registry): type **01h = eBPF** (`docs/EBPF.md`, feature `cs-ebpf`) and type **F0h = WebAssembly** (vendor specific; `docs/WASM.md`, feature `cs-wasm`: wasmi, with a WASI subset).
   Images are verified when the last piece arrives (opcodes, registers, jump
   targets, helpers); a bad image is rejected with Invalid Program Data and the
   index is empty again.  On entry R1 points at the context: memory pointer and

@@ -7,8 +7,8 @@
 //!   NSID 3  Memory namespace (SLM)   SLM_SIZE bytes     (Subsystem Local Memory CS)
 //! ```
 //! Programs work on *memory ranges* of the SLM namespace.  A program is either
-//! **device-defined** (indexes `0..CP_DEVICE_PROGRAMS`, built in: CRC-32, count
-//! byte, fill, sum of words) or **downloadable** (indexes above; type 01h, an
+//! **device-defined** (indexes `0..CP_DEVICE_PROGRAMS`, built in: the registry of
+//! `device/`, one module per program: CRC-32, count byte, fill, sum of words) or **downloadable** (indexes above; type 01h, an
 //! eBPF image, see `ebpf.rs`, feature `cs-ebpf`).  Life cycle: Load Program (in pieces) ->
 //! Program Activation Management (activate) -> Execute Program (any number of
 //! times, on a Memory Range Set created with Memory Range Set Management, or on
@@ -39,8 +39,9 @@ use crate::nvme::*;
 use crate::system::Ssd;
 use crate::time::now_ns;
 use crate::types::*;
+use super::device::DeviceMem;
 use super::runtime::RunFault;
-use super::slm::{SlmBackend, SlmFault, SlmMemory, SlmState, SLM_COPY_FORMATS};
+use super::slm::{SlmFault, SlmState, SLM_COPY_FORMATS};
 
 /// The memory a program sees: byte addressable, offsets from 0.
 pub trait Mem {
@@ -63,12 +64,16 @@ pub const PEOCC_EMPTY: u8 = 0;
 pub const PEOCC_DOWNLOADABLE: u8 = 1;
 pub const PEOCC_DEVICE: u8 = 2;
 
-// Device-defined programs (program index = number)
+// Device-defined programs: their indexes in the registry (`device::REGISTRY`), checked against it
 pub const DP_CRC32: usize = 0;
 pub const DP_COUNT_BYTE: usize = 1;
 pub const DP_FILL: usize = 2;
 pub const DP_SUM32: usize = 3;
-const _: () = assert!(CP_DEVICE_PROGRAMS == 4 && CP_DEVICE_PROGRAMS < CP_MAX_PROGRAMS);
+const _: () = assert!(
+    super::device::is_at(DP_CRC32, "crc32") && super::device::is_at(DP_COUNT_BYTE, "count") && super::device::is_at(DP_FILL, "fill") && super::device::is_at(DP_SUM32, "sum32"),
+    "the DP_* indexes and the device program registry disagree"
+);
+const _: () = assert!(CP_DEVICE_PROGRAMS < CP_MAX_PROGRAMS, "the device programs leave no downloadable slot");
 
 /// Bytes of one Memory Range descriptor.
 pub const MRD_LEN: usize = 32;
@@ -316,91 +321,13 @@ fn check_ranges(rs: &[MemRange], slm: &SlmState) -> Result<(), NvmeStatus> {
     Ok(())
 }
 
-/// The memory a program sees: the ranges concatenated, addressed from 0.  Every byte goes through the SLM backend.
-struct RangeMem<'a> {
-    slm: &'a mut SlmBackend,
-    ranges: &'a [MemRange],
-    total: u64,
-}
-
-impl<'a> RangeMem<'a> {
-    fn new(slm: &'a mut SlmBackend, ranges: &'a [MemRange]) -> Self {
-        let total = ranges.iter().map(|r| u64::from(r.len)).sum();
-        RangeMem { slm, ranges, total }
-    }
-    fn locate(&self, off: u64) -> Option<usize> {
-        let mut base = 0u64;
-        for r in self.ranges {
-            if off < base + u64::from(r.len) {
-                return Some((r.sb + (off - base)) as usize);
-            }
-            base += u64::from(r.len);
-        }
-        None
-    }
-    /// `f` on the bytes of the ranges in order, a piece at a time (each piece a multiple of 4 bytes: the ranges are).
-    fn for_each_piece(&self, mut f: impl FnMut(&[u8])) -> Result<(), SlmFault> {
-        let mut buf = [0u8; 256];
-        for r in self.ranges {
-            let (mut at, end) = (r.sb as usize, (r.sb + u64::from(r.len)) as usize);
-            while at < end {
-                let n = (end - at).min(buf.len());
-                self.slm.read(at, &mut buf[..n])?;
-                f(&buf[..n]);
-                at += n;
-            }
-        }
-        Ok(())
-    }
-}
-
-impl Mem for RangeMem<'_> {
-    fn len(&self) -> u64 {
-        self.total
-    }
-    fn load(&self, off: u64) -> Option<u8> {
-        let i = self.locate(off)?;
-        let mut b = [0u8];
-        self.slm.read(i, &mut b).ok()?; // a backend fault is a failed access, as out of bounds is
-        Some(b[0])
-    }
-    fn store(&mut self, off: u64, v: u8) -> bool {
-        self.locate(off).is_some_and(|i| self.slm.write(i, &[v]).is_ok())
-    }
-}
-
-/// Run a device-defined program: `(return value or the memory's fault, steps)`.
-fn run_builtin(pind: usize, mem: &mut RangeMem, p1: u64) -> (Result<u64, RunFault>, u64) {
-    let steps = mem.total / 4 + 8;
-    let value = match pind {
-        DP_CRC32 => {
-            // CRC-32 (IEEE 802.3, reflected, init FFFFFFFFh, final xor FFFFFFFFh)
-            let mut crc = !0u32;
-            mem.for_each_piece(|p| {
-                for &b in p {
-                    crc ^= u32::from(b);
-                    for _ in 0..8 {
-                        crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
-                    }
-                }
-            })
-            .map(|()| u64::from(!crc))
-        }
-        DP_COUNT_BYTE => {
-            let mut n = 0u64;
-            mem.for_each_piece(|p| n += p.iter().filter(|&&b| b == p1 as u8).count() as u64).map(|()| n)
-        }
-        DP_FILL => mem.ranges.iter().try_for_each(|r| mem.slm.fill(r.sb as usize, r.len as usize, [p1 as u8; 4])).map(|()| mem.total),
-        DP_SUM32 => {
-            let mut sum = 0u64;
-            mem.for_each_piece(|p| {
-                for w in p.as_chunks::<4>().0 {
-                    sum = sum.wrapping_add(u64::from(u32::from_le_bytes(*w)));
-                }
-            })
-            .map(|()| sum)
-        }
-        _ => Ok(0),
+/// Run device-defined program `pind` (the registry entry, `device.rs`): `(return value or the memory's fault, steps)`.  The steps are an
+/// estimate from the memory size: a built-in program runs to completion.
+fn run_builtin(pind: usize, mem: &mut DeviceMem<'_>, args: &super::device::DeviceArgs<'_>) -> (Result<u64, RunFault>, u64) {
+    let steps = mem.len() / 4 + 8;
+    let value = match super::device::REGISTRY.get(pind) {
+        Some(p) => (p.run)(mem, args),
+        None => Ok(0),
     };
     (value.map_err(|SlmFault| RunFault::MemoryFault), steps)
 }
@@ -1046,9 +973,9 @@ impl Ssd {
         let (outcome, steps): (Result<u64, Option<super::runtime::RunFault>>, u64) = {
             let progs = self.nvme.cs.programs.borrow();
             let mut slm = self.nvme.cs.slm.mem.borrow_mut();
-            let mut mem = RangeMem::new(&mut slm, &ranges);
+            let mut mem = DeviceMem::new(&mut slm, &ranges);
             if pind < CP_DEVICE_PROGRAMS {
-                let (v, steps) = run_builtin(pind, &mut mem, p1);
+                let (v, steps) = run_builtin(pind, &mut mem, &super::device::DeviceArgs { p1, p2, pdata });
                 (v.map_err(Some), steps)
             } else {
                 let ctx = super::runtime::ExecCtx { pdata, p1, p2, time_ns: now_ns(), max_steps: CP_MAX_STEPS };
