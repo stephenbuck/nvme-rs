@@ -29,7 +29,7 @@ Unsupported Requests.  CMSE does not gate them (as for the CMB).  `pmr_write` / 
 * **Write barrier** (PMRWBM = 2): *a memory read of any PMR location* makes every earlier write persistent; `pmr_flush()` and the shell's `pmr flush` do the same.
 * By default (`pmr_set_lossy(false)`) every write is durable at once, so a power cut loses nothing.
 * With `pmr_set_lossy(true)` the region keeps an undo log of writes since the last barrier (`UNDO_MAX` = 256 entries of up to `UNDO_BYTES` = 64 old bytes each, in a ring allocated with the region: a lossy write allocates nothing; a longer `pmr_write` takes one entry per 64 bytes).  A **power loss** rolls them back, newest first:
-  `Ssd::power_cycle`, and an abrupt NSSR (the shell's `pf`).  A controller reset alone does not.  When the log is full the oldest write becomes durable (as if
+  `Ssd::power_cycle`, and an abrupt NSSR (the shell's `powerfail nssr confirm`).  A controller reset alone does not.  When the log is full the oldest write becomes durable (as if
   an elasticity buffer had overflowed).  Turning the option off makes the pending writes durable.
 * `pmr_stats()`: BAR reads and writes, barriers that made something durable, writes and bytes lost, backing errors.
 

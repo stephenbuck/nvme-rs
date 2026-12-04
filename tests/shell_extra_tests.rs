@@ -189,8 +189,8 @@ fn tab_completes_feature_names_and_namespace_ids() {
             Ok(())
         }
     }
-    // `getfeat vol<Tab>` becomes `getfeat volatile-wc `, `read <Tab>` offers the namespace ids (only 1 is attached: it completes to `read 1 `), then the line runs
-    let mut io = Io(b"getfeat vol\t\r read \t0 1\r".to_vec(), Vec::new());
+    // `features get vol<Tab>` becomes `features get volatile-wc `, `read <Tab>` offers the namespace ids (only 1 is attached: it completes to `read 1 `), then the line runs
+    let mut io = Io(b"features get vol\t\r read \t0 1\r".to_vec(), Vec::new());
     run(&ssd, async { ssd.shell_run(&mut io).await.unwrap() });
     let out = String::from_utf8_lossy(&io.1).to_string();
     assert!(out.contains("atile-wc"), "feature name completed:\n{out}");

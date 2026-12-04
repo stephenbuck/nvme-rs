@@ -189,7 +189,7 @@ Removing the box needs a generic (non-`dyn`) media type or a per-worker future s
 | Parked Execute list (`Vec<Parked>`) | grows only on the first pushes; `Vec::remove` keeps the capacity |
 | PMR BAR read, durable BAR write | 0 |
 | PMR BAR write in lossy mode | 0: the undo log is a ring of `UNDO_MAX` entries of `UNDO_BYTES` bytes, allocated once with the region (a write longer than `UNDO_BYTES` takes one entry per chunk) |
-| New shell commands (`lba`, `blocks`, `otp`, `rot`, `zrwa`, `streams`, `opal`, `ns wp`, `pi`, `snap`, `diff`, `watch`) | 0 in the firmware; `virt` and `topology` allocate one host-side row list |
+| New shell commands (`lba`, `blocks`, `otp`, `rot`, `zones zrwa`, `streams`, `opal`, `ns wp`, `pi`, `snap`, `diff`, `watch`) | 0 in the firmware; `virt` and `topology` allocate one host-side row list |
 
 The harness's "firmware" attribution matches on task names that also appear in the `Join` type names, so a host helper polled inside the firmware future can be counted; the `ALLOC_BT=1` environment variable prints where each allocation comes from.  Check any non-zero row that way before acting on it.
 

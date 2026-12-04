@@ -221,7 +221,7 @@ fn the_newer_shell_commands() {
     let ssd = Ssd::new();
     let rows = run_rows(&ssd, async {
         let mut rows = Vec::new();
-        for c in ["lba 1 7", "blocks", "crypto otp", "crypto rot", "zrwa", "streams", "crypto opal", "crypto", "crypto keys", "nswp", "pi", "virt", "snap", "diff", "topology", "watch 2 1 echo hi"] {
+        for c in ["lba 1 7", "blocks", "crypto otp", "crypto rot", "zones zrwa", "streams", "crypto opal", "crypto", "crypto keys", "nswp", "pi", "virt", "snap", "diff", "topology", "watch 2 1 echo hi"] {
             let _ = ssd.shell_exec(c).await; // warm up
             m!(rows, c, ssd.shell_exec(c));
         }

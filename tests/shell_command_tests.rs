@@ -67,11 +67,11 @@ fn inspection_commands() {
         let n = ssd.shell_exec("identify ns 1").await;
         assert!(n.contains("NSZE") && n.contains("LBAF0"), "{n}");
         assert!(ssd.shell_exec("identify list").await.contains("active namespaces: 1 (NVM)"));
-        let f = ssd.shell_exec("getfeat kato").await;
+        let f = ssd.shell_exec("features get kato").await;
         assert!(f.contains("kato"), "{f}");
-        assert!(ssd.shell_exec("setfeat kato 12400").await.contains(": Success"));
-        assert!(ssd.shell_exec("getfeat 0x0f").await.contains("12400"));
-        assert!(ssd.shell_exec("getfeat zzz").await.contains("usage"));
+        assert!(ssd.shell_exec("features set kato 12400").await.contains(": Success"));
+        assert!(ssd.shell_exec("features get 0x0f").await.contains("12400"));
+        assert!(ssd.shell_exec("features get zzz").await.contains("usage"));
         assert!(ssd.shell_exec("log 2").await.contains("critical warning"), "decoded");
         assert!(ssd.shell_exec("log 3").await.contains("slot"));
         assert!(ssd.shell_exec("log 1").await.contains("errors in total"));
@@ -181,7 +181,8 @@ fn faults_latency_and_wear() {
         let s = ssd.shell_exec("scrub 16").await;
         assert!(s.contains("scrubbed") && s.contains("uncorrectable"), "{s}");
         assert!(ssd.shell_exec("scrub reset").await.contains("LBA 0"));
-        assert!(ssd.shell_exec("pf").await.contains("usage"));
+        assert!(ssd.shell_exec("powerfail nssr").await.contains("usage: powerfail nssr confirm"));
+        assert!(!ssd.shell_exec("help").await.contains("\n  pf "), "pf is folded into powerfail");
         assert!(ssd.shell_exec("selftest nope").await.contains("usage"));
     });
 }

@@ -1,4 +1,4 @@
-//! The shell's probing commands: `die`, `nand`, `heap`, `diff <x> <y>`, `zones changed|die`, `opal locks`, `compute queue`.
+//! The shell's probing commands: `die`, `nand`, `mem` (heap part), `diff <x> <y>`, `zones changed|die`, `opal locks`, `compute queue`.
 //!
 //! Run:  cargo test --release --features sim,shell --test shell_probe_tests
 
@@ -32,16 +32,16 @@ fn nand_reports_the_flash() {
 fn heap_counts_with_the_counting_allocator() {
     let ssd = Ssd::new();
     run(&ssd, async {
-        let h = ssd.shell_exec("heap").await;
+        let h = ssd.shell_exec("mem").await;
         assert!(h.contains("allocations") && h.contains("peak"), "{h}");
-        ssd.shell_exec("heap mark").await;
+        ssd.shell_exec("mem mark").await;
         let keep: Vec<Vec<u8>> = (0..10).map(|i| vec![i as u8; 100]).collect();
-        let h = ssd.shell_exec("heap").await;
-        let since: usize = h.split("`heap mark`: ").nth(1).unwrap().trim().parse().unwrap();
+        let h = ssd.shell_exec("mem").await;
+        let since: usize = h.split("`mem mark`: ").nth(1).unwrap().trim().parse().unwrap();
         assert!(since >= 10, "{h}");
         drop(keep);
-        assert!(ssd.shell_exec("heap reset").await.contains("peak"));
-        assert!(ssd.shell_exec("heap nonsense").await.contains("usage"));
+        assert!(ssd.shell_exec("mem reset").await.contains("peak"));
+        assert!(ssd.shell_exec("mem nonsense").await.contains("usage"));
     });
 }
 

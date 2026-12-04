@@ -1,4 +1,4 @@
-//! The inspection commands added to the shell: `lba`, `blocks`, `otp`, `rot`, `zrwa`, `streams`, `opal`, `nswp`, `pi`, `virt`, `snap` / `diff`, `watch`,
+//! The inspection commands added to the shell: `lba`, `blocks`, `otp`, `rot`, `zones zrwa`, `streams`, `opal`, `nswp`, `pi`, `virt`, `snap` / `diff`, `watch`,
 //! and the `ns create` options.
 //!
 //! Run:  cargo test --release --features sim,shell --test shell_more_tests
@@ -89,7 +89,7 @@ fn nswp_pi_opal_virt_and_streams_views() {
         assert!(ssd.shell_exec("virt").await.to_string().contains("secondary 1"));
         #[cfg(feature = "streams")]
         assert!(ssd.shell_exec("streams").await.to_string().contains("Streams: disabled"));
-        assert!(ssd.shell_exec("zrwa").await.to_string().contains("no zone has"));
+        assert!(ssd.shell_exec("zones zrwa").await.to_string().contains("no zone has"));
     });
 }
 

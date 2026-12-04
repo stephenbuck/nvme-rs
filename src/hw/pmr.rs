@@ -19,7 +19,7 @@
 //! here **a memory read of any PMR location** (a read is ordered behind all earlier writes and the controller makes them durable before it
 //! answers; [`Ssd::pmr_flush`] does the same).  By default writes are durable at once, so a power cut loses nothing.  With
 //! [`Ssd::pmr_set_lossy`] the model keeps an undo log of the writes that were not yet made persistent, and a power loss ([`Ssd::power_cycle`] or an
-//! abrupt `NSSR`, the shell's `pf`) rolls them back (the log holds [`UNDO_MAX`] writes; older ones are made durable, as an elasticity buffer that
+//! abrupt `NSSR`, the shell's `powerfail nssr confirm`) rolls them back (the log holds [`UNDO_MAX`] writes; older ones are made durable, as an elasticity buffer that
 //! overflowed would).  A controller reset alone loses nothing.
 //!
 //! **Backing.**  [`PmrBacking`] is where the durable bytes are kept outside the process (`hw/file_pmr.rs`: a file, `pmr.img` in a drive directory).  It is
