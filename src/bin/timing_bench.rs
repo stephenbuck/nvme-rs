@@ -5,7 +5,7 @@
 //! 1. Simulated workloads on the virtual clock: the speed the model reports (virtual IOPS), what the run really took (wall IOPS),
 //!    and the simulator's work per command (timer registrations, clock jumps, root polls; `sim::stats()`).
 //! 2. NVMe/TCP over loopback at queue depth 1: a blocking socket client against the target on `sim::run_realtime` (as
-//!    `nvmf-server` runs it), on the RAM disk `nvmf-server` uses and on the NAND model.  Real latency p50 / p99 and IOPS.
+//!    `nvmf-server` runs it), on the NAND model.  Real latency p50 / p99 and IOPS.
 //!
 //! Prints a Markdown table per part.
 
@@ -139,7 +139,7 @@ fn network() {
     println!("## NVMe/TCP over loopback, QD1 4 KiB, real time\n");
     println!("| media | op | p50 us | p99 us | IOPS |");
     println!("|---|---|---:|---:|---:|");
-    for (name, ssd) in [("RAM disk (nvmf-server)", Ssd::new_ram()), ("NAND model", Ssd::new())] {
+    for (name, ssd) in [("NAND model", Ssd::new())] {
         let r = tcp_qd1(ssd, 2_000);
         for (op, (p50, p99, iops)) in ["write", "read"].iter().zip(r) {
             println!("| {name} | {op} | {p50:.0} | {p99:.0} | {iops:.0} |");

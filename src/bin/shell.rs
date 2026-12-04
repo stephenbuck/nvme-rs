@@ -160,27 +160,20 @@ fn main() {
         println!("Emulated SSD shell. 'help' lists commands, Ctrl-D on an empty line exits.");
     }
     let mut dir: Option<String> = None;
-    let mut ram = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--dir" => dir = args.next(),
-            "--ram" => ram = true,
             _ => {
-                eprintln!("usage: shell [--dir DRIVE_DIRECTORY | --ram]");
+                eprintln!("usage: shell [--dir DRIVE_DIRECTORY]");
                 std::process::exit(2);
             }
         }
-    }
-    if ram && dir.is_some() {
-        eprintln!("--ram keeps the data in memory: it cannot be combined with --dir");
-        std::process::exit(2);
     }
     let in_files = dir.is_some();
     #[cfg_attr(not(all(feature = "file-media", feature = "nor-media")), allow(unused_mut))]
     let mut nor = Nor::Ram(SimNor::<4>::new(4 * 1024 * 1024 + 4096 * 8));
     let ssd = match dir {
-        None if ram => Ssd::new_ram(),
         None => Ssd::new(),
         #[cfg(feature = "file-media")]
         Some(d) => {

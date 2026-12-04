@@ -105,12 +105,6 @@ fn kv_and_nand_name_their_backends() {
         assert!(n.starts_with("backend: FTL over simulated NAND (RAM model)\n"), "{n}");
         assert!(n.contains("blocks of"), "{n}");
     });
-    let ram = Ssd::new_ram();
-    run(&ram, async {
-        let n = ram.shell_exec("nand").await;
-        assert!(n.starts_with("backend: RAM disk (no FTL)\n"), "{n}");
-        assert!(!n.contains("ECC"), "no flash, no controller counters: {n}");
-    });
 }
 
 /// `kv bench`: put needs confirm; a put run stores the keys, a get run then finds them all (no misses, no errors), and a get with

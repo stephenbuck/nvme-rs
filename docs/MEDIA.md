@@ -21,12 +21,11 @@ The controller does not hold a `Box<dyn Media>`.  It holds an enum of the media 
 | variant | media | feature |
 |---|---|---|
 | `Model` | `Ftl<Nand>`, the simulated NAND array | always |
-| `Ram` | `RamMedia` | always |
 | `File` | `Ftl<Cached<FileNand>>` (`media::FileFtl`) | `file-media` |
 | `Other` | `Box<dyn Media>`: a media the crate cannot name (a board's flash driver, `Ftl<NandCtl<..>>`, a test wrapper) | always |
 
 `AnyMedia` has the trait's operations as its own methods, so callers need no import and, for the built-in variants, the async ones await the media's own futures with no box.
-`Other` goes through the trait (one boxed future per call).  `From` converts each built-in media (`Ssd::with_media(RamMedia::new(), ..)`); `AnyMedia::other(m)` wraps anything else.
+`Other` goes through the trait (one boxed future per call).  `From` converts each built-in media (`Ssd::with_media(ftl, ..)`); `AnyMedia::other(m)` wraps anything else.
 `AnyMedia` also implements `Media`, so a wrapper can hold one (`tests/media_tests.rs`).
 
 ## Asynchronous interface

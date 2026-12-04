@@ -155,12 +155,6 @@ impl Ssd {
         Self::with_media(crate::media::model(), ver)
     }
 
-    /// First boot of a brand-new drive whose media is a RAM disk (`RamMedia`: no FTL, no flash model; the data is lost over a power cycle).
-    #[must_use]
-    pub fn new_ram() -> Self {
-        Self::with_media(crate::media::ram(), NvmeVersion::default())
-    }
-
     /// First boot of a new drive over the given media (`hw/media.rs`): a real NAND driver, or a wrapper around the model.
     /// The media is assumed to be blank: nothing on it is read back.
     pub fn with_media(media: impl Into<AnyMedia>, ver: NvmeVersion) -> Self {

@@ -40,7 +40,7 @@ check-kv:
     cargo check --release --lib --target thumbv8m.main-none-eabihf --no-default-features --features target-rp2350,kv-redb-mem
     cargo check --release --lib --target thumbv8m.main-none-eabihf --no-default-features --features target-rp2350,kv-nand
 
-# fio-like stress over NVMe/TCP loopback with data verification, no root needed (src/bin/nvmf_stress.rs; e.g. `just stress --nand --seconds 60`)
+# fio-like stress over NVMe/TCP loopback with data verification, no root needed (src/bin/nvmf_stress.rs; e.g. `just stress --seconds 60`)
 stress *args:
     cargo run --release --features sim,tcp --bin nvmf-stress -- {{args}}
 

@@ -4,7 +4,7 @@
 //!       nvme connect -t tcp -a 127.0.0.1 -s 4420 -n nqn.2024-01.org.example:ssd-dma-fw    (see `just fabrics`)
 //!       telnet 127.0.0.1 2323                                                              (the shell: `fabrics`, `tcp conns`, ...)
 //!
-//! The firmware runs on the simulator's clock paced to wall time (`sim::run_realtime`).  The drive is in RAM; with `--dir DIR`
+//! The firmware runs on the simulator's clock paced to wall time (`sim::run_realtime`).  The drive is the simulated NAND, in memory; with `--dir DIR`
 //! (feature `file-media`) it is kept in `DIR`.  The telnet console has NO authentication or encryption: bind it to loopback unless
 //! the network is trusted.
 

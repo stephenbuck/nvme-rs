@@ -36,7 +36,6 @@ pub mod onfi;
 pub mod nandctl;
 pub mod ftl;
 pub mod media;
-pub mod ram_media;
 pub mod nor;
 #[cfg(feature = "nand-async")]
 pub mod nand_async;

@@ -146,7 +146,7 @@ One table (`COMMANDS`) and one dispatcher in `src/console/shell.rs` hold every b
 | `compute prog list\|activate <n\|all>\|deactivate <n\|all>\|unload <n>` | program management |
 | `compute prog load <n> sumbytes` / `ebpf <hex>` | load the built-in eBPF sample (sum of bytes) or a raw eBPF image (inactive until activated) |
 | `compute selftest` | fill local memory with a pattern, run the device programs (and the eBPF sample) and compare with host-computed results |
-| `nand` | the media backend (FTL or RAM disk) and the NAND driver under it (simulated, file image, NOR, flash controller), the geometry, and (when there is NAND) the flash controller counters: page reads, programs, erases, ECC corrected pages and bits, read retries, uncorrectable pages, failed programs and erases, bad blocks (totals; the model keeps no per-die ECC counters or read levels).  Replaces `nandctl` |
+| `nand` | the media backend (the FTL, or another `Media`) and the NAND driver under it (simulated, file image, NOR, flash controller), the geometry, and (when there is NAND) the flash controller counters: page reads, programs, erases, ECC corrected pages and bits, read retries, uncorrectable pages, failed programs and erases, bad blocks (totals; the model keeps no per-die ECC counters or read levels).  Replaces `nandctl` |
 | `heap [mark \| reset]` | allocations, frees, live and peak bytes, allocations since `heap mark`. Needs the global allocator wrapped in `heapstat::Counting`; otherwise it says so |
 | `ctl` | every controller of the subsystem: kind, attached namespaces, ANA state per group; queue counts of this one |
 | `events` | queued asynchronous events (type, info, log page), requests waiting, masked types |

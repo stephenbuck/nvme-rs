@@ -3766,7 +3766,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("run", "<alias>: run an alias"),
     ("more", "<command...>: page long output (interactive sessions)"),
     ("cmp", "<nsid> <lba> <n> <hexbyte|inc|zero>: read and compare with the pattern `write` stores; first mismatch"),
-    ("nand", "the media backend (FTL or RAM disk) and the NAND driver under it, the geometry, and the flash controller's counters (reads, programs, erases, ECC, read retries, failures)"),
+    ("nand", "the media backend (the FTL, or another media) and the NAND driver under it, the geometry, and the flash controller's counters (reads, programs, erases, ECC, read retries, failures)"),
     ("heap", "[mark | reset]: heap allocations, live and peak bytes (needs the counting allocator), allocations since `heap mark`"),
     ("cut", "now | after <n> writes | in <ms> | cancel | status: request a power cut (the owner of the drive power-cycles it)"),
     ("fault", "read <die> [n] | prog <die> [n]: make programs fail / pages unreadable on a die"),

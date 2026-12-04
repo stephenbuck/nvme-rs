@@ -18,8 +18,8 @@ fn short(seed: u64) -> StressCfg {
 }
 
 #[test]
-fn ram_disk_survives_a_verified_mixed_load() {
-    let rep = stress::in_process(Ssd::new_ram(), &short(11)).unwrap_or_else(|e| panic!("{e}"));
+fn nand_model_survives_a_verified_mixed_load() {
+    let rep = stress::in_process(Ssd::new(), &short(11)).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(rep.total_ops(), 4 * 1500);
     assert!(rep.verified_blocks > 1000, "the reads checked data: {}", rep.verified_blocks);
     assert!(rep.ops[1].count > 0 && rep.ops[0].count > 0);

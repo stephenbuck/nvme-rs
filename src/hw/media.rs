@@ -1,10 +1,10 @@
 //! The media interface the controller firmware uses: logical-block read / write / trim, background work, and the counters.
 //!
 //! Everything the controller does with flash goes through [`Media`]; nothing outside `hw/` names `Ftl` or `Nand`.  The implementations are
-//! `Ftl` over a NAND driver and `RamMedia`; a real NAND driver, or a proxy that forwards these calls to another core, implements the same
+//! `Ftl` over a NAND driver; a real NAND driver, or a proxy that forwards these calls to another core, implements the same
 //! trait (docs/MEDIA.md).
 //!
-//! The controller holds the media as an [`AnyMedia`]: an enum of the media this crate provides (the NAND model, the RAM disk, and with
+//! The controller holds the media as an [`AnyMedia`]: an enum of the media this crate provides (the NAND model, and with
 //! `file-media` the file-backed NAND), dispatched statically, plus [`AnyMedia::Other`] for a media the crate cannot name (a board's flash
 //! driver, a test wrapper), dispatched through `dyn Media`.
 //!
@@ -319,12 +319,6 @@ impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
     }
 }
 
-/// A RAM disk of the full logical capacity (`RamMedia`): no FTL, no flash model.
-#[must_use]
-pub fn ram() -> AnyMedia {
-    AnyMedia::Ram(crate::ram_media::RamMedia::new())
-}
-
 /// A new drive on the simulated media (fixed seed, `INITIAL_BAD_BLOCKS` factory bad blocks).  The only place the default
 /// implementation is chosen: to put another driver under the firmware, pass it to `Ssd::with_media`.
 #[must_use]
@@ -341,8 +335,6 @@ pub type FileFtl = Ftl<crate::nand_async::Cached<crate::file_nand::FileNand>>;
 pub enum AnyMedia {
     /// The simulated NAND array under the FTL.
     Model(Ftl<crate::nand::Nand>),
-    /// The RAM disk.
-    Ram(crate::ram_media::RamMedia),
     /// The file-backed NAND under the FTL.
     #[cfg(feature = "file-media")]
     File(FileFtl),
@@ -362,11 +354,6 @@ impl From<Ftl<crate::nand::Nand>> for AnyMedia {
     }
 }
 
-impl From<crate::ram_media::RamMedia> for AnyMedia {
-    fn from(r: crate::ram_media::RamMedia) -> Self {
-        AnyMedia::Ram(r)
-    }
-}
 
 #[cfg(feature = "file-media")]
 impl From<FileFtl> for AnyMedia {
@@ -386,7 +373,6 @@ macro_rules! each {
     ($s:expr, $m:ident => $e:expr) => {
         match $s {
             AnyMedia::Model($m) => $e,
-            AnyMedia::Ram($m) => $e,
             #[cfg(feature = "file-media")]
             AnyMedia::File($m) => $e,
             AnyMedia::Other($m) => $e,
@@ -568,7 +554,6 @@ impl AnyMedia {
     pub fn power_cycle(self) -> AnyMedia {
         match self {
             AnyMedia::Model(f) => AnyMedia::Model(f.power_cycled()),
-            AnyMedia::Ram(r) => Box::new(r).power_cycle(),
             #[cfg(feature = "file-media")]
             AnyMedia::File(f) => AnyMedia::File(f.power_cycled()),
             AnyMedia::Other(b) => b.power_cycle(),

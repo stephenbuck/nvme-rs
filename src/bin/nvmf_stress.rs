@@ -2,13 +2,12 @@
 //!
 //! Run:  cargo run --release --features sim,tcp --bin nvmf-stress -- [options]
 //!
-//! Without `--addr` it starts the target in this process (the RAM disk `nvmf-server` serves, or `--nand` for the NAND model with
-//! its FTL and garbage collection) on loopback; with `--addr HOST:PORT` it drives a target that is already running.
+//! Without `--addr` it starts the target in this process (the NAND model with its FTL and garbage collection, as `nvmf-server` serves
+//! it) on loopback; with `--addr HOST:PORT` it drives a target that is already running.
 //!
 //! Options (defaults in brackets):
 //!   --queues N [4]  --qd N [16]  --max-blocks N [16]  --seconds S [10]  --ops N (per queue) [no limit]  --seed N [1]
 //!   --mix R,W,Z,T   percentages of reads, writes, Write Zeroes and Trims; the rest are Flushes [45,40,5,8]
-//!   --nand          the in-process target on the NAND model instead of the RAM disk
 //!   --addr A        an external target
 //!
 //! Prints a Markdown table; exits 1 on the first failure (data mismatch, error status, protocol error, timeout).
@@ -29,7 +28,7 @@ fn usage(msg: &str) -> ! {
 
 fn main() {
     let mut cfg = StressCfg::default();
-    let (mut addr, mut nand) = (None::<SocketAddr>, false);
+    let mut addr = None::<SocketAddr>;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut val = || args.next().unwrap_or_else(|| usage(&format!("{a} needs a value")));
@@ -49,7 +48,6 @@ fn main() {
                 }
                 (cfg.read_pct, cfg.write_pct, cfg.zeroes_pct, cfg.trim_pct) = (r, w, z, t);
             }
-            "--nand" => nand = true,
             "--addr" => addr = Some(val().parse().unwrap_or_else(|_| usage("--addr: HOST:PORT"))),
             "-h" | "--help" => usage("options"),
             _ => usage(&format!("unknown option {a}")),
@@ -61,7 +59,7 @@ fn main() {
     println!("## nvmf-stress: {} queues x QD {}, 1..={} blocks, mix R/W/Z/T {}/{}/{}/{}, seed {}\n", cfg.queues, cfg.qd, cfg.max_blocks, cfg.read_pct, cfg.write_pct, cfg.zeroes_pct, cfg.trim_pct, cfg.seed);
     let result = match addr {
         Some(a) => stress::run(a, &cfg),
-        None => stress::in_process(if nand { Ssd::new() } else { Ssd::new_ram() }, &cfg),
+        None => stress::in_process(Ssd::new(), &cfg),
     };
     match result {
         Ok(mut rep) => print!("{}", rep.table()),
