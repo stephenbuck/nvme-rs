@@ -6,7 +6,8 @@ only its 16 byte answer comes back to the host.
 
 ```
 just example-csd-wasm                          # the sample text
-just example-csd-wasm "" path/to/some.txt      # your own text (up to 64 KiB); "" keeps the default program
+just example-csd-wasm path/to/some.txt         # your own text (up to 64 KiB)
+just example-csd-wasm some.txt other.wasm      # and another module
 ```
 
 Needs the `wasm32-unknown-unknown` target (the recipe adds it with `rustup` when it is missing).  Without `just`:
@@ -14,7 +15,7 @@ Needs the `wasm32-unknown-unknown` target (the recipe adds it with `rustup` when
 ```
 rustup target add wasm32-unknown-unknown
 cargo build --release --target wasm32-unknown-unknown --manifest-path examples/csd-wasm/program/Cargo.toml
-cargo run --release --example csd-wasm --features sim,cs-wasm
+cargo run --release --example csd-wasm --features sim,cs-wasm -- [program.wasm] [text file]   # "" for the default module
 ```
 
 ## What is here

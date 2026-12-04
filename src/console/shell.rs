@@ -1870,7 +1870,9 @@ impl Ssd {
         if let Some(e) = first_err {
             w!(o, " (first: {})", e.text_in(StatusSet::Compute));
         }
-        w!(o, "\n{} commands/s  {} MB/s  ", ops * 1_000_000_000 / el, kib(ops * len * 1_000_000_000 / el / 1024));
+        // in u128: commands x bytes x 1e9 comes within a factor of 1.4 of u64::MAX at today's limits
+        let mbps = u64::try_from(u128::from(ops) * u128::from(len) * 1_000_000_000 / u128::from(el) / 1024).unwrap_or(u64::MAX);
+        w!(o, "\n{} commands/s  {} MB/s  ", ops * 1_000_000_000 / el, kib(mbps));
         lat.line(o);
     }
 
@@ -1967,12 +1969,20 @@ impl Ssd {
                 let Some(pind) = num(n).and_then(|v| u16::try_from(v).ok()) else { return o.push_str(USAGE) };
                 // the image: hex on the line, or `slm:<off>:<len>`, read from the local memory (a command line is SHELL_LINE_MAX bytes:
                 // a real image is staged there with `slm write`s first)
-                let image_of = async |h: &str| -> Result<alloc::vec::Vec<u8>, &'static str> {
-                    let Some(at) = h.strip_prefix("slm:") else { return Self::cs_hex(h).ok_or("hex: an even number of hex digits\n") };
-                    let Some((Some(off), Some(len))) = at.split_once(':').map(|(a, b)| (num(a), num(b))) else { return Err("slm:<off>:<len>\n") };
+                enum ImageErr {
+                    Usage(&'static str),
+                    Status(NvmeStatus),
+                }
+                let image_of = async |h: &str| -> Result<alloc::vec::Vec<u8>, ImageErr> {
+                    let Some(at) = h.strip_prefix("slm:") else { return Self::cs_hex(h).ok_or(ImageErr::Usage("hex: an even number of hex digits\n")) };
+                    let Some((Some(off), Some(len))) = at.split_once(':').map(|(a, b)| (num(a), num(b))) else { return Err(ImageErr::Usage("slm:<off>:<len>\n")) };
+                    // bounded before any arithmetic: a typed length must neither overflow the rounding below nor truncate on a 32 bit board
+                    let Some(len) = usize::try_from(len).ok().filter(|&l| l <= crate::config::SLM_MAX_XFER) else {
+                        return Err(ImageErr::Usage("slm: <len> is at most the local memory transfer limit\n"));
+                    };
                     // Memory Read moves whole dwords: read up to the next one, keep `len`
-                    let mut b = self.slm_read(off, (len as usize).next_multiple_of(4)).await.map_err(|_| "failed: Memory Read of the image\n")?;
-                    b.truncate(len as usize);
+                    let mut b = self.slm_read(off, len.next_multiple_of(4)).await.map_err(ImageErr::Status)?;
+                    b.truncate(len);
                     Ok(b)
                 };
                 // typed: without cs-ebpf and cs-wasm every arm returns, and nothing else names the type
@@ -1982,13 +1992,15 @@ impl Ssd {
                     #[cfg(feature = "cs-ebpf")]
                     ("ebpf", [h]) => match image_of(h).await {
                         Ok(b) => (PTYPE_EBPF, b),
-                        Err(e) => return o.push_str(e),
+                        Err(ImageErr::Usage(m)) => return o.push_str(m),
+                        Err(ImageErr::Status(e)) => return fail(o, e),
                     },
                     // padded to a multiple of 4 bytes, as Load Program wants (docs/WASM.md)
                     #[cfg(feature = "cs-wasm")]
                     ("wasm", [h]) => match image_of(h).await {
                         Ok(b) => (PTYPE_WASM, crate::wasm::pad_image(&b)),
-                        Err(e) => return o.push_str(e),
+                        Err(ImageErr::Usage(m)) => return o.push_str(m),
+                        Err(ImageErr::Status(e)) => return fail(o, e),
                     },
                     _ => return o.push_str(USAGE),
                 };

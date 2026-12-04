@@ -154,7 +154,14 @@ fn compute_prog_load_takes_a_wasm_module_from_the_line_or_the_local_memory() {
         assert!(r.contains("returned 19"), "1 + 2 + 16 bytes of ranges: {r}");
         // bad sources
         assert!(ssd.shell_exec("compute prog load 6 wasm slm:4096").await.contains("slm:<off>:<len>"));
-        assert!(ssd.shell_exec("compute prog load 6 wasm slm:999999999:4").await.contains("failed"));
+        // the drive's status is named, not lost
+        let r = ssd.shell_exec("compute prog load 6 wasm slm:999999999:4").await;
+        assert!(r.contains("failed: ") && r.contains("SCT"), "{r}");
+        // a typed length is bounded before anything is computed from it: no overflow, no truncation to a small length on 32 bits
+        for len in ["18446744073709551615", "0x100000004", "0x7fffffff"] {
+            let r = ssd.shell_exec(&format!("compute prog load 6 wasm slm:0:{len}")).await;
+            assert!(r.contains("at most the local memory transfer limit"), "{len}: {r}");
+        }
         assert!(ssd.shell_exec("compute prog load 6 wasm abc").await.contains("hex"));
         // garbage is refused by the drive: Invalid Program Data, and nothing loads
         assert!(ssd.shell_exec("slm write 8192 00000000").await.contains("wrote"));

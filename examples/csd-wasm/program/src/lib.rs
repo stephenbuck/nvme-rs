@@ -23,19 +23,23 @@ extern "C" {
     fn trace(v: i64);
 }
 
-/// The text is read through this window, a chunk at a time: the module's own memory need not hold all of it.
+/// The text is read through a window of this size, a chunk at a time: the module's own memory need not hold all of it.
 const CHUNK: usize = 4096;
-static mut BUF: [u8; CHUNK] = [0; CHUNK];
 
 #[no_mangle]
 pub extern "C" fn run(p1: i64, p2: i64) -> i64 {
-    // SAFETY: a WebAssembly instance runs on one thread, and only this function touches BUF.
-    let buf = unsafe { &mut *core::ptr::addr_of_mut!(BUF) };
-    let len = p1.min(unsafe { mem_len() });
+    // on the stack (wasm32's is 1 MiB by default): no `static mut`, no unsafe aliasing to argue about
+    let mut buf = [0u8; CHUNK];
+    // SAFETY (every call to the `nvme` imports below): they are the drive's host functions with exactly these signatures (the
+    // drive refuses to load the module otherwise); each pointer and length handed over lies inside a live local array, and the
+    // drive checks both against this module's memory and the Execute's ranges, failing the command instead of touching anything else.
+    // CPARAM1 is a u64 the drive hands over as i64: one at or above 2^63 is negative here.  Clamp to the ranges either way.
+    let len = p1.clamp(0, unsafe { mem_len() });
     let (mut lines, mut words, mut longest, mut cur) = (0u32, 0u32, 0u32, 0u32);
     let mut off = 0i64;
     while off < len {
         let n = (len - off).min(CHUNK as i64) as usize;
+        // the result needs no check: this runtime faults the whole run on a bad access rather than returning an error
         unsafe { mem_read(off, buf.as_mut_ptr() as i32, n as i32) };
         // a word may continue from one chunk into the next: `cur` carries its length across
         for &b in &buf[..n] {
@@ -59,11 +63,13 @@ pub extern "C" fn run(p1: i64, p2: i64) -> i64 {
         longest = longest.max(cur);
     }
     let mut out = [0u8; 16];
-    for (i, v) in [lines, words, len as u32, longest].into_iter().enumerate() {
+    // `len` is in 0..=mem_len(), and a range list is far below 4 GiB
+    let bytes = u32::try_from(len).unwrap_or(u32::MAX);
+    for (i, v) in [lines, words, bytes, longest].into_iter().enumerate() {
         out[4 * i..4 * i + 4].copy_from_slice(&v.to_le_bytes());
     }
     unsafe {
-        mem_write(p2, out.as_ptr() as i32, 16);
+        mem_write(p2, out.as_ptr() as i32, 16); // as for mem_read: a bad p2 faults the run
         trace(i64::from(lines));
         trace(i64::from(words));
     }
