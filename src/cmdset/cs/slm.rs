@@ -653,11 +653,7 @@ impl Ssd {
     /// The Set Features status.
     #[cfg(feature = "hbs")]
     pub async fn slm_enable_copy_formats(&self) -> Result<(), NvmeStatus> {
-        let h = crate::hbs::HostBehavior { cdfe: self.hbs_get().cdfe | 0x1C, ..self.hbs_get() };
-        match self.hbs_set(&h).await {
-            NvmeStatus::SUCCESS => Ok(()),
-            e => Err(e),
-        }
+        self.hbs_enable_copy_formats().await
     }
 
     /// [`Ssd::slm_copy`] after enabling the copy formats (where Host Behavior Support exists): the shell's copy.

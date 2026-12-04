@@ -38,7 +38,7 @@ impl Ssd {
             Op::MemRead | Op::MemWrite | Op::MemFill | Op::MemCopy if sqe.nsid == NSID_SLM => self.do_slm(id, sqe).await,
             Op::KvStore | Op::KvRetrieve | Op::KvDelete | Op::KvExist | Op::KvList if sqe.nsid == NSID_KV => self.do_kv(id, sqe).await,
             Op::Flush if sqe.nsid == NSID_KV => self.kv_flush().await,
-            Op::Flush if sqe.nsid == NSID_SLM => (Status::Success, 0, 0),
+            Op::Flush if sqe.nsid == NSID_SLM || sqe.nsid == NSID_COMPUTE => (Status::Success, 0, 0), // no effect (SLM 2.1.3, CP 2.2)
             Op::Read | Op::Write | Op::Flush | Op::Trim | Op::ZoneAppend | Op::ZoneSend | Op::ZoneRecv if sqe.nsid == NSID_ZNS => self.do_zns(id, sqe).await,
             _ => fail(NvmeStatus::INVALID_NAMESPACE),
         }

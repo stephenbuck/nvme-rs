@@ -95,7 +95,7 @@ fn discovery() {
         assert_eq!(ssd.identify_csi(CNS_NVM_NAMESPACE, 17, CSI_KV).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
         assert_eq!(ssd.identify_namespace(NSID_KV).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
         // controller side: no KV specific fields
-        assert!(ssd.identify_csi(CNS_NVM_CONTROLLER, 0, CSI_KV).await.unwrap().iter().all(|&b| b == 0));
+        assert_eq!(ssd.identify_csi(CNS_NVM_CONTROLLER, 0, CSI_KV).await.unwrap()[..4], KV_SPEC_VERSION.to_le_bytes(), "VER: KV 1.0");
 
         // Commands Supported and Effects of the KV command set
         let (admin, io) = ssd.commands_effects_csi(CSI_KV).await.unwrap();

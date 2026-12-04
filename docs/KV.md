@@ -104,7 +104,7 @@ backend's work goes through the FTL.  `KV_CAPACITY` shrinks for `size-psram` (25
 
 Flush (00h) on NSID 4 succeeds at once: every Store and Delete is durable when it completes.  Reservations (feature `rsv`) work on NSID 4
 as on the NVM namespaces: Register / Report / Acquire / Release, Reservation Conflict (83h) on Store, Delete and Retrieve (not Exist or
-List), RESCAP in Identify byte 27.  A Set Features of FID 20h is a Set Feature event in the Persistent Event Log (feature `pel`).
+List), RESCAP in Identify byte 27.  The KV Identify Controller (CNS 06h, CSI 01h) reports VER 1.0.0 (`KV_SPEC_VERSION`, KV 1.3 Figure 44).  A Set Features of FID 20h is a Set Feature event in the Persistent Event Log (feature `pel`).
 
 ## Not implemented
 Format In Progress as a visible status (Format holds

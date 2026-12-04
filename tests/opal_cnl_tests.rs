@@ -293,6 +293,7 @@ fn a_cross_namespace_copy_needs_its_source_range_read_unlocked() {
     let ssd = Ssd::new();
     let desc = ssd.host_alloc(4096);
     run(&ssd, async {
+        ssd.hbs_enable_copy_formats().await.unwrap(); // cross-namespace Copy formats need CDFE
         two_namespaces(&ssd).await;
         assert_eq!(put(&ssd, 6, 10, 0x66).await, Status::Success);
         assert_eq!(put(&ssd, 6, 200, 0x62).await, Status::Success);

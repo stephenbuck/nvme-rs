@@ -764,8 +764,9 @@ impl Ssd {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
         let csi = (cmd.cdw11 >> 24) as u8;
-        if csi == CSI_SLM {
-            return (NvmeStatus::INVALID_FIELD, 0); // SLM 1.2 section 4.1.8: Namespace Management does not make memory namespaces
+        if csi == CSI_SLM || csi == CSI_COMPUTE {
+            // SLM 1.2 section 4.1.8, CP 1.2 section 4.1.7: Namespace Management does not make memory or compute namespaces
+            return (NvmeStatus::INVALID_FIELD, 0);
         }
         if csi == CSI_KV && cfg!(feature = "kv") && self.regs.css() != 0 && self.iocs_enabled(CSI_KV) {
             return self.ns_create_kv_cmd(cmd).await;
@@ -959,11 +960,12 @@ impl Ssd {
             return (NvmeStatus::INVALID_NAMESPACE, 0);
         }
         // the compute, SLM and zoned namespaces: with "all", or on their own (bit `ext_bit` set)
-        // memory namespaces are not made or deleted by Namespace Management (SLM 1.2 section 4.1.8): "all" leaves it
-        if cmd.nsid == NSID_SLM {
+        // memory and compute namespaces are not made or deleted by Namespace Management (SLM 1.2 section 4.1.8, CP 1.2 section 4.1.7):
+        // "all" leaves them
+        if cmd.nsid == NSID_SLM || cmd.nsid == NSID_COMPUTE {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
-        let has_ext = |n: u32| n != NSID_SLM && ns_csi(self.nvme.version, n).is_some();
+        let has_ext = |n: u32| n != NSID_SLM && n != NSID_COMPUTE && ns_csi(self.nvme.version, n).is_some();
         let exts: u8 = if cmd.nsid == NSID_ALL {
             EXT_NSIDS.iter().enumerate().filter(|&(_, &n)| has_ext(n) && self.ns.ext_present(n)).fold(0, |m, (b, _)| m | 1 << b)
         } else if let Some(b) = ext_bit(cmd.nsid).filter(|_| has_ext(cmd.nsid)) {

@@ -861,6 +861,7 @@ fn copy_with_the_40_byte_descriptors_of_a_wide_guard_format() {
 fn copy_across_namespaces_inserts_and_strips_the_pi() {
     let ssd = Ssd::with_version(NvmeVersion::V2_1);
     run(&ssd, async {
+        ssd.hbs_enable_copy_formats().await.unwrap(); // cross-namespace Copy formats need CDFE
         // namespace 1 fills the drive: two small ones instead, one without metadata and one with 8 bytes (only PI)
         ssd.ns_delete(NS).await.unwrap();
         let src = ssd.ns_create(1000).await.unwrap();

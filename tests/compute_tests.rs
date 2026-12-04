@@ -1518,5 +1518,10 @@ fn reservations_cover_the_memory_commands() {
             assert_eq!(mem(2, op).await, conflict, "{op:?}");
         }
         assert_eq!(mem(2, Op::Flush).await, Status::Success);
+        // the compute namespace (CP 1.2 Figure 15): Flush has no effect; Execute Program is refused to a host without access
+        assert_eq!(ssd.execute_cmd(2, Op::Flush, NSID_COMPUTE, [0; 16], 0).await.unwrap().status, Status::Success);
+        assert_eq!(ssd.rsv_register(1, NSID_COMPUTE, 0, false, 0, 0, 0x11).await, Status::Success);
+        assert_eq!(ssd.rsv_acquire(1, NSID_COMPUTE, 0, RT_EA, false, 0x11, 0).await, Status::Success);
+        assert_eq!(ssd.execute_cmd(2, Op::Execute, NSID_COMPUTE, [0; 16], 0).await.unwrap().status, conflict);
     });
 }

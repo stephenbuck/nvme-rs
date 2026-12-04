@@ -17,6 +17,7 @@ pub const fn admin_opcode_enabled(op: u8) -> bool {
         OP_FORMAT_NVM => cfg!(feature = "format"),
         OP_FW_DOWNLOAD | OP_FW_COMMIT => cfg!(feature = "firmware"),
         OP_SANITIZE => cfg!(feature = "sanitize"),
+        OP_SANITIZE_NS => cfg!(all(feature = "sanitize", feature = "crypto-erase")),
         OP_DEVICE_SELF_TEST => cfg!(feature = "selftest"),
         crate::directive::OP_DIRECTIVE_SEND | crate::directive::OP_DIRECTIVE_RECEIVE => cfg!(feature = "directives"),
         crate::dbbuf::OP_DBBUF_CONFIG => cfg!(feature = "dbbuf"),

@@ -48,6 +48,18 @@ pub enum Op {
     IoMgmtSend,
 }
 
+impl Op {
+    /// Does this I/O command write user data (for the Sanitize Status log's Namespace Data Erased bit)?
+    #[must_use]
+    pub const fn writes_user_data(self) -> bool {
+        matches!(
+            self,
+            Op::Write | Op::WriteZeroes | Op::WriteUncorrectable | Op::Copy | Op::ZoneAppend | Op::KvStore | Op::KvDelete | Op::MemWrite | Op::MemFill | Op::MemCopy
+                | Op::Execute
+        )
+    }
+}
+
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status {

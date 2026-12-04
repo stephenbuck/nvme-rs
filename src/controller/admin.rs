@@ -378,6 +378,8 @@ pub struct NvmeCtl {
     fmt_shared: Rc<Cell<u32>>,
     #[cfg(feature = "sanitize")]
     san_start: Cell<u64>, // running sanitize: [start, end) in ns (empty = none)
+    /// The last namespace sanitize: (NSID, its CDW10, no user data written to the namespace since).  NSID 0 = none.
+    pub(crate) san_ns: Cell<(u32, u32, bool)>,
     pub(crate) san_end: Cell<u64>,
     /// `NVMe` revision this controller claims (fixed for its lifetime).
     pub version: NvmeVersion,
@@ -510,6 +512,7 @@ impl NvmeCtl {
             fmt_shared: sub.fmt_active.clone(),
             #[cfg(feature = "sanitize")]
             san_start: Cell::new(0),
+            san_ns: Cell::new((0, 0, false)),
             san_end: Cell::new(0),
             version,
             ts: crate::timestamp::TsState::new(),
@@ -756,6 +759,8 @@ impl Ssd {
             OP_NS_ATTACH if self.nvme.version >= NvmeVersion::V2_0 => self.admin_ns_attach(&cmd).await,
             #[cfg(feature = "sanitize")]
             OP_SANITIZE => self.admin_sanitize(&cmd).await,
+            #[cfg(all(feature = "sanitize", feature = "crypto-erase"))]
+            OP_SANITIZE_NS if self.nvme.version >= NvmeVersion::V2_3 => self.admin_sanitize_ns(&cmd).await,
             OP_DEVICE_SELF_TEST => self.admin_selftest(&cmd),
             OP_SECURITY_SEND if cfg!(feature = "tcg") => self.admin_security_send(&cmd).await,
             OP_SECURITY_RECEIVE if cfg!(feature = "tcg") => self.admin_security_receive(&cmd).await,
@@ -786,7 +791,7 @@ impl Ssd {
         if status.is_success() {
             self.pel_admin_after(&cmd, dw0);
         }
-        if status.is_success() && matches!(cmd.opcode, OP_FORMAT_NVM | OP_SANITIZE | OP_NS_MGMT) {
+        if status.is_success() && matches!(cmd.opcode, OP_FORMAT_NVM | OP_SANITIZE | OP_SANITIZE_NS | OP_NS_MGMT) {
             self.migrate_mark_full();
         }
         self.ext_admin_done(&cmd, status);
@@ -984,7 +989,12 @@ impl Ssd {
                     // all zero: private namespace, no reservations / ANA group / NVM set
                 } else if cns == CNS_NVM_CONTROLLER {
                     match csi {
-                        CSI_NVM | CSI_KV => {} // all zero; no KV specific controller fields
+                        // VER (mandatory); the size limits stay 0 (no recommended limit: Verify, Write Zeroes, Write Uncorrectable
+                        // and Dataset Management are bounded only by their own fields), KPIOCAP 0, AOCS 0 (Get LBA Status ATYPE 02h
+                        // is not implemented): NVM Command Set 1.2 Figure 120
+                        CSI_NVM => put_u32(b, 20, NVM_SPEC_VERSION),
+                        // VER (KV 1.3 Figure 39): the key-value command set here is revision 1.0 (1.0e)
+                        CSI_KV => put_u32(b, 0, KV_SPEC_VERSION),
                         CSI_COMPUTE if cfg!(feature = "cs") => crate::compute::write_cs_identify_controller(b),
                         CSI_SLM if cfg!(feature = "cs") => crate::slm::write_slm_identify_controller(b),
                         CSI_ZNS if cfg!(feature = "zns") => crate::zns::write_zns_identify_controller(b),
@@ -1054,7 +1064,10 @@ impl Ssd {
         match have {
             None => return Err(NvmeStatus::INVALID_NAMESPACE),
             Some(c) if c != csi => return Err(NvmeStatus::INVALID_FIELD),
-            Some(CSI_NVM) => self.pi_patch_nvm_identify(b), // LBSTM, PIC, the Extended LBA Formats
+            Some(CSI_NVM) => {
+                self.pi_patch_nvm_identify(b); // LBSTM, PIC, the Extended LBA Formats
+                crate::nvme::write_nvm_csi_ns_hints(b);
+            }
             Some(CSI_SLM) => crate::slm::write_slm_identify_namespace(self.slm_size(), b),
             Some(CSI_KV) => self.kv_identify_ns(b),
             Some(CSI_ZNS) => crate::zns::write_zns_identify_namespace(b),
@@ -1167,7 +1180,14 @@ impl Ssd {
             }
             #[cfg(feature = "sanitize")]
             LID_SANITIZE => {
-                let l = self.sanitize_status();
+                // a specific active NSID asks for that namespace as the sanitization target (2.3+, with Sanitize Namespace)
+                let target = (crate::optional::admin_opcode_enabled(OP_SANITIZE_NS)
+                    && self.nvme.version >= NvmeVersion::V2_3
+                    && cmd.nsid != 0
+                    && cmd.nsid != NSID_ALL
+                    && (self.ns_io(cmd.nsid).is_some() || self.ns_active_csi(cmd.nsid).is_some()))
+                .then_some(cmd.nsid);
+                let l = self.sanitize_status(target);
                 out(&mut |o| write_sanitize_log(&l, o))
             }
             LID_ERROR => out(&mut |o| write_error_log(self.nvme.err_log.borrow().iter().rev().copied(), o)),
@@ -1257,7 +1277,7 @@ impl Ssd {
 
     /// Sanitize Status log: progress is linear in time over the running erase.
     #[cfg(feature = "sanitize")]
-    fn sanitize_status(&self) -> SanitizeLog {
+    fn sanitize_status(&self, target: Option<u32>) -> SanitizeLog {
         let now = now_ns();
         let sm = *self.nvme.smart.borrow();
         let (start, end) = (self.nvme.san_start.get(), self.nvme.san_end.get());
@@ -1272,7 +1292,7 @@ impl Ssd {
         };
         // Estimated block-erase time, in seconds: the least that can be reported (an erase takes no modelled time)
         let tbee = 1;
-        SanitizeLog {
+        let l = SanitizeLog {
             sprog,
             sstat: code | if sm.gde { SSTAT_GDE } else { 0 },
             scdw10: sm.san_cdw10,
@@ -1282,7 +1302,87 @@ impl Ssd {
             toend: SAN_NO_ESTIMATE,
             tbend: SAN_NO_ESTIMATE,
             tcend: SAN_NO_ESTIMATE,
+            mnsoip: 0,
+            stnsid: 0,
+        };
+        if !(cfg!(all(feature = "sanitize", feature = "crypto-erase")) && self.nvme.version >= NvmeVersion::V2_3) {
+            return l;
         }
+        // one namespace sanitize at a time (each finishes before its command completes)
+        let l = SanitizeLog { mnsoip: 1, ..l };
+        let Some(ns) = target else { return l };
+        let (last, cdw10, clean) = self.nvme.san_ns.get();
+        if last == ns {
+            SanitizeLog { sprog: 0xFFFF, sstat: SSTAT_COMPLETED | if clean { SSTAT_NDE } else { 0 }, scdw10: cdw10, stnsid: ns, ..l }
+        } else {
+            SanitizeLog { sstat: l.sstat & !SSTAT_GDE, stnsid: ns, ..l }
+        }
+    }
+
+    /// Sanitize Namespace (Base 2.3 section 5.2.23): Crypto Erase of one namespace, done before the command completes (so MNSOIP is 1
+    /// and no namespace sanitize is ever seen in progress).  NVM namespaces get new media keys and are deallocated; the key-value
+    /// namespace loses every key, the zoned one every zone; the compute namespace loses its downloaded programs (range sets and the
+    /// device programs' activation stay: CP 1.2 section 5.1); the memory namespace is zeroed (SLM 1.2 section 5.1).  Media
+    /// verification is not supported (SANICAP NVERS = 0), so Exit Media Verification State is Invalid Field; a namespace sanitize
+    /// never fails, so Exit Failure Mode succeeds and AUSE has nothing to change.
+    #[cfg(all(feature = "sanitize", feature = "crypto-erase"))]
+    async fn admin_sanitize_ns(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {
+        let nsid = cmd.nsid;
+        let nvm = self.ns_io(nsid);
+        if nsid == 0 || nsid == NSID_ALL || nvm.is_none() && self.ns_active_csi(nsid).is_none() {
+            return (NvmeStatus::INVALID_NAMESPACE, 0);
+        }
+        if self.nvme.sanitize_active() {
+            return (NvmeStatus::SANITIZE_IN_PROGRESS, 0);
+        }
+        match (cmd.cdw10 & 7) as u8 {
+            SANACT_EXIT_FAILURE => return (NvmeStatus::SUCCESS, 0),
+            SANACT_CRYPTO_ERASE => {}
+            _ => return (NvmeStatus::INVALID_FIELD, 0),
+        }
+        #[cfg(feature = "nswp")]
+        if self.nswp_blocks_admin(nsid) {
+            return (NvmeStatus::NAMESPACE_WRITE_PROTECTED, 0);
+        }
+        if self.opal_erase_denied(nsid) {
+            return (NvmeStatus::ACCESS_DENIED, 0);
+        }
+        self.drain_for_erase().await;
+        let r = match (nvm, nsid) {
+            (Some(e), _) => {
+                let slots = self.crypt_ns_slots(nsid);
+                self.crypt_erase(|s| slots.contains(&s));
+                if self.nor_attached() {
+                    let _ = self.nor_sync().await; // the new keys are durable before the command completes
+                }
+                self.fw.unpoison(e.base, e.nsze);
+                let mut ftl = self.ftl.lock().await;
+                for l in e.base..e.base + e.nsze {
+                    ftl.trim(l as u32);
+                }
+                Ok(())
+            }
+            (None, NSID_KV) => self.kv_clear().await,
+            (None, NSID_ZNS) => self.zns_clear().await,
+            #[cfg(feature = "cs")]
+            (None, NSID_COMPUTE) => {
+                self.nvme.cs.erase_programs();
+                Ok(())
+            }
+            #[cfg(feature = "cs")]
+            (None, NSID_SLM) => {
+                self.nvme.cs.erase_slm();
+                Ok(())
+            }
+            _ => Ok(()),
+        };
+        self.nvme.format_busy_clear();
+        if let Err(e) = r {
+            return (e, 0);
+        }
+        self.trace("namespace sanitize (crypto erase)");
+        self.nvme.san_ns.set((nsid, cmd.cdw10, true));
+        (NvmeStatus::SUCCESS, 0)
     }
 
     /// Available spare: share of the reserve blocks (flash beyond what the

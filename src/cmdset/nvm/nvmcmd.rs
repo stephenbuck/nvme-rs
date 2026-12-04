@@ -292,6 +292,11 @@ impl Ssd {
         if !known || nr > COPY_MAX_RANGES {
             return (Status::InvalidField, 0);
         }
+        // formats 2h and 3h name other namespaces: the host enables them in Host Behavior Support (CDFE) first
+        #[cfg(feature = "hbs")]
+        if !self.hbs_copy_format_enabled(desfmt) {
+            return (Status::InvalidField, 0);
+        }
         let (cross, wide) = (matches!(desfmt, COPY_FMT_CROSS_NS | COPY_FMT_CROSS_NS_16B), matches!(desfmt, COPY_FMT_SAME_NS_16B | COPY_FMT_CROSS_NS_16B));
         let dfmt = self.ns_fmt(sqe.nsid);
         // the descriptor's PI fields must fit the destination's PI format

@@ -166,6 +166,7 @@ fn a_cross_namespace_copy_needs_read_access_to_its_source_namespace() {
     let ssd = Ssd::new();
     let desc = ssd.host_alloc(PAGE_SIZE);
     run(&ssd, async {
+        ssd.hbs_enable_copy_formats().await.unwrap(); // cross-namespace Copy formats need CDFE
         // NS 1 shrinks to make room for a second namespace with no reservation
         ssd.ns_delete(NSID).await.unwrap();
         let mut ids = Vec::new();

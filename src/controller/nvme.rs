@@ -47,6 +47,10 @@ pub const OP_FW_COMMIT: u8 = 0x10;
 pub const OP_FW_DOWNLOAD: u8 = 0x11;
 pub const OP_FORMAT_NVM: u8 = 0x80;
 pub const OP_SANITIZE: u8 = 0x84;
+/// Sanitize Namespace (Base 2.3 section 5.2.23): a Crypto Erase of one namespace (features `sanitize` and `crypto-erase`, 2.3+).
+pub const OP_SANITIZE_NS: u8 = 0x8C;
+/// Sanitize Status log SSTAT bit 10: Namespace Data Erased (a namespace sanitization target).
+pub const SSTAT_NDE: u16 = 1 << 10;
 pub const OP_SECURITY_SEND: u8 = 0x81;
 pub const OP_SECURITY_RECEIVE: u8 = 0x82;
 // Computational Programs command set (CSI 04h) admin commands
@@ -73,6 +77,8 @@ pub const NSID_COMPUTE: u32 = 2;
 pub const NSID_SLM: u32 = 3;
 /// Namespace 4 (2.0+): Key Value command set.
 pub const NSID_KV: u32 = 4;
+/// Key Value command set Specification Version Descriptor (KV 1.3 Figure 44): revision 1.0.0, the one implemented.
+pub const KV_SPEC_VERSION: u32 = 0x0001_0000;
 /// Namespace 5 (2.0+): Zoned Namespace command set.
 pub const NSID_ZNS: u32 = 5;
 
@@ -231,7 +237,8 @@ pub const LID_PROGRAM_LIST: u8 = 0x82;
 pub const LID_PROGRAM_TYPES: u8 = 0x83;
 pub const LID_MEMORY_RANGE_SETS: u8 = 0x84;
 /// Host Addressable Namespaces (layout from memory, unverified).
-pub const LID_HOST_ADDRESSABLE_NS: u8 = 0x85;
+/// Host Addressable Namespaces: this drive's own log, not in Computational Programs 1.2, so in the vendor specific range.
+pub const LID_HOST_ADDRESSABLE_NS: u8 = 0xE5;
 
 /// Log pages this controller supports at revision `ver` (reported by LID 00h).
 /// The Supported Log Pages log itself exists from 2.0 on.
@@ -1050,12 +1057,28 @@ pub fn write_identify_controller_fw(ver: NvmeVersion, fr: &[u8], out: &mut [u8])
 
 /// Identify Namespace for a namespace of `nsze` / `ncap` logical blocks with the given NGUID text, written into the
 /// zeroed page `out` (a PRP pool page; there is no heap-allocating variant).  `nuse` = logical blocks holding data.
+/// NVM Command Set Specification Version Descriptor (NVM Command Set 1.2 Figure 121): revision 1.2.0.
+pub const NVM_SPEC_VERSION: u32 = 0x0001_0200;
+
+/// The read and large-deallocate hints of the NVM I/O command set specific Identify Namespace (CNS 05h; NVM Command Set 1.2 Figure
+/// 118), valid by NSFEAT OPTPERF = 11b and OPTRPERF: deallocating a whole erase block is best (NPDGL, NPDAL, not 0's based); reads are
+/// best in single blocks (NPRG, NPRA) and a whole command is the optimal read (NORS; 0's based).
+pub fn write_nvm_csi_ns_hints(b: &mut [u8]) {
+    put_u32(b, 268, PAGES_PER_BLOCK as u32); // NPDGL
+    put_u32(b, 284, PAGES_PER_BLOCK as u32); // NPDAL
+    put_u32(b, 272, 0); // NPRG: 1 block
+    put_u32(b, 276, 0); // NPRA: 1 block
+    put_u32(b, 280, (MAX_XFER_BLOCKS - 1) as u32); // NORS
+}
+
 pub fn write_identify_ns(nsze: u64, ncap: u64, nuse: u64, nguid: &[u8], thin: bool, out: &mut [u8]) {
     let b = &mut out[..4096];
     put_u64(b, 0, nsze); // NSZE
     put_u64(b, 8, ncap); // NCAP
     put_u64(b, 16, nuse); // NUSE
-    b[24] = u8::from(thin) | 0x02 | if cfg!(feature = "errrec") { 0x04 } else { 0 }; // NSFEAT: thin provisioning, NAWUN / NAWUPF / NACWU are valid, DULBE (Error Recovery feature)
+    // NSFEAT bits 5:4 OPTPERF = 11b (NPWG, NPWA, NPDG, NPDA, NOWS here; NPDGL, NPDAL in CNS 05h) and bit 7 OPTRPERF (NPRG, NPRA, NORS in
+    // CNS 05h): NVM Command Set 1.2 Figures 114 and 115
+    b[24] = u8::from(thin) | 0x02 | if cfg!(feature = "errrec") { 0x04 } else { 0 } | 0x30 | 0x80; // NSFEAT: thin provisioning, NAWUN / NAWUPF / NACWU are valid, DULBE (Error Recovery feature)
     put_u16(b, 40, (AWUN_BLOCKS - 1) as u16); // NAWUN
     put_u16(b, 42, (AWUPF_BLOCKS - 1) as u16); // NAWUPF
     if cfg!(all(feature = "fused", feature = "compare")) {
@@ -1070,6 +1093,20 @@ pub fn write_identify_ns(nsze: u64, ncap: u64, nuse: u64, nguid: &[u8], thin: bo
         b[31] = crate::rsv::RESCAP_VALUE; // RESCAP
     }
     put_str(b, 104, 16, nguid); // NGUID (stand-in)
+    // NVM Command Set 1.2 Figure 114.  The logical block is the flash page, so writes and deallocation work in single blocks (0's
+    // based 0); a whole command (MDTS) is the optimal write.  No boundary costs more (NOIOB 0).
+    b[48..64].copy_from_slice(&(u128::from(nsze) * PAGE_SIZE as u128).to_le_bytes()); // NVMCAP, bytes
+    put_u16(b, 64, 0); // NPWG: 1 block
+    put_u16(b, 66, 0); // NPWA: 1 block
+    put_u16(b, 68, 0); // NPDG: 1 block
+    put_u16(b, 70, 0); // NPDA: 1 block
+    put_u16(b, 72, (MAX_XFER_BLOCKS - 1) as u16); // NOWS
+    // Copy limits (the Copy command, 2.0+): blocks per source range and per command, source ranges (0's based)
+    if cfg!(feature = "copy") {
+        put_u16(b, 74, crate::nvmcmd::COPY_MAX_BLOCKS as u16); // MSSRL
+        put_u32(b, 76, crate::nvmcmd::COPY_MAX_BLOCKS as u32); // MCL
+        b[80] = (crate::nvmcmd::COPY_MAX_RANGES - 1) as u8; // MSRC
+    }
     // LBAF0: metadata size 0, LBA data size 2^12, relative performance best
     put_u32(b, 128, 12 << 16);
 }
@@ -1641,6 +1678,9 @@ pub fn write_cmd_effects_csi(ver: NvmeVersion, csi: u8, out: &mut [u8]) -> Optio
             put_u32(b, op as usize * 4, e);
         }
     }
+    if ver >= NvmeVersion::V2_3 && crate::optional::admin_opcode_enabled(OP_SANITIZE_NS) {
+        put_u32(b, OP_SANITIZE_NS as usize * 4, CE_CSUPP | CE_LBCC | ce_cse(1));
+    }
     if ver >= NvmeVersion::V2_0 {
         for (op, e) in NS_ADMIN_EFFECTS {
             if crate::optional::admin_opcode_enabled(op) {
@@ -1799,6 +1839,10 @@ pub struct SanitizeLog {
     pub toend: u32,
     pub tbend: u32,
     pub tcend: u32,
+    /// Maximum Namespace Sanitize Operations In Progress (bytes 43:40; 0 = not reported).
+    pub mnsoip: u32,
+    /// Sanitization Target NSID (bytes 47:44): the namespace the log was read for, or 0.
+    pub stnsid: u32,
 }
 
 impl SanitizeLog {
@@ -1833,6 +1877,8 @@ pub fn write_sanitize_log(l: &SanitizeLog, out: &mut [u8]) -> usize {
     put_u32(b, 20, l.toend);
     put_u32(b, 24, l.tbend);
     put_u32(b, 28, l.tcend);
+    put_u32(b, 40, l.mnsoip);
+    put_u32(b, 44, l.stnsid);
     512
 }
 
@@ -1848,6 +1894,8 @@ pub fn parse_sanitize_log(b: &[u8]) -> SanitizeLog {
         toend: get_u32(b, 20),
         tbend: get_u32(b, 24),
         tcend: get_u32(b, 28),
+        mnsoip: get_u32(b, 40),
+        stnsid: get_u32(b, 44),
     }
 }
 

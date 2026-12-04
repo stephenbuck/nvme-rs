@@ -299,6 +299,7 @@ fn copy_across_namespaces() {
     let hb = ssd.host_alloc(PAGE_SIZE);
     let desc = ssd.host_alloc(PAGE_SIZE);
     run(&ssd, async {
+        ssd.hbs_enable_copy_formats().await.unwrap(); // cross-namespace Copy formats need CDFE
         assert_ne!(ssd.identify_controller().await.unwrap().ocfs & OCFS_FMT2, 0, "format 2 is advertised");
         let ids = carve(&ssd, &[2000, 1000]).await;
         let (p, a) = (ids[0], ids[1]);
@@ -326,6 +327,7 @@ fn copy_across_namespaces_errors() {
     let hb = ssd.host_alloc(PAGE_SIZE);
     let desc = ssd.host_alloc(PAGE_SIZE);
     run(&ssd, async {
+        ssd.hbs_enable_copy_formats().await.unwrap(); // cross-namespace Copy formats need CDFE
         let ids = carve(&ssd, &[2000, 1000]).await;
         let (p, a) = (ids[0], ids[1]);
         let detached = ssd.ns_create(100).await.unwrap();

@@ -720,7 +720,7 @@ fn format_nvm() {
 
         // validation leaves the data alone
         assert_eq!(ssd.admin(AdminCmd::format_nvm(NSID, nvme_rs::pi::LBAF_COUNT as u8, 0)).await.status, NvmeStatus::INVALID_FORMAT);
-        assert_eq!(ssd.admin(AdminCmd::format_nvm(3, 0, 0)).await.status, NvmeStatus::INVALID_NAMESPACE);
+        assert_eq!(ssd.admin(AdminCmd::format_nvm(2, 0, 0)).await.status, NvmeStatus::INVALID_NAMESPACE); // compute: CP 1.2 section 4.1.2
         assert_eq!(ssd.admin(AdminCmd::format_nvm(NSID, 0, 3)).await.status, NvmeStatus::INVALID_FIELD);
         assert_eq!(ssd.identify_namespace(NSID).await.unwrap().nuse, 96);
 
@@ -875,7 +875,7 @@ fn supported_log_pages() {
                 want.push(0xBF); // Changed Zone List
             }
             if cfg!(feature = "cs") {
-                want.push(0x85); // Host Addressable Namespace List
+                want.push(0xE5); // Host Addressable Namespace List (vendor specific range)
             }
             nvme_rs::logpages::for_each_ext_lid(NvmeVersion::V2_4, &mut |l| want.push(l)); // + endurance group, predictable latency, ANA, media units, lockdown, ... (logpages_tests)
             want.sort();
@@ -899,7 +899,7 @@ fn commands_supported_and_effects() {
     run(&ssd, async {
         let (admin, io) = ssd.commands_effects().await.unwrap();
         let ops: Vec<u8> = admin.iter().map(|a| a.0).collect();
-        assert_eq!(ops, vec![0x00, 0x01, 0x02, 0x04, 0x05, 0x06, 0x08, 0x09, 0x0A, 0x0C, 0x0D, 0x10, 0x11, 0x14, 0x15, 0x18, 0x19, 0x1A, 0x1C, 0x1D, 0x1E, 0x24, 0x38, 0x3D, 0x3E, 0x41, 0x42, 0x7C, 0x80, 0x81, 0x82, 0x84, 0x85, 0x86, 0x88, 0x89, 0xC0, 0xC2, 0xC3, 0xC4, 0xC6, 0xC9, 0xCA, 0xCB, 0xCC, 0xCE]);
+        assert_eq!(ops, vec![0x00, 0x01, 0x02, 0x04, 0x05, 0x06, 0x08, 0x09, 0x0A, 0x0C, 0x0D, 0x10, 0x11, 0x14, 0x15, 0x18, 0x19, 0x1A, 0x1C, 0x1D, 0x1E, 0x24, 0x38, 0x3D, 0x3E, 0x41, 0x42, 0x7C, 0x80, 0x81, 0x82, 0x84, 0x85, 0x86, 0x88, 0x89, 0x8C, 0xC0, 0xC2, 0xC3, 0xC4, 0xC6, 0xC9, 0xCA, 0xCB, 0xCC, 0xCE]);
         let eff = |v: &Vec<(u8, u32)>, op: u8| v.iter().find(|e| e.0 == op).unwrap().1;
         assert_ne!(eff(&admin, OP_FORMAT_NVM) & CE_LBCC, 0); // format changes block content
         assert_ne!(eff(&admin, OP_SANITIZE) & CE_LBCC, 0);
@@ -928,9 +928,12 @@ fn sanitize_wire_format() {
         toend: 4,
         tbend: 5,
         tcend: 6,
+        mnsoip: 1,
+        stnsid: 7,
     };
     let b = build_sanitize_log(&l);
     assert_eq!(b.len(), 512);
+    assert_eq!((le_u32(&b, 40), le_u32(&b, 44)), (1, 7)); // MNSOIP, STNSID
     assert_eq!(le_u16(&b, 0), 0x8000); // SPROG
     assert_eq!(le_u16(&b, 2), 0x0102); // SSTAT
     assert_eq!(le_u32(&b, 4), 0x202); // SCDW10
@@ -1412,5 +1415,30 @@ fn identify_is_built_in_a_pool_page_and_returns_it() {
         assert!(!ssd.admin(AdminCmd::identify(0xEE, 0, ssd.host_alloc(4096))).await.status.is_success());
         assert!(ssd.identify_namespace(0x7FFF_FFF0).await.is_err());
         assert_eq!(ssd.prp_pool_free(), free);
+    });
+}
+
+/// NVM Command Set 1.2: Copy limits, granularity hints and NVMCAP in Identify Namespace (Figure 114); the read and large-deallocate
+/// hints in the NVM specific Identify Namespace (Figure 118); VER in the NVM specific Identify Controller (Figure 120).
+#[test]
+fn nvm_identify_reports_copy_limits_granularity_hints_and_version() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        let b = ssd.identify_csi(0x00, NSID, 0).await.unwrap();
+        assert_eq!(b[24] & 0xB0, 0xB0, "NSFEAT: OPTPERF 11b, OPTRPERF");
+        let nsze = le_u64(&b, 0);
+        assert_eq!(u128::from_le_bytes(b[48..64].try_into().unwrap()), u128::from(nsze) * PAGE_SIZE as u128, "NVMCAP");
+        assert_eq!((le_u16(&b, 64), le_u16(&b, 66), le_u16(&b, 68), le_u16(&b, 70)), (0, 0, 0, 0), "NPWG, NPWA, NPDG, NPDA: one block");
+        assert_eq!(le_u16(&b, 72) as usize + 1, MAX_XFER_BLOCKS, "NOWS");
+        if cfg!(feature = "copy") {
+            assert_eq!(u64::from(le_u16(&b, 74)), nvme_rs::nvmcmd::COPY_MAX_BLOCKS, "MSSRL");
+            assert_eq!(u64::from(le_u32(&b, 76)), nvme_rs::nvmcmd::COPY_MAX_BLOCKS, "MCL");
+            assert_eq!(b[80] as usize + 1, nvme_rs::nvmcmd::COPY_MAX_RANGES, "MSRC");
+        }
+        let c = ssd.identify_csi(CNS_NVM_NAMESPACE, NSID, CSI_NVM).await.unwrap();
+        assert_eq!((le_u32(&c, 268), le_u32(&c, 284)) , (PAGES_PER_BLOCK as u32, PAGES_PER_BLOCK as u32), "NPDGL, NPDAL: an erase block");
+        assert_eq!(le_u32(&c, 280) as usize + 1, MAX_XFER_BLOCKS, "NORS");
+        let ctl = ssd.identify_csi(CNS_NVM_CONTROLLER, 0, CSI_NVM).await.unwrap();
+        assert_eq!(le_u32(&ctl, 20), NVM_SPEC_VERSION, "VER");
     });
 }

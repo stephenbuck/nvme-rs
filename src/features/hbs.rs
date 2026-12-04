@@ -155,6 +155,18 @@ impl Ssd {
         HostBehavior::parse(&b).ok_or(NvmeStatus::INVALID_FIELD)
     }
 
+    /// Enable Copy Descriptor Formats 2h, 3h and 4h (CDFE) in Host Behavior Support, keeping the other fields.
+    ///
+    /// # Errors
+    /// The Set Features status.
+    pub async fn hbs_enable_copy_formats(&self) -> Result<(), NvmeStatus> {
+        let h = HostBehavior { cdfe: self.hbs_get().cdfe | 0x1C, ..self.hbs_get() };
+        match self.hbs_set(&h).await {
+            NvmeStatus::SUCCESS => Ok(()),
+            e => Err(e),
+        }
+    }
+
     /// Is Copy Descriptor Format `f` enabled by the host (CDFE)?  Formats 0 and 1 need no enabling.
     #[must_use]
     pub fn hbs_copy_format_enabled(&self, f: u32) -> bool {

@@ -438,6 +438,8 @@ impl Ssd {
             // SLM 1.2 Figure 5: the memory namespace takes reservations; Memory Read reads, the others write
             Op::MemWrite | Op::MemFill | Op::MemCopy => true,
             Op::MemRead => false,
+            // CP 1.2 Figure 15: the compute namespace takes reservations; a program may write
+            Op::Execute => true,
             _ => return false,
         };
         self.rsv_conflicts(sqe.qid, sqe.nsid, write)
@@ -637,7 +639,7 @@ impl Ssd {
         let invalid = |s: NvmeStatus| (Status::Other(s), now);
         // the key-value namespace takes reservations too (KV 1.3 Figure 5); it is outside the namespace table
         let kv = cfg!(feature = "kv") && sqe.nsid == crate::nvme::NSID_KV && self.ns.kv().is_some()
-            || cfg!(feature = "cs") && sqe.nsid == crate::nvme::NSID_SLM;
+            || cfg!(feature = "cs") && matches!(sqe.nsid, crate::nvme::NSID_SLM | crate::nvme::NSID_COMPUTE);
         if self.ns_io(sqe.nsid).is_none() && !kv {
             return invalid(NvmeStatus::INVALID_NAMESPACE);
         }

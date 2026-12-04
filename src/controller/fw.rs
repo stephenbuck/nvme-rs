@@ -500,6 +500,12 @@ impl Ssd {
             return;
         }
 
+        {
+            let (n, c, clean) = self.nvme.san_ns.get();
+            if clean && n == sqe.nsid && sqe.op.writes_user_data() {
+                self.nvme.san_ns.set((n, c, false)); // Namespace Data Erased no longer holds
+            }
+        }
         #[cfg(feature = "rsv")]
         let rsv_mark = self.rsv_mark();
         #[cfg(feature = "rsv")]
@@ -557,7 +563,8 @@ impl Ssd {
         // Flush is one of the key-value namespace's commands too (KV 1.3 Figure 5)
         // and of the memory namespace, where it has no effect (SLM 1.2 section 2.1.3)
         let kv_flush = sqe.op == Op::Flush
-            && (cfg!(feature = "kv") && sqe.nsid == crate::nvme::NSID_KV || cfg!(feature = "cs") && sqe.nsid == crate::nvme::NSID_SLM);
+            && (cfg!(feature = "kv") && sqe.nsid == crate::nvme::NSID_KV
+                || cfg!(feature = "cs") && matches!(sqe.nsid, crate::nvme::NSID_SLM | crate::nvme::NSID_COMPUTE));
         if zoned_io || kv_flush || matches!(sqe.op, Op::Execute | Op::MemRead | Op::MemWrite | Op::MemFill | Op::MemCopy | Op::KvStore | Op::KvRetrieve | Op::KvDelete | Op::KvExist | Op::KvList | Op::ZoneAppend | Op::ZoneSend | Op::ZoneRecv) {
             let (s, t, r) = self.do_ext(id, &sqe).await;
             self.complete_r(&sqe, s, t, r).await;
