@@ -252,9 +252,9 @@ fn copy_limits_and_errors() {
         assert_eq!(ssd.copy(300, &many, desc).await, Status::InvalidField);
         let many: Vec<(u64, u32)> = (0..COPY_MAX_BLOCKS).map(|i| (i % 8, 1)).collect();
         assert_eq!(ssd.copy(300, &many, desc).await, Status::Success);
-        // descriptor format other than 0
+        // a descriptor format this drive does not have (4 is the SLM's byte ranges; 1 and 3 are the 16 byte PI formats')
         let mut c = [0u32; 16];
-        c[12] = 0x100;
+        c[12] = 0x500;
         assert_eq!(ssd.execute_nvm(Op::Copy, NSID, 400, 0, desc, c).await, Status::InvalidField);
         // an unreadable source: nothing is written
         ssd.write_uncorrectable(5, 1).await;
@@ -345,7 +345,7 @@ fn copy_across_namespaces_errors() {
     let ssd = Ssd::with_version(NvmeVersion::V2_0);
     let desc = ssd.host_alloc(PAGE_SIZE);
     run(&ssd, async {
-        assert_eq!(ssd.identify_controller().await.unwrap().ocfs, OCFS_FMT0);
+        assert_eq!(ssd.identify_controller().await.unwrap().ocfs, OCFS_FMT0 | if cfg!(feature = "pi") { OCFS_FMT1 } else { 0 });
         assert_eq!(ssd.copy_across(NSID, 10, &[(NSID, 0, 1)], desc).await, Status::InvalidField);
     });
 }

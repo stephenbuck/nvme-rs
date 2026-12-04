@@ -181,7 +181,7 @@ fn create_validation() {
         assert_eq!(e(ssd.ns_create_raw(&build_ns_create_data(10, 20), 0).await), NvmeStatus::INVALID_FIELD);
         assert_eq!(e(ssd.ns_create_raw(&build_ns_create_data(20, 10), 0).await), NvmeStatus::THIN_PROVISIONING_NOT_SUPPORTED);
         // FLBAS and DPS are checked as Format NVM checks them (tests/pi_tests.rs has the formats with metadata)
-        assert_eq!(e(ssd.ns_create_raw(&mk(&|d| d[26] = 3), 0).await), NvmeStatus::INVALID_FORMAT); // no format 3
+        assert_eq!(e(ssd.ns_create_raw(&mk(&|d| d[26] = nvme_rs::pi::LBAF_COUNT as u8), 0).await), NvmeStatus::INVALID_FORMAT); // no such format
         assert_eq!(e(ssd.ns_create_raw(&mk(&|d| d[26] = 0x20), 0).await), NvmeStatus::INVALID_FORMAT); // format index bits 5:4
         assert_eq!(e(ssd.ns_create_raw(&mk(&|d| d[29] = 1), 0).await), NvmeStatus::INVALID_FORMAT); // PI on a format without metadata
         assert_eq!(e(ssd.ns_create_raw(&mk(&|d| d[29] = 0x10), 0).await), NvmeStatus::INVALID_FORMAT); // DPS reserved bits

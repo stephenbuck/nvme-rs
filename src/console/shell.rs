@@ -2826,14 +2826,20 @@ impl Ssd {
         }
         o.push_str("\n");
         if p.fmt.pi_on() {
-            let (g, app, rf) = crate::pi::get_pi(&p.md[..ms], p.fmt);
-            w!(o, "  PI        type {}, guard {g:04x}", p.fmt.pit);
+            let pi = crate::pi::get_pi(&p.md[..ms], p.fmt);
+            let pif = p.fmt.pif();
+            // hex digits of the guard and of the reference tag in this PI format
+            let (gw, rw) = (match pif { crate::pi::Pif::G16 => 4, crate::pi::Pif::G32 => 8, crate::pi::Pif::G64 => 16 }, pif.ref_bits().div_ceil(4) as usize);
+            w!(o, "  PI        type {}, {:?} guard, guard {:0gw$x}", p.fmt.pit, pif, pi.guard);
             match p.guard {
-                Some(d) if d == g => o.push_str(" (matches the data)"),
-                Some(d) => w!(o, " (the data's is {d:04x}: MISMATCH)"),
+                Some(d) if d == pi.guard => o.push_str(" (matches the data)"),
+                Some(d) => w!(o, " (the data's is {d:0gw$x}: MISMATCH)"),
                 None => {}
             }
-            w!(o, ", application tag {app:04x}, reference tag {rf:08x}{}\n", if app == 0xFFFF { " (checks off)" } else { "" });
+            if pif.sts() > 0 {
+                w!(o, ", storage tag {:04x}", pi.st);
+            }
+            w!(o, ", application tag {:04x}, reference tag {:0rw$x}{}\n", pi.app, pi.rf, if pi.app == 0xFFFF { " (checks off)" } else { "" });
         }
     }
 

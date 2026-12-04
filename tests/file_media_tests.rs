@@ -330,3 +330,25 @@ fn ssd_dump_shows_a_pages_metadata_and_its_protection_information() {
     assert!(j.contains("\"state\":\"programmed\"") && !j.contains("\"metadata\""), "no metadata stored: {j}");
     assert!(dump(&[]).contains("\"with_metadata\":1"));
 }
+
+/// A 64b guard tuple: `ssd-dump flash` decodes it (guard, 48 bit reference tag) and computes the data's CRC-64/NVME to compare.
+#[cfg(all(feature = "rot", feature = "pi"))]
+#[test]
+fn ssd_dump_decodes_the_16_byte_tuples_of_the_wide_guards() {
+    use nvme_rs::pi::{guard_over, host_pi_fmt, Pif};
+    let t = Tmp::new("dump64");
+    {
+        let mut f = FileNand::create(&t.0).unwrap();
+        f.set_md_size(16);
+        f.md_next_program(&host_pi_fmt(3, &page(1), 0x2222, 0, 0x1_0000_0009));
+        assert_eq!(bo(f.program(0, &page(1), oob(5, 1))), NandStatus::Ok);
+        f.sync().unwrap();
+    }
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ssd-dump")).args(["flash", &t.0.to_string_lossy(), "--page", "0"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let j: String = String::from_utf8(out.stdout).unwrap().split_whitespace().collect();
+    let guard = format!("\"{:016x}\"", guard_over(Pif::G64, &[&page(1)]));
+    assert!(j.contains("\"pi_64b\"") && j.contains("\"pi_32b\""), "{j}");
+    assert_eq!(j.matches(&guard).count(), 2, "the stored 64b guard and the data's: {j}");
+    assert!(j.contains("\"reference_tag\":\"000100000009\""), "{j}");
+}

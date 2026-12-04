@@ -6,11 +6,12 @@
 //! | 05h | Compare | host data against media; Compare Failure on mismatch |
 //! | 08h | Write Zeroes | DEAC=1 deallocates, DEAC=0 programs zeroed blocks |
 //! | 0Ch | Verify | reads media (ECC check) without transferring data |
-//! | 19h | Copy (Simple Copy) | source range list (descriptor format 0) to a destination LBA |
+//! | 19h | Copy (Simple Copy) | source range list (descriptor formats 0-3) to a destination LBA |
 //!
-//! Reservations (0Dh / 0Eh / 11h / 15h) live in `rsv.rs` (feature `rsv`).  Not implemented: the Copy limits fields of Identify, PRINFO / end-to-end protection,
-//! Limited Retry / stream hints (accepted and ignored; FUA is honoured for Read, Write, Write Zeroes and Copy, see `Ssd::fua`), fused Compare and Write.  Layouts of
-//! the Copy descriptor are from memory of the specification.
+//! Reservations (0Dh / 0Eh / 11h / 15h) live in `rsv.rs` (feature `rsv`).  End-to-end protection of Compare, Verify, Write Zeroes and Copy is
+//! in `docs/PI.md`.  Not implemented: the Copy limits fields of Identify,
+//! Limited Retry / stream hints (accepted and ignored; FUA is honoured for Read, Write, Write Zeroes and Copy, see `Ssd::fua`), fused Compare and Write.  The Copy descriptor
+//! layouts are from the NVM Command Set Specification 1.1 (figures 39 and 40).
 
 
 use crate::config::*;
@@ -29,6 +30,11 @@ pub const COPY_MAX_RANGES: usize = 128;
 pub const COPY_FMT_SAME_NS: u32 = 0;
 /// Copy descriptor format 2 (NVMe 2.1, cross-namespace copy): a source range with its own source namespace (SNSID, bytes 0-3).
 pub const COPY_FMT_CROSS_NS: u32 = 2;
+/// Copy descriptor format 1 (feature `pi`): format 0 with 40 byte descriptors, whose expected tags fit the 16 byte PI of the 32b and
+/// 64b guard formats (ELBT: an 80 bit storage and reference space at bytes 26-35).
+pub const COPY_FMT_SAME_NS_16B: u32 = 1;
+/// Copy descriptor format 3 (NVMe 2.1 and `pi`): format 2 with the 40 byte descriptors of format 1.
+pub const COPY_FMT_CROSS_NS_16B: u32 = 3;
 
 /// One Dataset Management range as it sits in the data buffer (NVMe 1.4 figure "Dataset Management Range Definition"): 16 bytes,
 /// little endian.  `repr(C)` fixes the field order; the offsets are asserted below.
@@ -147,6 +153,7 @@ impl Ssd {
     }
 
     /// `media_block` into the controller DRAM at `off`, through a bounce page: no borrow of the DRAM is held while the media works.
+    #[cfg_attr(not(feature = "selftest"), allow(dead_code))] // used by the device self-test only
     pub(crate) async fn media_block_dev(&self, lba: u32, now: u64, off: usize) -> Result<u64, Status> {
         let mut page = self.fw.page_take();
         let r = self.media_block(lba, now, &mut page).await;
@@ -172,7 +179,7 @@ impl Ssd {
                 Ok(t) => {
                     ready = ready.max(t);
                     let m = self.mem.borrow();
-                    if let Err(s) = Self::pi_verify_block(i, &m.dev[so..so + PAGE_SIZE], &md, sqe, fmt) {
+                    if let Err(s) = self.pi_verify_block(i, &m.dev[so..so + PAGE_SIZE], &md, sqe, fmt) {
                         status = s; // end-to-end protection check failed
                     }
                 }
@@ -183,11 +190,21 @@ impl Ssd {
         (status, ready)
     }
 
-    /// Compare: the host's data (DMA'd in like a Write) against what a Read would return.
-    /// With extended LBAs the host buffer holds each block's metadata after its data: only the data is compared.
+    /// Compare: the host's data (DMA'd in like a Write) against what a Read would return.  On a namespace with metadata the host's
+    /// metadata (after each block's data with extended LBAs, else at MPTR) is compared too, and with PI both sides are checked as
+    /// PRINFO says (NVM Command Set 5.3.2.4: the host's blocks as a Write's, the stored ones as a Read's; PRACT is not allowed).
     pub(crate) async fn do_compare(&self, id: usize, sqe: &Sqe) -> (Status, u64) {
         let n = sqe.nblocks as usize;
-        let stride = self.ns_fmt(sqe.nsid).stride(sqe.cdw[12]);
+        let fmt = self.ns_fmt(sqe.nsid);
+        let c12 = sqe.cdw[12];
+        if fmt.pi_on() && c12 & crate::pi::PRACT != 0 {
+            return (Status::Other(NvmeStatus::INVALID_PROT_INFO), 0);
+        }
+        let (stride, xms) = (fmt.stride(c12), fmt.xfer_ms(c12));
+        let md_src = match Self::host_md_src(sqe, fmt, n, false) {
+            Ok(s) => s,
+            Err(s) => return (s, 0),
+        };
         let pages = match self.sqe_pages(sqe, n * stride).await {
             Ok(p) => p,
             Err(s) => return (s, 0),
@@ -195,21 +212,50 @@ impl Ssd {
         let descs: DescChain = (0..n)
             .flat_map(|i| pages.descs_in(i * stride, PAGE_SIZE, self.buf_dev(id) + (i * PAGE_SIZE) as u64))
             .collect();
-        if self.dma.transfer(DMA_CH_H2D, &descs).await.is_err() {
+        let mut r = self.dma.transfer(DMA_CH_H2D, &descs).await;
+        if r.is_ok() && xms > 0 {
+            // extended LBAs: each block's metadata into the scratch page, as a Write gathers it
+            let md: DescChain = (0..n).flat_map(|i| pages.descs_in(i * stride + PAGE_SIZE, xms, Self::scratch_dev(id) + (i * xms) as u64)).collect();
+            r = self.dma.transfer(DMA_CH_H2D, &md).await;
+        }
+        if r.is_err() {
             return (Status::DmaError, 0);
         }
         self.ext_phase(sqe, crate::fw::CmdPhase::DataIn);
+        let ms = fmt.ms();
+        let e = crate::pi::expect_of(sqe, fmt);
         let now = now_ns();
         let (mut ready, mut status, mut differ) = (now, Status::Success, false);
         let mut tmp = self.fw.page_take();
         for i in 0..n {
-            match self.media_block(sqe.lba as u32 + i as u32, now, &mut tmp).await {
+            let off = self.buf_off(id) + i * PAGE_SIZE;
+            let mut host_md = [0u8; crate::pi::MD_MAX];
+            self.host_md(id, md_src, fmt, i, &mut host_md);
+            // the host's block first, as a Write would check it
+            if fmt.pi_on() {
+                let m = self.mem.borrow();
+                if let Err(s) = crate::pi::check_block(&m.dev[off..off + PAGE_SIZE], &host_md[..ms], fmt, c12, &e, i as u64) {
+                    drop(m);
+                    self.pi_err_note_abs(sqe, sqe.lba + i as u64);
+                    status = Status::Other(s);
+                    break;
+                }
+            }
+            let mut md = [0u8; crate::pi::MD_MAX];
+            match self.media_block_md(sqe.lba as u32 + i as u32, now, &mut tmp, fmt, &mut md[..ms]).await {
                 Ok(t) => {
                     ready = ready.max(t);
-                    let off = self.buf_off(id) + i * PAGE_SIZE;
+                    if let Err(s) = self.pi_verify_block(i as u64, &tmp, &md, sqe, fmt) {
+                        status = s; // the stored block, as a Read would check it
+                        break;
+                    }
                     differ |= self.mem.borrow().dev[off..off + PAGE_SIZE] != tmp[..];
+                    differ |= md_src.is_some() && host_md[..ms] != md[..ms];
                 }
-                Err(s) => status = s,
+                Err(s) => {
+                    status = s;
+                    break;
+                }
             }
         }
         self.fw.page_give(tmp);
@@ -220,48 +266,53 @@ impl Ssd {
         (status, ready)
     }
 
-    /// Copy.  CDW12 bits 7:0 = number of ranges - 1, 11:8 = descriptor format: [`COPY_FMT_SAME_NS`], or from NVMe 2.1
-    /// [`COPY_FMT_CROSS_NS`], whose ranges each name a source namespace; `sqe.lba` is the destination.  The sources are read first (so
-    /// ranges may overlap the destination), then written.
+    /// Copy.  CDW12 bits 7:0 = number of ranges - 1, 11:8 = descriptor format (DESFMT): [`COPY_FMT_SAME_NS`] / [`COPY_FMT_SAME_NS_16B`]
+    /// (32 / 40 byte descriptors: PI of the 16b guard formats / of the 32b and 64b ones), or from NVMe 2.1 [`COPY_FMT_CROSS_NS`] /
+    /// [`COPY_FMT_CROSS_NS_16B`], whose ranges each name a source namespace; `sqe.lba` is the destination.  The sources are read and
+    /// checked first (so ranges may overlap the destination, and a failed check writes nothing), then written.
+    ///
+    /// Protection information (NVM Command Set 3.3.2.3, 3.3.2.4.2, 5.3.2.5): PRINFOR (CDW12 15:12) and STCR (bit 25) check each source
+    /// block against its range's expected tags (ELBT, ELBAT, ELBATM); PRINFOW (29:26) and STCW (24) handle the write side with the
+    /// command's tags (CDW2, CDW3, CDW14, CDW15).  Between two namespaces with PI the metadata passes through (both PRACT clear: the
+    /// write side checks it) or the PI is replaced (both set); PRACT set on one side only inserts PI (a source without metadata) or
+    /// strips it (a destination without).
     pub(crate) async fn do_copy(&self, id: usize, sqe: &mut Sqe, base: u64, size: u64) -> (Status, u64) {
-        if self.ns_fmt(sqe.nsid).ms() > 0 {
-            return (Status::InvalidField, 0); // Copy does not carry metadata / PI
-        }
-        let nr = (sqe.cdw[12] & 0xFF) as usize + 1;
-        let fmt = (sqe.cdw[12] >> 8) & 0xF;
-        let cross = fmt == COPY_FMT_CROSS_NS && self.nvme.version >= NvmeVersion::V2_1;
-        if (fmt != COPY_FMT_SAME_NS && !cross) || nr > COPY_MAX_RANGES {
+        let c12 = sqe.cdw[12];
+        let nr = (c12 & 0xFF) as usize + 1;
+        let desfmt = (c12 >> 8) & 0xF;
+        let v21 = self.nvme.version >= NvmeVersion::V2_1;
+        let pi = cfg!(feature = "pi");
+        let known = match desfmt {
+            COPY_FMT_SAME_NS => true,
+            COPY_FMT_SAME_NS_16B => pi,
+            COPY_FMT_CROSS_NS => v21,
+            COPY_FMT_CROSS_NS_16B => v21 && pi,
+            _ => false,
+        };
+        if !known || nr > COPY_MAX_RANGES {
             return (Status::InvalidField, 0);
         }
-        let pages = match self.sqe_pages(sqe, nr * 32).await {
+        let (cross, wide) = (matches!(desfmt, COPY_FMT_CROSS_NS | COPY_FMT_CROSS_NS_16B), matches!(desfmt, COPY_FMT_SAME_NS_16B | COPY_FMT_CROSS_NS_16B));
+        let dfmt = self.ns_fmt(sqe.nsid);
+        // the descriptor's PI fields must fit the destination's PI format
+        if dfmt.pi_on() && (dfmt.pi_size() > crate::pi::PI_SIZE) != wide {
+            return (Status::Other(NvmeStatus::INVALID_NAMESPACE), 0);
+        }
+        let dsz = if wide { 40 } else { 32 };
+        let pages = match self.sqe_pages(sqe, nr * dsz).await {
             Ok(p) => p,
             Err(s) => return (s, 0),
         };
-        let d = pages.descs_in(0, nr * 32, self.buf_dev(id));
+        let d = pages.descs_in(0, nr * dsz, self.buf_dev(id));
         if self.dma.transfer(DMA_CH_H2D, &d).await.is_err() {
             return (Status::DmaError, 0);
         }
-        let mut ranges: SmallVec<(u64, u64), COPY_MAX_RANGES> = SmallVec::new();
+        let cx = CopyCtx { id, cross, wide, dfmt, base, size };
         let mut total = 0u64;
-        {
-            let mem = self.mem.borrow();
-            for r in 0..nr {
-                let b = &mem.dev[self.buf_off(id) + r * 32..self.buf_off(id) + r * 32 + 32];
-                let slba = get_u64(b, 8);
-                let nlb = u64::from(get_u16(b, 16)) + 1;
-                let (sbase, ssize) = if cross {
-                    match self.copy_source(sqe, get_u32(b, 0), slba, nlb) {
-                        Ok(e) => e,
-                        Err(s) => return (s, 0),
-                    }
-                } else {
-                    (base, size)
-                };
-                if slba > ssize || nlb > ssize - slba {
-                    return (Status::InvalidField, 0);
-                }
-                total += nlb;
-                ranges.push((sbase + slba, nlb)); // where the range starts in the FTL's LBA space
+        for r in 0..nr {
+            match self.copy_range(sqe, &cx, r) {
+                Ok(src) => total += src.nlb,
+                Err(s) => return (s, 0),
             }
         }
         if total > COPY_MAX_BLOCKS || sqe.lba + total > size {
@@ -270,16 +321,41 @@ impl Ssd {
         sqe.nblocks = total as u32; // for the statistics
         // the staging area is shared by all workers: one copy at a time (the media waits inside `copy_staged` let other tasks run)
         let _gate = self.fw.copy_gate.enter().await;
-        self.copy_staged(sqe, base, &ranges, total).await
+        self.copy_staged(sqe, &cx, nr, total).await
     }
 
-    /// A cross-namespace Copy's source: namespace `snsid` must be an attached NVM namespace with the destination's format, and its range
-    /// readable by this host (Opal read lock, reservation).  Its (base, size) in the FTL's LBA space.
-    fn copy_source(&self, sqe: &Sqe, snsid: u32, slba: u64, nlb: u64) -> Result<(u64, u64), Status> {
-        let Some(e) = self.ns_io(snsid) else { return Err(Status::Other(NvmeStatus::INVALID_NAMESPACE)) };
-        if self.ns_fmt(snsid).lbaf != self.ns_fmt(sqe.nsid).lbaf {
+    /// Source range `r` of a Copy, decoded from its descriptor (in the worker's buffer, where `do_copy` put it) and checked: its
+    /// namespace, bounds and format against the destination's.  Decoded again for each pass instead of kept: no heap.
+    fn copy_range(&self, sqe: &Sqe, cx: &CopyCtx, r: usize) -> Result<CopySrc, Status> {
+        let c12 = sqe.cdw[12];
+        let dsz = if cx.wide { 40 } else { 32 };
+        let mut b = [0u8; 40];
+        b[..dsz].copy_from_slice(&self.mem.borrow().dev[self.buf_off(cx.id) + r * dsz..self.buf_off(cx.id) + (r + 1) * dsz]);
+        let slba = get_u64(&b, 8);
+        let nlb = u64::from(get_u16(&b, 16)) + 1;
+        let snsid = if cx.cross { get_u32(&b, 0) } else { sqe.nsid };
+        let (sbase, ssize) = if cx.cross { self.copy_source(sqe, snsid, slba, nlb)? } else { (cx.base, cx.size) };
+        if slba > ssize || nlb > ssize - slba {
+            return Err(Status::InvalidField);
+        }
+        let sfmt = self.ns_fmt(snsid);
+        if sfmt.pi_on() && (sfmt.pi_size() > crate::pi::PI_SIZE) != cx.wide {
             return Err(Status::Other(NvmeStatus::INCOMPATIBLE_NS_OR_FORMAT));
         }
+        let mode = copy_mode(sfmt, cx.dfmt, c12 & (1 << 15) != 0, c12 & crate::pi::PRACT != 0)?;
+        // the range's expected tags: ELBT (32 bits at 24, or the 80 bit space at 26), ELBAT, ELBATM after it
+        let t = if cx.wide { 26 } else { 24 };
+        let space = if cx.wide { b[t..t + 10].iter().rev().fold(0u128, |a, &x| a << 8 | u128::from(x)) } else { u128::from(get_u32(&b, t)) };
+        let at = t + if cx.wide { 10 } else { 4 };
+        let cdw15 = u32::from(get_u16(&b, at)) | u32::from(get_u16(&b, at + 2)) << 16;
+        let exp = crate::pi::PiExpect::new(sfmt, space, cdw15, c12 & crate::pi::STCR != 0);
+        Ok(CopySrc { nsid: snsid, slba, start: sbase + slba, nlb, fmt: sfmt, mode, exp })
+    }
+
+    /// A cross-namespace Copy's source: namespace `snsid` must be an attached NVM namespace, and its range readable by this host
+    /// (Opal read lock, reservation).  Its (base, size) in the FTL's LBA space.  (Whether its format can be copied is `copy_mode`'s.)
+    fn copy_source(&self, sqe: &Sqe, snsid: u32, slba: u64, nlb: u64) -> Result<(u64, u64), Status> {
+        let Some(e) = self.ns_io(snsid) else { return Err(Status::Other(NvmeStatus::INVALID_NAMESPACE)) };
         if self.opal_read_denied(snsid, slba, nlb) {
             return Err(Status::Other(NvmeStatus::ACCESS_DENIED));
         }
@@ -287,6 +363,8 @@ impl Ssd {
         if self.rsv_read_denied(sqe.qid, snsid) {
             return Err(Status::Other(NvmeStatus::RESERVATION_CONFLICT));
         }
+        #[cfg(not(feature = "rsv"))]
+        let _ = sqe;
         Ok((e.base, e.nsze))
     }
 
@@ -348,21 +426,81 @@ impl Ssd {
     }
 
     /// The read-everything-then-write part of Simple Copy, through the copy staging area (no await: the area is ours).
-    async fn copy_staged(&self, sqe: &Sqe, base: u64, ranges: &[(u64, u64)], total: u64) -> (Status, u64) {
-        // read everything
+    async fn copy_staged(&self, sqe: &Sqe, cx: &CopyCtx, nr: usize, total: u64) -> (Status, u64) {
+        use crate::pi::{check_block, guard_of, set_pi, PiExpect, MD_MAX};
+        let c12 = sqe.cdw[12];
+        let (dfmt, base) = (cx.dfmt, cx.base);
+        // the ranges were checked by `do_copy`: decoding them again cannot fail
+        let src = |r: usize| self.copy_range(sqe, cx, r).unwrap_or_else(|_| unreachable!("range {r} was checked by do_copy"));
+        let sms_max = (0..nr).map(|r| src(r).fmt.ms()).max().unwrap_or(0);
+        let dms = dfmt.ms();
+        // each block's metadata as read (`MD_MAX` bytes a block), then as it will be written: a few KiB, only for a copy with metadata
+        let mut md = alloc::vec![0u8; if sms_max > 0 || dms > 0 { total as usize * MD_MAX } else { 0 }];
+        // read and check everything
         let now = now_ns();
         let mut ready = now;
         let mut k = 0usize;
-        for &(start, nlb) in ranges {
-            for i in 0..nlb {
-                let lba = (start + i) as u32;
+        let prinfo_r = (c12 >> 12 & 0xF) << 26;
+        for r in 0..nr {
+            let s = src(r);
+            let sms = s.fmt.ms();
+            for i in 0..s.nlb {
+                let lba = (s.start + i) as u32;
                 let o = COPY_OFF + k * PAGE_SIZE;
-                let r = self.media_block_dev(lba, now, o).await;
+                let mut page = self.fw.page_take();
+                let r = if sms > 0 {
+                    self.media_block_md(lba, now, &mut page, s.fmt, &mut md[k * MD_MAX..k * MD_MAX + sms]).await
+                } else {
+                    self.media_block(lba, now, &mut page).await
+                };
+                self.mem.borrow_mut().dev[o..o + PAGE_SIZE].copy_from_slice(&page);
+                self.fw.page_give(page);
                 match r {
                     Ok(t) => ready = ready.max(t),
-                    Err(s) => return (s, 0), // nothing is written
+                    Err(st) => return (st, 0), // nothing is written
+                }
+                if s.fmt.pi_on() {
+                    let m = self.mem.borrow();
+                    if let Err(st) = check_block(&m.dev[o..o + PAGE_SIZE], &md[k * MD_MAX..k * MD_MAX + sms], s.fmt, prinfo_r, &s.exp, i) {
+                        drop(m);
+                        self.pi_err_note(sqe, s.nsid, s.slba + i);
+                        return (Status::Other(st), 0);
+                    }
                 }
                 k += 1;
+            }
+        }
+        // the destination's metadata of every block, checked before anything is written
+        if dms > 0 {
+            let dexp = PiExpect::new(dfmt, copy_space(sqe.cdw[2], sqe.cdw[3], sqe.cdw[14]), sqe.cdw[15], c12 & crate::pi::STC != 0);
+            let mut k = 0usize;
+            for r in 0..nr {
+                let s = src(r);
+                for _ in 0..s.nlb {
+                    let o = COPY_OFF + k * PAGE_SIZE;
+                    let m = self.mem.borrow();
+                    let data = &m.dev[o..o + PAGE_SIZE];
+                    let b = &mut md[k * MD_MAX..k * MD_MAX + dms];
+                    match s.mode {
+                        CopyMode::Plain => {}
+                        CopyMode::Pass => {
+                            if let Err(st) = check_block(data, b, dfmt, c12, &dexp, k as u64) {
+                                drop(m);
+                                self.pi_err_note(sqe, sqe.nsid, sqe.lba + k as u64);
+                                return (Status::Other(st), 0);
+                            }
+                        }
+                        CopyMode::Replace | CopyMode::Insert => {
+                            if s.mode == CopyMode::Insert {
+                                b.fill(0); // the source had no metadata
+                            }
+                            let g = guard_of(data, b, dfmt);
+                            set_pi(b, dfmt, dexp.make(dfmt, k as u64, g));
+                        }
+                        CopyMode::Strip => unreachable!("a destination without metadata"),
+                    }
+                    k += 1;
+                }
             }
         }
         // write it out
@@ -372,7 +510,11 @@ impl Ssd {
         for i in 0..total as usize {
             let lba = (dest + i as u64) as u32;
             page.copy_from_slice(&self.mem.borrow().dev[COPY_OFF + i * PAGE_SIZE..COPY_OFF + (i + 1) * PAGE_SIZE]);
-            if self.ftl.lock().await.write(lba, &page).await.is_err() {
+            let mut ftl = self.ftl.lock().await;
+            if dms > 0 {
+                ftl.md_next_write(&md[i * MD_MAX..i * MD_MAX + dms]); // in the same program as the data
+            }
+            if ftl.write(lba, &page).await.is_err() {
                 status = Status::NoSpace;
             }
         }
@@ -382,4 +524,65 @@ impl Ssd {
         }
         (status, t_ok)
     }
+}
+
+/// What every range of a Copy is decoded with: the worker, the descriptor format, the destination namespace's format and extent.
+struct CopyCtx {
+    id: usize,
+    cross: bool,
+    wide: bool,
+    dfmt: crate::pi::NsFmt,
+    base: u64,
+    size: u64,
+}
+
+/// One source range of a Copy, decoded and checked.
+struct CopySrc {
+    /// Its namespace, and the range's first LBA in it (for the error log).
+    nsid: u32,
+    slba: u64,
+    /// The range's first LBA in the FTL's LBA space, and its length.
+    start: u64,
+    nlb: u64,
+    fmt: crate::pi::NsFmt,
+    mode: CopyMode,
+    /// What its blocks' PI is checked against (PRINFOR).
+    exp: crate::pi::PiExpect,
+}
+
+/// What a Copy does with the metadata of a source range (NVM Command Set 3.3.2.4.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CopyMode {
+    /// No PI on either side: the metadata (if any, of the same size) is copied.
+    Plain,
+    /// PI on both sides, both PRACT clear: the metadata is copied and its PI checked as a Write's (PRINFOW).
+    Pass,
+    /// PI on both sides, both PRACT set: the PI is made again with the destination's tags.
+    Replace,
+    /// No metadata at the source, only PI at the destination (PRINFOW.PRACT): the PI is made.
+    Insert,
+    /// Only PI at the source (PRINFOR.PRACT), no metadata at the destination: it is dropped after the read check.
+    Strip,
+}
+
+/// How a range of format `s` is copied into format `d`: an error if the formats cannot be (Incompatible Namespace or Format) or the
+/// PRACT bits disagree (Invalid Field).  "Matching" formats are the same LBA format, PI type and PI location.
+fn copy_mode(s: crate::pi::NsFmt, d: crate::pi::NsFmt, pract_r: bool, pract_w: bool) -> Result<CopyMode, Status> {
+    let incompatible = Err(Status::Other(NvmeStatus::INCOMPATIBLE_NS_OR_FORMAT));
+    match (s.pi_on(), d.pi_on()) {
+        (true, true) if pract_r != pract_w => Err(Status::InvalidField),
+        (true, true) if (s.lbaf, s.pit, s.pil_last) != (d.lbaf, d.pit, d.pil_last) => incompatible,
+        (true, true) => Ok(if pract_r { CopyMode::Replace } else { CopyMode::Pass }),
+        (false, false) if s.ms() != d.ms() => incompatible,
+        (false, false) => Ok(CopyMode::Plain),
+        (false, true) if pract_w && s.ms() == 0 && d.ms() == d.pi_size() => Ok(CopyMode::Insert),
+        (true, false) if pract_r && d.ms() == 0 && s.ms() == s.pi_size() => Ok(CopyMode::Strip),
+        _ => incompatible,
+    }
+}
+
+/// A Copy's write-side storage and reference space (5.3.1.4.1 as Copy lays it out): LBTL in CDW14 (bits 31:00), LBTU in CDW2 (63:32)
+/// and CDW3 15:00 (79:64).
+fn copy_space(cdw2: u32, cdw3: u32, cdw14: u32) -> u128 {
+    u128::from(cdw3 & 0xFFFF) << 64 | u128::from(cdw2) << 32 | u128::from(cdw14)
 }

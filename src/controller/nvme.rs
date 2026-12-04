@@ -169,6 +169,11 @@ pub const SANACT_CRYPTO_ERASE: u8 = 4;
 /// Identify Controller OCFS bits: Copy descriptor formats 0 and 2 (cross-namespace).
 pub const OCFS_FMT0: u16 = 1 << 0;
 pub const OCFS_FMT2: u16 = 1 << 2;
+/// Identify Controller OCFS bits: Copy descriptor formats 1 and 3, the 40 byte ones of the 32b and 64b guard PI formats.
+pub const OCFS_FMT1: u16 = 1 << 1;
+pub const OCFS_FMT3: u16 = 1 << 3;
+/// Identify Controller CTRATT bit 15: Extended LBA Formats Supported (ELBAS).
+pub const CTRATT_ELBAS: u32 = 1 << 15;
 pub const SANICAP_BES: u32 = 1 << 1;
 /// SANICAP bit 0: Crypto Erase Sanitize supported (feature `crypto-erase`).
 pub const SANICAP_CES: u32 = 1 << 0;
@@ -489,6 +494,11 @@ impl NvmeStatus {
     pub const E2E_GUARD_ERROR: Self = Self::fail(2, 0x82);
     pub const E2E_APP_TAG_ERROR: Self = Self::fail(2, 0x83);
     pub const E2E_REF_TAG_ERROR: Self = Self::fail(2, 0x84);
+    /// End-to-end Storage Tag Check Error (SCT 2; the value from memory of the base specification, after Deallocated or Unwritten
+    /// Logical Block, 87h).
+    pub const E2E_STORAGE_TAG_ERROR: Self = Self::fail(2, 0x88);
+    /// Invalid Protection Information (SCT 1, an NVM command set specific code: Compare with PRACT set).
+    pub const INVALID_PROT_INFO: Self = Self::fail(1, 0x81);
     pub const NS_INSUFFICIENT_CAPACITY: Self = Self::fail(1, 0x15);
     pub const NS_ID_UNAVAILABLE: Self = Self::fail(1, 0x16);
     pub const NS_ALREADY_ATTACHED: Self = Self::fail(1, 0x18);
@@ -1001,6 +1011,10 @@ pub fn write_identify_controller_fw(ver: NvmeVersion, fr: &[u8], out: &mut [u8])
     {
         ctratt |= crate::fdp::CTRATT_FDPS;
     }
+    // Extended LBA Formats Supported: the NVM command set Identify Namespace (CNS 05h) lists each format's PI format and storage tag size
+    if cfg!(feature = "pi") && ver >= NvmeVersion::V2_0 {
+        ctratt |= CTRATT_ELBAS;
+    }
     put_u32(b, 96, ctratt);
     b[512] = 0x66; // SQES: 64 B entries
     b[513] = 0x44; // CQES: 16 B entries
@@ -1009,9 +1023,11 @@ pub fn write_identify_controller_fw(ver: NvmeVersion, fr: &[u8], out: &mut [u8])
     // ONCS: Compare, Write Uncorrectable, Dataset Management, Write Zeroes, Timestamp, Verify, Copy
     let oncs = [(0x0001, cfg!(feature = "compare")), (0x0002, cfg!(feature = "write-uncorrectable")), (0x0004, cfg!(feature = "dsm")), (0x0008, cfg!(feature = "write-zeroes")), (0x0040, cfg!(feature = "timestamp")), (0x0080, cfg!(feature = "verify")), (0x0100, ver >= NvmeVersion::V2_0 && cfg!(feature = "copy")), (0x0020, cfg!(feature = "rsv"))];
     put_u16(b, 520, oncs.iter().filter(|&&(_, on)| on).fold(0u16, |a, &(bit, _)| a | bit));
-    // OCFS (Optional Copy Formats Supported; offset from memory, unverified): descriptor format 0, and from 2.1 format 2 (cross-namespace)
+    // OCFS (Optional Copy Formats Supported; offset from memory, unverified): descriptor format 0, and from 2.1 format 2 (cross-namespace);
+    // with `pi` their 16 byte PI counterparts 1 and 3 (the 32b and 64b guard formats)
     if ver >= NvmeVersion::V2_0 && cfg!(feature = "copy") {
-        put_u16(b, 534, if ver >= NvmeVersion::V2_1 { OCFS_FMT0 | OCFS_FMT2 } else { OCFS_FMT0 });
+        let (f1, f3) = if cfg!(feature = "pi") { (OCFS_FMT1, OCFS_FMT3) } else { (0, 0) };
+        put_u16(b, 534, if ver >= NvmeVersion::V2_1 { OCFS_FMT0 | OCFS_FMT2 | f1 | f3 } else { OCFS_FMT0 | f1 });
     }
     b[525] = 1; // VWC: volatile write cache present
     put_u16(b, 526, (AWUN_BLOCKS - 1) as u16); // AWUN (0's based, blocks)

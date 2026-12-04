@@ -259,9 +259,9 @@ fn key_name(k: u16) -> String {
 }
 
 /// The `lba_formats` record: per namespace slot (NSID 1, then the managed ones), the LBA format, its metadata size, PI type and location
-/// (which end of the metadata the 8 PI bytes are at: what `flash` shows as `pi_if_first` / `pi_if_last`) and extended LBAs.
+/// (which end of the metadata the PI is at: what `flash` shows as `pi_if_first` / `pi_if_last`, or `if_first` / `if_last` of
+/// `pi_32b` / `pi_64b`), its PI format, and extended LBAs.
 fn lba_formats_json(v: &[u8]) -> J {
-    const LBAF_MS: [u64; 3] = [0, 8, 64];
     J::Arr(
         v.as_chunks::<2>().0.iter()
             .enumerate()
@@ -270,7 +270,8 @@ fn lba_formats_json(v: &[u8]) -> J {
                 J::Obj(vec![
                     ("slot", n(i as u64)),
                     ("lbaf", n(lbaf as u64)),
-                    ("metadata_bytes", LBAF_MS.get(lbaf).map_or(J::Null, |&m| n(m))),
+                    ("metadata_bytes", nvme_rs::pi::LBAF_MS.get(lbaf).map_or(J::Null, |&m| n(m as u64))),
+                    ("pi_format", nvme_rs::pi::LBAF_PIF.get(lbaf).map_or(J::Null, |p| s(pif_name(*p)))),
                     ("pi_type", n(u64::from(b[1]))),
                     ("pi_location", s(if b[1] == 0 { "none" } else if b[0] & 0x20 != 0 { "last" } else { "first" })),
                     ("extended_lbas", J::Bool(b[0] & 0x10 != 0)),
@@ -482,7 +483,9 @@ fn page_rec<'a>(data: &[u8], r: &'a [u8]) -> Option<&'a [u8]> {
 }
 
 /// A page's metadata: the bytes, and the protection information as it would read at the start (PIL = 0) and at the end (PIL = 1) of the
-/// metadata; the drive's LBA format (in NOR) says which, if any, is the PI.  With the data: its guard (CRC-16 T10-DIF), to compare.
+/// metadata, as the 8 byte tuple of the 16b guard and (from 16 bytes of metadata) the 16 byte ones of the 32b and 64b guards; the
+/// drive's LBA format (in NOR) says which, if any, is the PI.  With the data: its guard in each format (CRC-16 T10-DIF, CRC-32C,
+/// CRC-64/NVME), to compare.
 fn md_json(md: &[u8], data: Option<&[u8]>) -> J {
     let pi = |b: &[u8]| {
         J::Obj(vec![
@@ -503,6 +506,48 @@ fn md_json(md: &[u8], data: Option<&[u8]>) -> J {
                 // PIL = 1: the guard also covers the metadata before the PI
                 o.push(("data_guard_if_last", s(format!("{:04x}", nvme_rs::pi::crc16_update(nvme_rs::pi::crc16_update(0, d), &md[..md.len() - 8])))));
             }
+        }
+    }
+    // the 16 byte tuples of the 32b and 64b guard formats, read the same two ways
+    for (key, pif, lbaf) in [("pi_32b", nvme_rs::pi::Pif::G32, 4u8), ("pi_64b", nvme_rs::pi::Pif::G64, 3)] {
+        if md.len() >= 16 {
+            o.push((key, wide_pi_json(md, data, pif, lbaf)));
+        }
+    }
+    J::Obj(o)
+}
+
+fn pif_name(p: nvme_rs::pi::Pif) -> &'static str {
+    match p {
+        nvme_rs::pi::Pif::G16 => "16b_guard",
+        nvme_rs::pi::Pif::G32 => "32b_guard",
+        nvme_rs::pi::Pif::G64 => "64b_guard",
+    }
+}
+
+/// A 16 byte PI tuple of format `pif` at the start and at the end of `md` (`lbaf`: a format whose metadata is just that tuple), and the
+/// data's guard in that format (with the PI last, over the metadata before it as well).
+fn wide_pi_json(md: &[u8], data: Option<&[u8]>, pif: nvme_rs::pi::Pif, lbaf: u8) -> J {
+    use nvme_rs::pi::{get_pi, guard_over, NsFmt};
+    let gw = if pif == nvme_rs::pi::Pif::G32 { 8 } else { 16 };
+    let rw = pif.ref_bits().div_ceil(4) as usize;
+    let tuple = |b: &[u8]| {
+        let p = get_pi(b, NsFmt { lbaf, pit: 1, ..Default::default() });
+        let mut t = vec![("guard", s(format!("{:0gw$x}", p.guard))), ("application_tag", s(format!("{:04x}", p.app)))];
+        if pif.sts() > 0 {
+            t.push(("storage_tag", s(format!("{:04x}", p.st))));
+        }
+        t.push(("reference_tag", s(format!("{:0rw$x}", p.rf))));
+        J::Obj(t)
+    };
+    let mut o = vec![("if_first", tuple(&md[..16]))];
+    if md.len() > 16 {
+        o.push(("if_last", tuple(&md[md.len() - 16..])));
+    }
+    if let Some(d) = data {
+        o.push(("data_guard", s(format!("{:0gw$x}", guard_over(pif, &[d])))));
+        if md.len() > 16 {
+            o.push(("data_guard_if_last", s(format!("{:0gw$x}", guard_over(pif, &[d, &md[..md.len() - 16]])))));
         }
     }
     J::Obj(o)

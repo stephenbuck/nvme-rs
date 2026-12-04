@@ -1,6 +1,7 @@
 # End-to-end data protection: investigation (nothing implemented)
 
-Investigation only: no code changed, nothing compiled.  Spec details (field positions, Copy PRINFO layout, 64-bit guard polynomial, Identify
+Investigation only: no code changed, nothing compiled.  (Since done, see `docs/PI.md`: Copy and Compare with PI, the 32b and 64b guard
+formats with a storage tag, PI errors in the error log and SMART.)  Spec details (field positions, Copy PRINFO layout, 64-bit guard polynomial, Identify
 fields) are **from memory** of the NVM Command Set and Base specifications and are unverified; `docs/PI.md` already carries the same warning.
 
 "End to end" has three legs, and this crate covers one of them.  The sections follow the legs:

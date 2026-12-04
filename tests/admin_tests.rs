@@ -196,7 +196,7 @@ fn identify_namespace_and_list() {
         assert_eq!(ns.ncap, LOGICAL_BLOCKS as u64);
         assert_eq!(ns.nuse, 0);
         assert_eq!(ns.lbads, 12);
-        assert_eq!(ns.nlbaf, 2);
+        assert_eq!(ns.nlbaf as usize, nvme_rs::pi::LBAF_COUNT - 1);
         assert_eq!(ns.dlfeat & 1, 1);
 
         assert_eq!(write_fill(&ssd, 0, 8, 0xA5, hb).await, Status::Success);
@@ -719,7 +719,7 @@ fn format_nvm() {
         assert_eq!(ssd.identify_namespace(NSID).await.unwrap().nuse, 96);
 
         // validation leaves the data alone
-        assert_eq!(ssd.admin(AdminCmd::format_nvm(NSID, 3, 0)).await.status, NvmeStatus::INVALID_FORMAT);
+        assert_eq!(ssd.admin(AdminCmd::format_nvm(NSID, nvme_rs::pi::LBAF_COUNT as u8, 0)).await.status, NvmeStatus::INVALID_FORMAT);
         assert_eq!(ssd.admin(AdminCmd::format_nvm(3, 0, 0)).await.status, NvmeStatus::INVALID_NAMESPACE);
         assert_eq!(ssd.admin(AdminCmd::format_nvm(NSID, 0, 3)).await.status, NvmeStatus::INVALID_FIELD);
         assert_eq!(ssd.identify_namespace(NSID).await.unwrap().nuse, 96);

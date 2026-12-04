@@ -49,10 +49,10 @@ fn identify_advertises_formats_in_every_version() {
         let ssd = Ssd::with_version(v);
         run(&ssd, async {
             let ns = ssd.identify_namespace(NS).await.unwrap();
-            assert_eq!(ns.lbafs.len(), 3, "{v:?}");
-            assert_eq!(ns.lbafs[0].0, 0);
-            assert_eq!(ns.lbafs[1].0, 8);
-            assert_eq!(ns.lbafs[2].0, 64);
+            assert_eq!(ns.lbafs.len(), LBAF_COUNT, "{v:?}");
+            for (f, ms) in ns.lbafs.iter().zip(LBAF_MS) {
+                assert_eq!(f.0 as usize, ms);
+            }
             assert_eq!(ns.mc & 3, 3, "extended LBAs and a separate metadata buffer supported");
             assert_eq!(ns.dps, 0);
             assert_eq!(ssd.ns_format(NS), (0, 0, 0, false));
@@ -64,7 +64,7 @@ fn identify_advertises_formats_in_every_version() {
 fn format_validation() {
     let ssd = Ssd::new();
     run(&ssd, async {
-        assert_eq!(ssd.format_nvm_pi(NS, 3, 0, false, 0).await, NvmeStatus::INVALID_FORMAT, "no such format");
+        assert_eq!(ssd.format_nvm_pi(NS, LBAF_COUNT as u8, 0, false, 0).await, NvmeStatus::INVALID_FORMAT, "no such format");
         assert_eq!(ssd.format_nvm_pi(NS, 0, 1, false, 0).await, NvmeStatus::INVALID_FORMAT, "PI needs metadata");
         assert_eq!(ssd.format_nvm_pi(NS, 1, 4, false, 0).await, NvmeStatus::INVALID_FORMAT, "PI type 4 does not exist");
         // MSET=1 (extended LBAs) is reported in FLBAS bit 4; without metadata it means nothing
@@ -358,16 +358,12 @@ fn format_and_sanitize_clear_all_metadata() {
 }
 
 #[test]
-fn copy_is_rejected_on_metadata_namespaces_and_plain_io_needs_no_metadata() {
+fn plain_io_on_a_pi_namespace_needs_metadata() {
     let ssd = Ssd::new();
     run(&ssd, async {
         let d = data_buf(&ssd, 1, 1);
         assert_eq!(ssd.write(0, 1, d).await, Status::Success);
         assert_eq!(ssd.format_nvm_pi(NS, 1, 1, false, 0).await, NvmeStatus::SUCCESS);
-        let mut c = [0u32; 16];
-        c[12] = 0;
-        let r = ssd.execute_nvm(Op::Copy, NS, 0, 1, 0, c).await;
-        assert_eq!(r, Status::InvalidField);
         // a plain Write (no metadata pointer) to a PI namespace is rejected: PI cannot be built
         assert_eq!(ssd.write(0, 1, d).await, Status::InvalidField);
     });
@@ -412,7 +408,7 @@ fn namespace_create_takes_the_lba_format_and_protection() {
     run(&ssd, async {
         ssd.ns_delete(NS).await.unwrap();
         // the same checks as Format NVM
-        assert_eq!(ssd.ns_create_fmt(100, 3, 0, false).await, Err(NvmeStatus::INVALID_FORMAT), "no such format");
+        assert_eq!(ssd.ns_create_fmt(100, LBAF_COUNT as u8, 0, false).await, Err(NvmeStatus::INVALID_FORMAT), "no such format");
         assert_eq!(ssd.ns_create_fmt(100, 0, 1, false).await, Err(NvmeStatus::INVALID_FORMAT), "PI needs metadata");
         assert_eq!(ssd.ns_create_fmt(100, 1, 4, false).await, Err(NvmeStatus::INVALID_FORMAT), "no PI type 4");
         assert_eq!(ssd.ns_create_fmt(100, 0x21, 0, false).await, Err(NvmeStatus::INVALID_FORMAT), "format index above 15");
@@ -640,5 +636,259 @@ fn the_lba_formats_come_back_from_nor_at_boot() {
         assert!(ssd.ns_extended(NS));
         assert_eq!(ssd.ftl.get().md_size(), 64);
         assert_eq!(ssd.identify_namespace(NS).await.unwrap().flbas, 0x12);
+    });
+}
+
+// ---- 32b and 64b guards, Compare and Copy with PI, PI errors in the error log and SMART -------------------------------------
+
+/// The 4 KiB test patterns of the specification's CRC test cases (zeros, ones, incrementing, decrementing).
+fn spec_patterns() -> [Vec<u8>; 4] {
+    [vec![0; PAGE_SIZE], vec![0xFF; PAGE_SIZE], (0..PAGE_SIZE).map(|i| i as u8).collect(), (0..PAGE_SIZE).map(|i| 0xFF - i as u8).collect()]
+}
+
+#[test]
+fn the_wide_guards_match_the_specifications_test_cases() {
+    // NVM Command Set 1.1 figures 150 (CRC-32C) and 155 (CRC-64/NVME; its fourth value is misprinted there, so not used)
+    let p = spec_patterns();
+    let g32 = [0x98F9_4189, 0x25C1_FE13, 0x9C71_FE32, 0x2149_41A8];
+    for (d, want) in p.iter().zip(g32) {
+        assert_eq!(guard_over(Pif::G32, &[d]), want);
+    }
+    let g64 = [0x6482_D367_EB22_B64E, 0xC0DD_BA73_02EC_A3AC, 0x3E72_9F5F_6750_449C];
+    for (d, want) in p.iter().zip(g64) {
+        assert_eq!(guard_over(Pif::G64, &[d]), want);
+    }
+    // a guard over pieces is the guard over them end to end
+    assert_eq!(guard_over(Pif::G64, &[&p[2][..100], &p[2][100..]]), g64[2]);
+}
+
+#[test]
+fn identify_lists_the_extended_lba_formats() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        let c = ssd.identify_csi(CNS_CONTROLLER, 0, 0).await.unwrap();
+        assert_ne!(u32::from_le_bytes(c[96..100].try_into().unwrap()) & CTRATT_ELBAS, 0, "CTRATT: extended LBA formats");
+        let n = ssd.identify_csi(CNS_NVM_NAMESPACE, NS, CSI_NVM).await.unwrap();
+        assert_eq!(n[8], 0x05, "PIC: 16b PI storage tags, Copy STCR");
+        let elbaf = |i: usize| u32::from_le_bytes(n[12 + 4 * i..16 + 4 * i].try_into().unwrap());
+        for (i, pif) in LBAF_PIF.iter().enumerate() {
+            assert_eq!(elbaf(i) >> 7 & 3, pif.code(), "PIF of format {i}");
+            assert_eq!(elbaf(i) & 0x7F, pif.sts(), "STS of format {i}");
+        }
+        assert_eq!((elbaf(3) >> 7, elbaf(4) >> 7, elbaf(4) & 0x7F, elbaf(5) >> 7), (2, 1, 16, 2));
+    });
+}
+
+/// Host metadata (`ms` bytes a block, PI first) for `n` blocks of LBA format `lbaf` at `data`: reference tags `rf0 + i`.
+fn wide_md(ssd: &Ssd, lbaf: u8, data: u64, n: usize, app: u16, st: u64, rf0: u64) -> u64 {
+    let ms = LBAF_MS[lbaf as usize];
+    let m = ssd.host_alloc(n * ms);
+    let mut v = vec![0u8; n * ms];
+    for i in 0..n {
+        let d = ssd.host_copy_out(data + (i * PAGE_SIZE) as u64, PAGE_SIZE);
+        let t = host_pi_fmt(lbaf, &d, app, st, rf0 + i as u64);
+        v[i * ms..i * ms + t.len()].copy_from_slice(&t);
+    }
+    ssd.host_copy_in(m, &v);
+    m
+}
+
+#[test]
+fn the_32b_and_64b_guard_formats_round_trip_and_check_their_tags() {
+    for lbaf in [3u8, 4, 5] {
+        let ssd = Ssd::new();
+        run(&ssd, async {
+            assert_eq!(ssd.format_nvm_pi(NS, lbaf, 1, false, 0).await, NvmeStatus::SUCCESS);
+            let pif = ssd.ns_pif(NS);
+            assert_eq!(pif, LBAF_PIF[lbaf as usize]);
+            let ms = LBAF_MS[lbaf as usize];
+            let rf0 = 0x1_2345_6789u64; // wider than 32 bits: CDW3 carries the rest
+            let st = if pif.sts() > 0 { 0xBEEF } else { 0 };
+            let p = PiParams::check_all(0, 0x55).reftag64(rf0).storage_tag(st as u16, true);
+            let d = data_buf(&ssd, 2, 9);
+            let m = wide_md(&ssd, lbaf, d, 2, 0x55, st, rf0);
+            assert_eq!(ssd.write_md(NS, 4, 2, d, m, p).await, Status::Success, "format {lbaf}");
+            let (rd, rm) = (ssd.host_alloc(2 * PAGE_SIZE), ssd.host_alloc(2 * ms));
+            assert_eq!(ssd.read_md(NS, 4, 2, rd, rm, p).await, Status::Success);
+            assert_eq!(ssd.host_copy_out(rm, 2 * ms), ssd.host_copy_out(m, 2 * ms));
+            // the upper reference tag bits are compared
+            assert_eq!(ssd.read_md(NS, 4, 2, rd, rm, p.reftag64(rf0 + (1 << 32))).await, Status::Other(NvmeStatus::E2E_REF_TAG_ERROR));
+            if pif.sts() > 0 {
+                assert_eq!(ssd.read_md(NS, 4, 2, rd, rm, p.storage_tag(0x1111, true)).await, Status::Other(NvmeStatus::E2E_STORAGE_TAG_ERROR));
+                assert_eq!(ssd.read_md(NS, 4, 2, rd, rm, p.storage_tag(0x1111, false)).await, Status::Success, "STC clear: not checked");
+            }
+            // a corrupted block fails its guard
+            ssd.host_with(d + 7, 1, |s| s[0] ^= 1);
+            assert_eq!(ssd.write_md(NS, 8, 1, d, m, p).await, Status::Other(NvmeStatus::E2E_GUARD_ERROR));
+            // PRACT: the controller makes the wide PI, and checks it on the way back
+            let q = PiParams::act(0, 0x66).reftag64(rf0).storage_tag(st as u16, true);
+            let mm = ssd.host_alloc(ms);
+            assert_eq!(ssd.write_md(NS, 9, 1, d, mm, q).await, Status::Success);
+            assert_eq!(ssd.read_md(NS, 9, 1, rd, rm, PiParams { pract: false, ..q }).await, Status::Success);
+            let got = ssd.host_copy_out(rm, ms);
+            let t = host_pi_fmt(lbaf, &ssd.host_copy_out(d, PAGE_SIZE), 0x66, st, rf0);
+            assert_eq!(&got[..t.len()], &t[..], "the tuple a host would build");
+        });
+    }
+}
+
+#[test]
+fn compare_checks_the_pi_on_both_sides_and_compares_the_metadata() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        assert_eq!(ssd.format_nvm_pi(NS, 1, 1, false, 0).await, NvmeStatus::SUCCESS);
+        let d = data_buf(&ssd, 2, 4);
+        let m = pi_md(&ssd, d, 2, 0x1234, 10, 8);
+        let p = PiParams::check_all(10, 0x1234);
+        assert_eq!(ssd.write_md(NS, 10, 2, d, m, p).await, Status::Success);
+        assert_eq!(ssd.compare_md(NS, 10, 2, d, m, p).await, Status::Success);
+        // PRACT is not allowed in a Compare
+        assert_eq!(ssd.compare_md(NS, 10, 2, d, m, PiParams::act(10, 0x1234)).await, Status::Other(NvmeStatus::INVALID_PROT_INFO));
+        // the same data with another application tag: checked, it fails the check; unchecked, the metadata differs
+        let m2 = pi_md(&ssd, d, 2, 0x4321, 10, 8);
+        assert_eq!(ssd.compare_md(NS, 10, 2, d, m2, p).await, Status::Other(NvmeStatus::E2E_APP_TAG_ERROR));
+        assert_eq!(ssd.compare_md(NS, 10, 2, d, m2, PiParams::default()).await, Status::Other(NvmeStatus::COMPARE_FAILURE));
+        // other data with its own valid PI: the checks pass, the data differs
+        let o = data_buf(&ssd, 2, 5);
+        let om = pi_md(&ssd, o, 2, 0x1234, 10, 8);
+        assert_eq!(ssd.compare_md(NS, 10, 2, o, om, p).await, Status::Other(NvmeStatus::COMPARE_FAILURE));
+        // a stored block whose PI is wrong fails the media-side check
+        let mut q = p;
+        q.chk_guard = false;
+        let bad = data_buf(&ssd, 1, 6);
+        assert_eq!(ssd.write_md(NS, 20, 1, bad, pi_md(&ssd, d, 1, 0x1234, 20, 8), PiParams { chk_guard: false, ..PiParams::check_all(20, 0x1234) }).await, Status::Success);
+        let bm = pi_md(&ssd, bad, 1, 0x1234, 20, 8);
+        assert_eq!(ssd.compare_md(NS, 20, 1, bad, bm, PiParams::check_all(20, 0x1234)).await, Status::Other(NvmeStatus::E2E_GUARD_ERROR));
+        let _ = q;
+    });
+}
+
+#[test]
+fn a_pi_error_is_logged_at_its_block_and_counted_in_smart() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        assert_eq!(ssd.format_nvm_pi(NS, 1, 1, false, 0).await, NvmeStatus::SUCCESS);
+        let d = data_buf(&ssd, 4, 7);
+        let m = pi_md(&ssd, d, 4, 1, 0, 8);
+        ssd.host_with(d + 2 * PAGE_SIZE as u64, 1, |s| s[0] ^= 0xFF); // block 2's guard no longer matches
+        let unchecked = PiParams { chk_guard: false, ..PiParams::check_all(0, 1) };
+        assert_eq!(ssd.write_md(NS, 100, 4, d, m, unchecked).await, Status::Success);
+        let before = ssd.smart_log(false).await.unwrap().media_errors;
+        let (rd, rm) = (ssd.host_alloc(4 * PAGE_SIZE), ssd.host_alloc(32));
+        assert_eq!(ssd.read_md(NS, 100, 4, rd, rm, PiParams::check_all(0, 1)).await, Status::Other(NvmeStatus::E2E_GUARD_ERROR));
+        let e = ssd.error_log(false).await.unwrap()[0];
+        assert_eq!((e.nsid, e.lba), (NS, 102), "the block that failed, not the command's first");
+        assert_eq!(e.status_field & 0x7FF, NvmeStatus::E2E_GUARD_ERROR.field() & 0x7FF);
+        assert_eq!(ssd.smart_log(false).await.unwrap().media_errors, before + 1, "a data integrity error");
+        // the next failure on another command is logged at its own block
+        assert_eq!(ssd.verify_md(NS, 101, 3, PiParams::check_all(1, 1)).await, Status::Other(NvmeStatus::E2E_GUARD_ERROR));
+        assert_eq!(ssd.error_log(false).await.unwrap()[0].lba, 102);
+        assert_eq!(ssd.verify_md(NS, 100, 1, PiParams::check_all(9, 1)).await, Status::Other(NvmeStatus::E2E_REF_TAG_ERROR));
+        assert_eq!(ssd.error_log(false).await.unwrap()[0].lba, 100);
+        assert_eq!(ssd.smart_log(false).await.unwrap().media_errors, before + 3);
+    });
+}
+
+fn range(slba: u64, nlb: u32, reftag: u64, apptag: u16) -> CopyRange {
+    CopyRange { slba, nlb, reftag, apptag, appmask: 0xFFFF, ..Default::default() }
+}
+
+#[test]
+fn copy_passes_the_pi_through_or_replaces_it() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        assert_eq!(ssd.format_nvm_pi(NS, 1, 1, false, 0).await, NvmeStatus::SUCCESS);
+        let d = data_buf(&ssd, 2, 8);
+        let m = pi_md(&ssd, d, 2, 0x1234, 0, 8);
+        assert_eq!(ssd.write_md(NS, 0, 2, d, m, PiParams::check_all(0, 0x1234)).await, Status::Success);
+        let desc = ssd.host_alloc(4096);
+        let chk = PiParams::check_all(0, 0x1234);
+        let (rd, rm) = (ssd.host_alloc(2 * PAGE_SIZE), ssd.host_alloc(16));
+        // pass-through: the metadata is copied, and checked against the write side's tags (reference tags 0, 1 again)
+        assert_eq!(ssd.copy_pi(NS, 20, &[range(0, 2, 0, 0x1234)], 0, chk, chk, desc).await, Status::Success);
+        assert_eq!(ssd.read_md(NS, 20, 2, rd, rm, chk).await, Status::Success);
+        assert_eq!((ssd.host_copy_out(rd, 2 * PAGE_SIZE), ssd.host_copy_out(rm, 16)), (ssd.host_copy_out(d, 2 * PAGE_SIZE), ssd.host_copy_out(m, 16)));
+        // pass-through whose write side expects other reference tags: nothing is written
+        assert_eq!(ssd.copy_pi(NS, 30, &[range(0, 2, 0, 0x1234)], 0, chk, PiParams::check_all(30, 0x1234), desc).await, Status::Other(NvmeStatus::E2E_REF_TAG_ERROR));
+        assert_eq!(ssd.read_md(NS, 30, 1, rd, rm, chk).await, Status::Success);
+        assert_eq!(ssd.host_copy_out(rm, 8), vec![0xFF; 8], "still blank");
+        // replace: new tags at the destination
+        assert_eq!(ssd.copy_pi(NS, 30, &[range(0, 2, 0, 0x1234)], 0, PiParams::act(0, 0), PiParams::act(30, 0x7777), desc).await, Status::Success);
+        assert_eq!(ssd.read_md(NS, 30, 2, rd, rm, PiParams::check_all(30, 0x7777)).await, Status::Success);
+        // the read side checks each range against its own expected tags; the error log names the source block
+        assert_eq!(ssd.copy_pi(NS, 40, &[range(0, 2, 5, 0x1234)], 0, chk, chk, desc).await, Status::Other(NvmeStatus::E2E_REF_TAG_ERROR));
+        assert_eq!(ssd.error_log(false).await.unwrap()[0].lba, 0);
+        // PRACT on one side only, between two PI namespaces; a descriptor format for the wrong PI size
+        assert_eq!(ssd.copy_pi(NS, 40, &[range(0, 2, 0, 0x1234)], 0, PiParams::act(0, 0), chk, desc).await, Status::InvalidField);
+        assert_eq!(ssd.copy_pi(NS, 40, &[range(0, 2, 0, 0x1234)], 1, chk, chk, desc).await, Status::Other(NvmeStatus::INVALID_NAMESPACE));
+    });
+}
+
+#[test]
+fn copy_with_the_40_byte_descriptors_of_a_wide_guard_format() {
+    for lbaf in [3u8, 4] {
+        let ssd = Ssd::new();
+        run(&ssd, async {
+            assert_eq!(ssd.format_nvm_pi(NS, lbaf, 1, false, 0).await, NvmeStatus::SUCCESS);
+            let st = if lbaf == 4 { 0xABCD } else { 0 };
+            let rf0 = 0x2_0000_0010u64;
+            let p = PiParams::check_all(0, 9).reftag64(rf0).storage_tag(st as u16, true);
+            let d = data_buf(&ssd, 2, 3);
+            let m = wide_md(&ssd, lbaf, d, 2, 9, st, rf0);
+            assert_eq!(ssd.write_md(NS, 0, 2, d, m, p).await, Status::Success);
+            let desc = ssd.host_alloc(4096);
+            let r = CopyRange { stag: st as u16, ..range(0, 2, rf0, 9) };
+            assert_eq!(ssd.copy_pi(NS, 10, &[r], 1, p, p, desc).await, Status::Success, "format {lbaf}");
+            let (rd, rm) = (ssd.host_alloc(2 * PAGE_SIZE), ssd.host_alloc(32));
+            assert_eq!(ssd.read_md(NS, 10, 2, rd, rm, p).await, Status::Success);
+            assert_eq!(ssd.host_copy_out(rm, 32), ssd.host_copy_out(m, 32));
+            // replace with a new reference tag base and storage tag
+            let w = PiParams::act(0, 3).reftag64(1 << 40).storage_tag(0x0102, true);
+            assert_eq!(ssd.copy_pi(NS, 20, &[r], 1, PiParams::act(0, 0).reftag64(0).storage_tag(st as u16, true), w, desc).await, Status::Success);
+            assert_eq!(ssd.read_md(NS, 20, 2, rd, rm, PiParams { pract: false, ..w }).await, Status::Success);
+            if lbaf == 4 {
+                // STCR: the storage tag of each range is checked on the read side
+                let bad = CopyRange { stag: 0x1111, ..r };
+                assert_eq!(ssd.copy_pi(NS, 30, &[bad], 1, p, p, desc).await, Status::Other(NvmeStatus::E2E_STORAGE_TAG_ERROR));
+            }
+            // the 32 byte descriptors do not carry 16 byte PI
+            assert_eq!(ssd.copy_pi(NS, 30, &[r], 0, p, p, desc).await, Status::Other(NvmeStatus::INVALID_NAMESPACE));
+        });
+    }
+}
+
+#[test]
+fn copy_across_namespaces_inserts_and_strips_the_pi() {
+    let ssd = Ssd::with_version(NvmeVersion::V2_1);
+    run(&ssd, async {
+        // namespace 1 fills the drive: two small ones instead, one without metadata and one with 8 bytes (only PI)
+        ssd.ns_delete(NS).await.unwrap();
+        let src = ssd.ns_create(1000).await.unwrap();
+        ssd.ns_attach(src).await.unwrap();
+        let d = data_buf(&ssd, 2, 11);
+        assert_eq!(ssd.execute_ns(Op::Write, src, 0, 2, d).await, Status::Success);
+        let e = ssd.ns_create_fmt(1000, 1, 1, false).await.unwrap();
+        ssd.ns_attach(e).await.unwrap();
+        let desc = ssd.host_alloc(4096);
+        let from_ns = CopyRange { nsid: src, ..range(0, 2, 0, 0) };
+        // insert: only with PRINFOW.PRACT
+        assert_eq!(ssd.copy_pi(e, 0, &[from_ns], 2, PiParams::default(), PiParams::check_all(0, 0x4242), desc).await, Status::Other(NvmeStatus::INCOMPATIBLE_NS_OR_FORMAT));
+        assert_eq!(ssd.copy_pi(e, 0, &[from_ns], 2, PiParams::default(), PiParams::act(0, 0x4242), desc).await, Status::Success);
+        let (rd, rm) = (ssd.host_alloc(2 * PAGE_SIZE), ssd.host_alloc(16));
+        assert_eq!(ssd.read_md(e, 0, 2, rd, rm, PiParams::check_all(0, 0x4242)).await, Status::Success);
+        assert_eq!(ssd.host_copy_out(rd, 2 * PAGE_SIZE), ssd.host_copy_out(d, 2 * PAGE_SIZE));
+        // strip: only with PRINFOR.PRACT, and the read side is checked first
+        let from_e = CopyRange { nsid: e, ..range(0, 2, 0, 0x4242) };
+        assert_eq!(ssd.copy_pi(src, 50, &[from_e], 2, PiParams::check_all(0, 0x4242), PiParams::default(), desc).await, Status::Other(NvmeStatus::INCOMPATIBLE_NS_OR_FORMAT));
+        assert_eq!(ssd.copy_pi(src, 50, &[CopyRange { reftag: 7, ..from_e }], 2, PiParams::act(0, 0), PiParams::default(), desc).await, Status::Other(NvmeStatus::E2E_REF_TAG_ERROR));
+        let ent = ssd.error_log(false).await.unwrap()[0];
+        assert_eq!((ent.nsid, ent.lba), (e, 0), "the source namespace and block");
+        assert_eq!(ssd.copy_pi(src, 50, &[from_e], 2, PiParams::act(0, 0), PiParams::default(), desc).await, Status::Success);
+        assert_eq!(ssd.execute_ns(Op::Read, src, 50, 2, rd).await, Status::Success);
+        assert_eq!(ssd.host_copy_out(rd, 2 * PAGE_SIZE), ssd.host_copy_out(d, 2 * PAGE_SIZE));
+        // a namespace with more metadata than its PI has no corresponding format: not even with PRACT
+        let f = ssd.ns_create_fmt(1000, 2, 1, false).await.unwrap();
+        ssd.ns_attach(f).await.unwrap();
+        assert_eq!(ssd.copy_pi(f, 0, &[from_ns], 2, PiParams::default(), PiParams::act(0, 0), desc).await, Status::Other(NvmeStatus::INCOMPATIBLE_NS_OR_FORMAT));
     });
 }

@@ -1053,7 +1053,7 @@ impl Ssd {
         match have {
             None => return Err(NvmeStatus::INVALID_NAMESPACE),
             Some(c) if c != csi => return Err(NvmeStatus::INVALID_FIELD),
-            Some(CSI_NVM) => {} // all zero
+            Some(CSI_NVM) => self.pi_patch_nvm_identify(b), // LBSTM, PIC, the Extended LBA Formats
             Some(CSI_SLM) => crate::slm::write_slm_identify_namespace(self.slm_size(), b),
             Some(CSI_KV) => self.kv_identify_ns(b),
             Some(CSI_ZNS) => crate::zns::write_zns_identify_namespace(b),
@@ -1687,12 +1687,17 @@ impl Ssd {
                 }
                 _ => {}
             }
-            if status == Status::MediaError {
+            // Media and Data Integrity Errors: uncorrectable reads, and the end-to-end protection checks that failed
+            if status == Status::MediaError || matches!(status, Status::Other(s) if crate::pi::is_e2e_error(s)) {
                 sm.media_errors += 1;
             }
         }
         if status != Status::Success && !rejected {
-            self.nvme.log_error(sqe, status);
+            // a PI check names the block it failed on (and a Copy's source namespace); other errors the command's first LBA
+            match self.pi_err_take(sqe) {
+                Some((nsid, lba)) => self.nvme.push_error(sqe.qid, sqe.cid, status.to_nvme(), lba, nsid),
+                None => self.nvme.log_error(sqe, status),
+            }
         }
         {
             let mut sqs = self.nvme.sqs.borrow_mut();
