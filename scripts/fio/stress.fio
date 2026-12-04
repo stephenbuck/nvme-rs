@@ -1,0 +1,65 @@
+; fio stress for nvme-rs over NVMe/TCP (scripts/fio_stress.sh, `just fio-stress`).  The script sets DEV (the namespace's block device)
+; and RUNTIME (seconds per phase).  The namespace is about 20 MiB; transfers above 64 KiB (MDTS) are split by the kernel.
+; fio warns "multiple writers may overwrite blocks that belong to other jobs" for the verified multi-job phases: it does not look at
+; offset_increment, and the jobs' regions do not overlap.  Phase 3 needs a block device (trim is a BLKDISCARD ioctl).
+
+[global]
+filename=${DEV}
+ioengine=libaio
+direct=1
+size=20m
+time_based=1
+runtime=${RUNTIME}
+group_reporting=1
+verify_fatal=1
+verify_dump=1
+
+; 1. writes of 4..128 KiB in 4 disjoint 5 MiB regions, each block checked (crc32c) while the run goes on
+[verify-randwrite]
+rw=randwrite
+bsrange=4k-128k
+bs_unaligned=0
+iodepth=32
+numjobs=4
+size=5m
+offset_increment=5m
+verify=crc32c
+verify_backlog=256
+do_verify=1
+
+; 2. throughput: 70 / 30 random reads and writes of 4 KiB, 8 jobs on the whole namespace
+[mixed-4k]
+stonewall
+rw=randrw
+rwmixread=70
+bs=4k
+iodepth=32
+numjobs=8
+size=20m
+offset_increment=0
+
+; 3. trims among writes (trimwrite: trim a range, then write it), verified
+[trimwrite]
+stonewall
+rw=randtrimwrite
+bs=16k
+iodepth=16
+numjobs=2
+size=8m
+offset_increment=8m
+verify=crc32c
+verify_backlog=64
+do_verify=1
+
+; 4. sequential 64 KiB writes with an fsync every 32, then everything read back and checked
+[seq-write-verify]
+stonewall
+rw=write
+bs=64k
+iodepth=8
+numjobs=1
+fsync=32
+time_based=0
+size=20m
+verify=crc32c
+do_verify=1

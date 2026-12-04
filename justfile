@@ -40,6 +40,14 @@ check-kv:
     cargo check --release --lib --target thumbv8m.main-none-eabihf --no-default-features --features target-rp2350,kv-redb-mem
     cargo check --release --lib --target thumbv8m.main-none-eabihf --no-default-features --features target-rp2350,kv-nand
 
+# fio-like stress over NVMe/TCP loopback with data verification, no root needed (src/bin/nvmf_stress.rs; e.g. `just stress --nand --seconds 60`)
+stress *args:
+    cargo run --release --features sim,tcp --bin nvmf-stress -- {{args}}
+
+# real fio through the Linux NVMe/TCP initiator (needs fio, nvme-cli, sudo; scripts/fio_stress.sh).  RUNTIME=s per phase [60]
+fio-stress runtime="60":
+    RUNTIME={{runtime}} scripts/fio_stress.sh
+
 # what the emulator costs: simulated workloads (virtual vs real speed, timer work) and NVMe/TCP QD1 over loopback (docs/TIMING_REMOVAL.md)
 bench-timing part="":
     cargo run --release --features sim,tcp --bin timing-bench -- {{part}}

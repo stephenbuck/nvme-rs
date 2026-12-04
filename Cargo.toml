@@ -314,6 +314,11 @@ path = "src/bin/timing_bench.rs"
 required-features = ["sim", "tcp"]
 
 [[bin]]
+name = "nvmf-stress"
+path = "src/bin/nvmf_stress.rs"
+required-features = ["sim", "tcp"]
+
+[[bin]]
 name = "demo"
 path = "src/bin/demo.rs"
 required-features = ["sim"]
