@@ -32,7 +32,7 @@ fn image_format() {
     let i = img("1.2.3", IMG_FLAG_REQUIRES_RESET, 5000);
     assert_eq!(i.len(), IMG_HEADER_LEN + 5000);
     let p = parse_fw_image(&i).unwrap();
-    assert_eq!((p.requires_reset, p.size, &p.rev), (true, i.len() as u32, b"1.2.3   "));
+    assert_eq!((p.activation, p.size, &p.rev), (Activation::ControllerReset, i.len() as u32, b"1.2.3   "));
     // trailing padding is ignored; a flipped bit, wrong magic or truncation are not
     let mut padded = i.clone();
     padded.extend([0u8; 100]);
@@ -395,6 +395,63 @@ fn immediate_activation_of_an_image_that_needs_a_reset() {
     run(&ssd, async {
         assert_eq!(fr(&ssd).await, "4.0.0");
     });
+}
+
+#[test]
+fn each_reset_kind_has_its_own_status_and_activates_at_the_next_reset() {
+    for (flags, want, sc) in [
+        (IMG_FLAG_REQUIRES_CONVENTIONAL_RESET, NvmeStatus::FW_ACT_REQUIRES_CONVENTIONAL_RESET, 0x0B),
+        (IMG_FLAG_REQUIRES_NSSR, NvmeStatus::FW_ACT_REQUIRES_NSSR, 0x10),
+        (IMG_FLAG_REQUIRES_RESET | IMG_FLAG_EXCEEDS_MTFA, NvmeStatus::FW_ACT_REQUIRES_CTRL_RESET, 0x11), // a reset need outranks the time
+        (IMG_FLAG_REQUIRES_CONVENTIONAL_RESET | IMG_FLAG_REQUIRES_NSSR | IMG_FLAG_REQUIRES_RESET, NvmeStatus::FW_ACT_REQUIRES_CONVENTIONAL_RESET, 0x0B),
+    ] {
+        let ssd = Ssd::new();
+        run(&ssd, async {
+            ssd.fw_download(&img("5.0.0", flags, 100)).await.unwrap();
+            let s = ssd.fw_commit(2, CA_REPLACE_ACTIVATE_NOW).await;
+            assert_eq!(s, want, "flags {flags:#x}");
+            assert_eq!((s.sct, s.sc, s.dnr), (1, sc, false));
+            let l = ssd.fw_slot_info().await.unwrap();
+            assert_eq!((l.active, l.next), (1, 2), "stored and pending");
+            assert_eq!(fr(&ssd).await, "0.2.0");
+        });
+        let ssd = ssd.power_cycle();
+        run(&ssd, async {
+            assert_eq!(fr(&ssd).await, "5.0.0", "flags {flags:#x}");
+        });
+    }
+}
+
+#[test]
+fn an_image_whose_activation_exceeds_mtfa_is_stored_but_not_activated() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        ssd.fw_download(&img("6.0.0", IMG_FLAG_EXCEEDS_MTFA, 100)).await.unwrap();
+        let s = ssd.fw_commit(2, CA_REPLACE_ACTIVATE_NOW).await;
+        assert_eq!(s, NvmeStatus::FW_ACT_MAX_TIME_VIOLATION);
+        assert_eq!((s.sct, s.sc, s.dnr), (1, 0x12, false));
+        // stored, not running and not pending: the host activates it with a reset (Commit Action 010b)
+        let l = ssd.fw_slot_info().await.unwrap();
+        assert_eq!((l.active, l.next), (1, 0));
+        assert_eq!(l.revs[1].as_deref(), Some("6.0.0"));
+        assert_eq!(fr(&ssd).await, "0.2.0");
+        assert_eq!(ssd.fw_commit(2, CA_ACTIVATE_AT_RESET).await, NvmeStatus::SUCCESS);
+        // the other actions take it as before
+        ssd.fw_download(&img("6.0.1", IMG_FLAG_EXCEEDS_MTFA, 100)).await.unwrap();
+        assert_eq!(ssd.fw_commit(3, CA_REPLACE_ACTIVATE_AT_RESET).await, NvmeStatus::SUCCESS);
+    });
+    let ssd = ssd.power_cycle();
+    run(&ssd, async {
+        assert_eq!(fr(&ssd).await, "6.0.1");
+    });
+}
+
+#[test]
+fn activation_kinds_round_trip_through_their_nor_code() {
+    for a in [Activation::Live, Activation::ControllerReset, Activation::SubsystemReset, Activation::ConventionalReset, Activation::ExceedsMtfa] {
+        assert_eq!(Activation::from_code(a as u8), a);
+    }
+    assert_eq!(Activation::from_code(9), Activation::ConventionalReset, "an unknown code is treated as needing the strongest reset");
 }
 
 #[test]

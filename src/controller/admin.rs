@@ -964,7 +964,12 @@ impl Ssd {
                 if self.ns_active_csi(cmd.nsid).is_none() {
                     return Err(NvmeStatus::INVALID_NAMESPACE);
                 }
-                write_ns_descriptors(ver, cmd.nsid, if cmd.nsid == NSID_KV { self.ns.kv_gen() } else { self.ns.get(cmd.nsid).map_or(0, |e| e.gen) }, b);
+                let gen = match cmd.nsid {
+                    NSID_KV => self.ns.kv_gen(),
+                    n if crate::ns::ext_bit(n).is_some() => self.ns.ext_gen(n), // a new NGUID for each life of the namespace
+                    n => self.ns.get(n).map_or(0, |e| e.gen),
+                };
+                write_ns_descriptors(ver, cmd.nsid, gen, b);
             }
             // 2.0+: command-set specific and command-set independent structures.
             CNS_NVM_NAMESPACE | CNS_NVM_CONTROLLER | CNS_NS_INDEPENDENT if ver >= NvmeVersion::V2_0 => {
@@ -1049,7 +1054,7 @@ impl Ssd {
             None => return Err(NvmeStatus::INVALID_NAMESPACE),
             Some(c) if c != csi => return Err(NvmeStatus::INVALID_FIELD),
             Some(CSI_NVM) => {} // all zero
-            Some(CSI_SLM) => crate::compute::write_slm_identify_namespace(b),
+            Some(CSI_SLM) => crate::slm::write_slm_identify_namespace(self.slm_size(), b),
             Some(CSI_KV) => self.kv_identify_ns(b),
             Some(CSI_ZNS) => crate::zns::write_zns_identify_namespace(b),
             Some(_) => crate::compute::write_cp_identify_namespace(b),

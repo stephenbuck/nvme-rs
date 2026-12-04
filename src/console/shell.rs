@@ -4266,7 +4266,7 @@ impl Ssd {
             let n = i as u8 + 1;
             let (act, nxt) = (if n == active { " active" } else { "" }, if n == next { " next" } else { "" });
             match sl {
-                Some(x) => w!(o, "slot {n}: {:<8} {:>8} bytes{}{}{}\n", rev_str(&x.rev), x.size, if x.requires_reset { " (reset)" } else { "" }, act, nxt),
+                Some(x) => w!(o, "slot {n}: {:<8} {:>8} bytes{}{}{}\n", rev_str(&x.rev), x.size, if x.activation.needs_reset() { " (reset)" } else { "" }, act, nxt),
                 None => w!(o, "slot {n}: empty{act}{nxt}\n"),
             }
         }

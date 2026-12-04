@@ -86,7 +86,7 @@ fn identify_wire_format() {
     assert_eq!(c[512], 0x66); // SQES: 64-byte entries
     assert_eq!(c[513], 0x44); // CQES: 16-byte entries
     assert_eq!(le_u16(&c, 514), (QUEUE_DEPTH - 1) as u16); // MAXCMD
-    assert_eq!(le_u32(&c, 516), 8); // NN: NVM + Compute + SLM + KV + ZNS namespaces + 3 creatable NSIDs
+    assert_eq!(le_u32(&c, 516), 16); // NN: NVM + Compute + SLM + KV + ZNS namespaces + 11 creatable NSIDs
     assert_eq!(c[525], 1); // VWC
 
     let mut n = [0u8; 4096];
@@ -207,7 +207,7 @@ fn identify_namespace_and_list() {
         assert_eq!(ssd.identify_namespace(NSID).await.unwrap().nuse, 5);
 
         assert_eq!(ssd.identify_namespace(2).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE); // not an NVM namespace
-        assert_eq!(ssd.identify_namespace(9).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
+        assert_eq!(ssd.identify_namespace(17).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
         assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![1, 2, 3, 4, 5]);
         assert_eq!(ssd.identify_ns_list(1).await.unwrap(), vec![2, 3, 4, 5]);
         assert!(ssd.identify_ns_list(5).await.unwrap().is_empty());
@@ -1185,7 +1185,7 @@ fn identify_cns_by_version() {
                 let c = ask(cns, NSID, 0).await;
                 if modern {
                     assert!(c.status.is_success(), "{} CNS {:#x}", v.name(), cns);
-                    assert_eq!(ask(cns, 9, 0).await.status, NvmeStatus::INVALID_NAMESPACE);
+                    assert_eq!(ask(cns, 17, 0).await.status, NvmeStatus::INVALID_NAMESPACE);
                 } else {
                     assert_eq!(c.status, NvmeStatus::INVALID_FIELD, "{} CNS {:#x}", v.name(), cns);
                 }

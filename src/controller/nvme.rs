@@ -446,7 +446,10 @@ impl NvmeStatus {
     pub const FW_INVALID_SLOT: Self = Self::fail(1, 0x06);
     pub const FW_INVALID_IMAGE: Self = Self::fail(1, 0x07);
     /// The image was committed, but it takes a controller level reset to activate it.
+    pub const FW_ACT_REQUIRES_CONVENTIONAL_RESET: Self = Self { sct: 1, sc: 0x0B, dnr: false };
+    pub const FW_ACT_REQUIRES_NSSR: Self = Self { sct: 1, sc: 0x10, dnr: false };
     pub const FW_ACT_REQUIRES_CTRL_RESET: Self = Self { sct: 1, sc: 0x11, dnr: false };
+    pub const FW_ACT_MAX_TIME_VIOLATION: Self = Self { sct: 1, sc: 0x12, dnr: false };
     pub const FW_ACTIVATION_PROHIBITED: Self = Self::fail(1, 0x13);
     pub const OVERLAPPING_RANGE: Self = Self::fail(1, 0x14);
     /// Device Self-test in Progress.
@@ -645,7 +648,10 @@ const STATUS_NAMES: &[(u8, u8, StatusSet, &str)] = {
         (1, 0x0A, Any, "Invalid Format"),
         (1, 0x0C, Any, "Invalid Queue Deletion"),
         (1, 0x0D, Any, "Feature Identifier Not Saveable"),
+        (1, 0x0B, Any, "Firmware Activation Requires Conventional Reset"),
+        (1, 0x10, Any, "Firmware Activation Requires NVM Subsystem Reset"),
         (1, 0x11, Any, "Firmware Activation Requires Controller Level Reset"),
+        (1, 0x12, Any, "Firmware Activation Requires Maximum Time Violation"),
         (1, 0x13, Any, "Firmware Activation Prohibited"),
         (1, 0x14, Any, "Overlapping Range"),
         (1, 0x15, Any, "Namespace Insufficient Capacity"),

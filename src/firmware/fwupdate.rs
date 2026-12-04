@@ -39,8 +39,80 @@ use crate::time::sleep_ns;
 
 pub const IMG_MAGIC: &[u8; 8] = b"SSDFWIMG";
 pub const IMG_HEADER_LEN: usize = 32;
-/// Image flag: activation needs a reset (it cannot be activated by Commit Action 011b).
+/// Image flag: activation needs a Controller Level Reset (it cannot be activated by Commit Action 011b).
 pub const IMG_FLAG_REQUIRES_RESET: u32 = 1;
+/// Image flag: activation needs an NVM Subsystem Reset.
+pub const IMG_FLAG_REQUIRES_NSSR: u32 = 1 << 1;
+/// Image flag: activation needs a Conventional Reset (a power cycle or PERST#).
+pub const IMG_FLAG_REQUIRES_CONVENTIONAL_RESET: u32 = 1 << 2;
+/// Image flag: activating it without a reset would take longer than MTFA (Identify Controller), so Commit Action 011b refuses.
+pub const IMG_FLAG_EXCEEDS_MTFA: u32 = 1 << 3;
+
+/// How an image may be activated, from its flags (the strongest reset wins).  The value is what the NOR slot record keeps (0 and 1 are
+/// the old "requires reset" byte).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum Activation {
+    /// Commit Action 011b activates it at once.
+    #[default]
+    Live = 0,
+    /// It needs a Controller Level Reset (status 11h on 011b).
+    ControllerReset = 1,
+    /// It needs an NVM Subsystem Reset (status 10h on 011b).
+    SubsystemReset = 2,
+    /// It needs a Conventional Reset (status 0Bh on 011b).
+    ConventionalReset = 3,
+    /// Live activation would exceed MTFA (status 12h on 011b): it is stored but neither activated nor made pending.
+    ExceedsMtfa = 4,
+}
+
+impl Activation {
+    /// From the image header's flags.
+    #[must_use]
+    pub fn from_flags(flags: u32) -> Self {
+        if flags & IMG_FLAG_REQUIRES_CONVENTIONAL_RESET != 0 {
+            Activation::ConventionalReset
+        } else if flags & IMG_FLAG_REQUIRES_NSSR != 0 {
+            Activation::SubsystemReset
+        } else if flags & IMG_FLAG_REQUIRES_RESET != 0 {
+            Activation::ControllerReset
+        } else if flags & IMG_FLAG_EXCEEDS_MTFA != 0 {
+            Activation::ExceedsMtfa
+        } else {
+            Activation::Live
+        }
+    }
+
+    /// From the NOR slot record's byte (an unknown value reads as needing a conventional reset, the safe side).
+    #[must_use]
+    pub fn from_code(b: u8) -> Self {
+        match b {
+            0 => Activation::Live,
+            1 => Activation::ControllerReset,
+            2 => Activation::SubsystemReset,
+            4 => Activation::ExceedsMtfa,
+            _ => Activation::ConventionalReset,
+        }
+    }
+
+    /// Does the image need a reset of some kind to run (it cannot be activated by Commit Action 011b)?
+    #[must_use]
+    pub fn needs_reset(self) -> bool {
+        self != Activation::Live
+    }
+
+    /// A short word for the shell and the dump tool.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Activation::Live => "live",
+            Activation::ControllerReset => "controller reset",
+            Activation::SubsystemReset => "subsystem reset",
+            Activation::ConventionalReset => "conventional reset",
+            Activation::ExceedsMtfa => "exceeds MTFA",
+        }
+    }
+}
 
 /// Commit actions (CDW10 bits 5:3).
 pub const CA_REPLACE: u8 = 0;
@@ -68,7 +140,8 @@ pub fn build_fw_image(rev: &str, flags: u32, payload: &[u8]) -> Vec<u8> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SlotImage {
     pub rev: [u8; 8],
-    pub requires_reset: bool,
+    /// How the image may be activated (its header flags).
+    pub activation: Activation,
     /// Total image size in bytes (header + payload); 0 for the factory image.
     pub size: u32,
 }
@@ -86,7 +159,7 @@ pub fn parse_fw_image(bytes: &[u8]) -> Option<SlotImage> {
     }
     let mut rev = [b' '; 8];
     rev.copy_from_slice(&bytes[8..16]);
-    Some(SlotImage { rev, requires_reset: get_u32(bytes, 16) & IMG_FLAG_REQUIRES_RESET != 0, size: total as u32 })
+    Some(SlotImage { rev, activation: Activation::from_flags(get_u32(bytes, 16)), size: total as u32 })
 }
 
 /// A firmware revision with trailing spaces / NULs removed, on the stack (at most 8 bytes).
@@ -200,7 +273,7 @@ impl FwUpdState {
         let mut rev = [b' '; 8];
         rev[..FIRMWARE.len()].copy_from_slice(FIRMWARE);
         let mut slots = [None; FW_SLOTS];
-        slots[0] = Some(SlotImage { rev, requires_reset: false, size: 0 });
+        slots[0] = Some(SlotImage { rev, activation: Activation::Live, size: 0 });
         Self::with(slots, 1, 0)
     }
 
@@ -336,6 +409,11 @@ impl FwUpdState {
 
 const FWUG_BYTES: usize = FW_FWUG as usize * 4096;
 
+/// A Firmware Commit status that still means the image was stored in its slot (only its activation is refused or deferred).
+fn committed_but_not_active(s: NvmeStatus) -> bool {
+    [NvmeStatus::FW_ACT_REQUIRES_CONVENTIONAL_RESET, NvmeStatus::FW_ACT_REQUIRES_NSSR, NvmeStatus::FW_ACT_REQUIRES_CTRL_RESET, NvmeStatus::FW_ACT_MAX_TIME_VIOLATION].contains(&s)
+}
+
 impl Ssd {
     /// Firmware Image Download.
     pub(crate) async fn admin_fw_download(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {
@@ -378,7 +456,7 @@ impl Ssd {
         let r = self.admin_fw_commit_inner(cmd).await;
         // with NOR attached the command completes only when image and slot table are durable
         if self.nor.attached()
-            && (r.0 == NvmeStatus::SUCCESS || r.0 == NvmeStatus::FW_ACT_REQUIRES_CTRL_RESET)
+            && (r.0 == NvmeStatus::SUCCESS || committed_but_not_active(r.0))
             && self.nor_sync().await.is_err()
         {
             return (NvmeStatus::INTERNAL_ERROR, 0);
@@ -479,9 +557,15 @@ impl Ssd {
                         fw.next.set(slot);
                         (NvmeStatus::SUCCESS, 0)
                     }
-                    _ if img.requires_reset => {
+                    // 011b with an image that cannot run at once: stored; pending at the next reset, unless only its time is the problem
+                    _ if img.activation == Activation::ExceedsMtfa => (NvmeStatus::FW_ACT_MAX_TIME_VIOLATION, 0),
+                    _ if img.activation.needs_reset() => {
                         fw.next.set(slot);
-                        (NvmeStatus::FW_ACT_REQUIRES_CTRL_RESET, 0)
+                        (match img.activation {
+                            Activation::ConventionalReset => NvmeStatus::FW_ACT_REQUIRES_CONVENTIONAL_RESET,
+                            Activation::SubsystemReset => NvmeStatus::FW_ACT_REQUIRES_NSSR,
+                            _ => NvmeStatus::FW_ACT_REQUIRES_CTRL_RESET,
+                        }, 0)
                     }
                     _ => {
                         self.fw_activate_now(slot).await;

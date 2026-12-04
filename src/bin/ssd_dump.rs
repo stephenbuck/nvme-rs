@@ -349,7 +349,7 @@ fn dump_nor(path: &str, values: bool, extract: Option<(usize, &str)>) -> R<J> {
                 want = Some((size, crc, tlen));
                 e.push(("record", J::Obj(vec![
                     ("valid", J::Bool(true)),
-                    ("requires_reset", J::Bool(v[1] != 0)),
+                    ("activation", s(nvme_rs::fwupdate::Activation::from_code(v[1]).name().to_string())),
                     ("revision", s(String::from_utf8_lossy(&v[2..10]).trim_end_matches('\0').trim().to_string())),
                     ("size", n(size as u64)),
                     ("trailer_len", n(tlen as u64)),
@@ -400,7 +400,7 @@ fn describe_image(b: &[u8]) -> J {
     let size = info.size as usize;
     let mut o: Vec<(&'static str, J)> = vec![
         ("revision", s(String::from_utf8_lossy(&info.rev).trim().to_string())),
-        ("requires_reset", J::Bool(info.requires_reset)),
+        ("activation", s(info.activation.name().to_string())),
         ("payload_bytes", n((size - 32) as u64)),
         ("image_sha256", hex(&nvme_rs::rot::sha256(&b[..size]))),
     ];

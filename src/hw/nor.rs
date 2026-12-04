@@ -792,7 +792,7 @@ fn slot_record(s: &Option<SlotImage>, crc: u32, tlen: u16, v: &mut [u8; SLOT_REC
     v.fill(0);
     if let Some(s) = s {
         v[0] = 1;
-        v[1] = u8::from(s.requires_reset);
+        v[1] = s.activation as u8;
         v[2..10].copy_from_slice(&s.rev);
         v[10..14].copy_from_slice(&s.size.to_le_bytes());
         v[14..18].copy_from_slice(&crc.to_le_bytes());
@@ -1257,7 +1257,7 @@ impl Ssd {
             let r = &rec[..rl];
             let mut rev = [0u8; 8];
             rev.copy_from_slice(&r[2..10]);
-            let img = SlotImage { rev, requires_reset: r[1] != 0, size: le32(r, 10) };
+            let img = SlotImage { rev, activation: crate::fwupdate::Activation::from_code(r[1]), size: le32(r, 10) };
             crcs[i] = le32(r, 14);
             tlens[i] = if rl >= 20 { le16(r, 18) } else { 0 };
             if img.size == 0 {
