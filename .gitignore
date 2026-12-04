@@ -1,2 +1,5 @@
 # Cargo build output (the workspace and each board crate)
 target/
+
+# fio verify state (written by `just fio-stress` / scripts/fio/stress.fio runs)
+*-verify.state
