@@ -301,6 +301,12 @@ embedded-hal-async = { version = "1", optional = true }
 embedded-io-async = { version = "0.7", optional = true }
 embassy-usb = { version = "0.5", optional = true, default-features = false }
 
+# examples/csd-wasm: download and run a WebAssembly program in the compute namespace (examples/csd-wasm/README.md)
+[[example]]
+name = "csd-wasm"
+path = "examples/csd-wasm/run.rs"
+required-features = ["sim", "cs-wasm"]
+
 [[bin]]
 name = "shell"
 path = "src/bin/shell.rs"

@@ -1,0 +1,19 @@
+# The guest program of the csd-wasm example (examples/csd-wasm/README.md): a word count that runs inside the emulated drive's
+# compute namespace.  Its own crate, built for wasm32-unknown-unknown; not part of nvme-rs.
+[package]
+name = "csd-wasm-wordcount"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[workspace]   # detach from any parent workspace
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

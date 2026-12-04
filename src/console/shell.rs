@@ -1784,7 +1784,7 @@ impl Ssd {
     /// `slm read|write|fill|copy ...`: Memory Read / Write / Fill / Copy commands on the local memory namespace.
     #[cfg(all(feature = "cs", feature = "host"))]
     async fn sh_slm_cmd(&self, a: &[&str], o: &mut ShellOut) {
-        const SLM_USAGE: &str = "usage: slm [stats]                   backend, size, counters\n       slm write <off> <hex>            write bytes to local memory\n       slm read <off> <len>             hexdump (len <= 256)\n       slm fill <off> <len> [pattern]   32-bit pattern, default 0\n       slm copy <dst> <off:len>[,..]    gather ranges to dst\nnumbers: decimal or 0x hex; offsets and lengths are dword multiples\n";
+        const SLM_USAGE: &str = "usage: slm [stats]                   backend, size, counters\n       slm write <off> <hex>            write bytes to local memory\n       slm read <off> <len>             hexdump (len <= 256)\n       slm fill <off> <len> [pattern]   32-bit pattern, default 0\n       slm copy <dst> <off:len>[,..]    gather ranges to dst\n       slm bench read|write|fill|copy <bytes> <secs 1..60> [confirm]   one command at a time across the memory; all but read need confirm\nnumbers: decimal or 0x hex; offsets and lengths are dword multiples\n";
         fn fail(o: &mut ShellOut, e: NvmeStatus) {
             w!(o, "failed: {}\n", e.text_in(StatusSet::Compute));
         }
@@ -1817,15 +1817,68 @@ impl Ssd {
                 },
                 _ => o.push_str(SLM_USAGE),
             },
+            [] | ["stats"] => self.sh_slm_stats(o),
+            ["bench", rest @ ..] => self.sh_slm_bench(rest, o).await,
             _ => o.push_str(SLM_USAGE),
         }
     }
 
-    /// `compute <slm|set|prog|run|selftest> ...`: exercise the computational storage namespaces (NSID 2 compute, NSID 3 local memory).
+    /// `slm bench <read|write|fill|copy> <bytes> <secs> [confirm]`: Memory Read / Write / Fill / Copy commands of `bytes` each, one at a
+    /// time (queue depth 1), walking through the local memory (a copy moves the lower half into the upper), for `secs` seconds of wall
+    /// time on the host (virtual time on the simulator) or 200,000 commands.  Prints commands per second, MB/s and the latency spread.
+    #[cfg(all(feature = "cs", feature = "host"))]
+    async fn sh_slm_bench(&self, a: &[&str], o: &mut ShellOut) {
+        let usage = "usage: slm bench read|write|fill|copy <bytes 4..65536, a dword multiple> <secs 1..60> [confirm]   (write, fill and copy change the memory: confirm)\n";
+        let (Some(&kind), Some(len), Some(secs)) = (a.first(), a.get(1).and_then(|s| num(s)).filter(|n| (4..=65536).contains(n) && n % 4 == 0), a.get(2).and_then(|s| num(s)).filter(|s| (1..=60).contains(s))) else {
+            return o.push_str(usage);
+        };
+        if !matches!(kind, "read" | "write" | "fill" | "copy") || kind != "read" && a.get(3) != Some(&"confirm") {
+            return o.push_str(usage);
+        }
+        let size = self.slm_size();
+        // a copy reads the lower half and writes the upper one: the two never overlap
+        let span = if kind == "copy" { size / 2 } else { size };
+        if len > span {
+            return w!(o, "slm bench: {len} B does not fit the local memory ({size} B{})\n", if kind == "copy" { ", half of it for a copy" } else { "" });
+        }
+        let data = alloc::vec![0xA5u8; len as usize];
+        let (t0, mut off) = (bench_ns(), 0u64);
+        let (mut ops, mut errs) = (0u64, 0u64);
+        let mut first_err = None;
+        let mut lat = LatHist::new();
+        while bench_ns() < t0 + secs * 1_000_000_000 && ops < 200_000 {
+            if off + len > span {
+                off = 0;
+            }
+            let ts = bench_ns();
+            let r = match kind {
+                "read" => self.slm_read(off, len as usize).await.map(drop),
+                "write" => self.slm_write(off, &data).await,
+                "fill" => self.slm_fill_pattern(off, len as usize, 0x5A5A_5A5A).await,
+                _ => self.slm_copy(span + off, &[(off, len as u32)]).await,
+            };
+            lat.add(bench_ns() - ts);
+            if let Err(e) = r {
+                errs += 1;
+                first_err.get_or_insert(e);
+            }
+            ops += 1;
+            off += len;
+        }
+        let el = (bench_ns() - t0).max(1);
+        w!(o, "slm {kind} {len} B (backend {}): {ops} commands in {} ms  {errs} errors", self.slm_backend(), el / 1_000_000);
+        if let Some(e) = first_err {
+            w!(o, " (first: {})", e.text_in(StatusSet::Compute));
+        }
+        w!(o, "\n{} commands/s  {} MB/s  ", ops * 1_000_000_000 / el, kib(ops * len * 1_000_000_000 / el / 1024));
+        lat.line(o);
+    }
+
+    /// `compute <queue|set|prog|run|selftest> ...`: exercise the compute namespace (NSID 2); the local memory (NSID 3) is the top-level `slm`.
     #[cfg(all(feature = "cs", feature = "host"))]
     async fn sh_compute_cmd(&self, a: &[&str], o: &mut ShellOut) {
         use crate::cs::compute::*;
-        const USAGE: &str = "usage: compute                          programs, range sets, counters\n       compute queue                    parked Execute commands\n       compute slm ...                  the same as `slm ...`\n       compute set new <off:len>[,..]   create a range set, prints its id\n       compute set del <id>\n       compute set list\n       compute run <prog> <off:len>[,..]|set:<id> [p1] [p2]   prog: number, crc32, count, fill, sum32\n       compute prog list                program list log page\n       compute prog activate|deactivate <n|all>\n       compute prog unload <n>\n       compute prog load <n> sumbytes   built-in eBPF sample (sum of all bytes)\n       compute prog load <n> ebpf <hex>   raw eBPF program image\n       compute selftest                 run the device programs and compare with host results\nnumbers: decimal or 0x hex\n";
+        const USAGE: &str = "usage: compute                          programs, range sets, counters\n       compute queue                    parked Execute commands\n       compute set new <off:len>[,..]   create a range set, prints its id\n       compute set del <id>\n       compute set list\n       compute run <prog> <off:len>[,..]|set:<id> [p1] [p2]   prog: number, crc32, count, fill, sum32\n       compute prog list                program list log page\n       compute prog activate|deactivate <n|all>\n       compute prog unload <n>\n       compute prog load <n> sumbytes   built-in eBPF sample (sum of all bytes)\n       compute prog load <n> ebpf <hex>|slm:<off>:<len>   raw eBPF program image, on the line or staged in local memory\n       compute prog load <n> wasm <hex>|slm:<off>:<len>   WebAssembly module (feature cs-wasm; examples/csd-wasm)\n       compute selftest                 run the device programs and compare with host results\nnumbers: decimal or 0x hex\n";
         if self.nvme.version < NvmeVersion::V2_0 {
             return o.push_str("not available before NVMe 2.0\n");
         }
@@ -1833,7 +1886,6 @@ impl Ssd {
             w!(o, "failed: {}\n", e.text_in(StatusSet::Compute));
         }
         match a {
-            ["slm", rest @ ..] => self.sh_slm_cmd(rest, o).await,
             ["set", "new", r] => match Self::cs_ranges(r) {
                 Some(r) => match self.cp_create_range_set(&r).await {
                     Ok(id) => w!(o, "range set {id} created\n"),
@@ -1910,15 +1962,33 @@ impl Ssd {
                 },
                 None => o.push_str(USAGE),
             },
+            #[cfg(any(feature = "cs-ebpf", feature = "cs-wasm"))]
             ["prog", "load", n, kind, rest @ ..] => {
                 let Some(pind) = num(n).and_then(|v| u16::try_from(v).ok()) else { return o.push_str(USAGE) };
-                let (ptype, image) = match (*kind, rest) {
+                // the image: hex on the line, or `slm:<off>:<len>`, read from the local memory (a command line is SHELL_LINE_MAX bytes:
+                // a real image is staged there with `slm write`s first)
+                let image_of = async |h: &str| -> Result<alloc::vec::Vec<u8>, &'static str> {
+                    let Some(at) = h.strip_prefix("slm:") else { return Self::cs_hex(h).ok_or("hex: an even number of hex digits\n") };
+                    let Some((Some(off), Some(len))) = at.split_once(':').map(|(a, b)| (num(a), num(b))) else { return Err("slm:<off>:<len>\n") };
+                    // Memory Read moves whole dwords: read up to the next one, keep `len`
+                    let mut b = self.slm_read(off, (len as usize).next_multiple_of(4)).await.map_err(|_| "failed: Memory Read of the image\n")?;
+                    b.truncate(len as usize);
+                    Ok(b)
+                };
+                // typed: without cs-ebpf and cs-wasm every arm returns, and nothing else names the type
+                let (ptype, image): (u8, alloc::vec::Vec<u8>) = match (*kind, rest) {
                     #[cfg(feature = "cs-ebpf")]
                     ("sumbytes", []) => (PTYPE_EBPF, crate::ebpf::asm::encode(&crate::ebpf::asm::sum_bytes())),
                     #[cfg(feature = "cs-ebpf")]
-                    ("ebpf", [h]) => match Self::cs_hex(h) {
-                        Some(b) => (PTYPE_EBPF, b),
-                        None => return o.push_str("hex: an even number of hex digits\n"),
+                    ("ebpf", [h]) => match image_of(h).await {
+                        Ok(b) => (PTYPE_EBPF, b),
+                        Err(e) => return o.push_str(e),
+                    },
+                    // padded to a multiple of 4 bytes, as Load Program wants (docs/WASM.md)
+                    #[cfg(feature = "cs-wasm")]
+                    ("wasm", [h]) => match image_of(h).await {
+                        Ok(b) => (PTYPE_WASM, crate::wasm::pad_image(&b)),
+                        Err(e) => return o.push_str(e),
                     },
                     _ => return o.push_str(USAGE),
                 };
@@ -3727,9 +3797,9 @@ const COMMANDS: &[(&str, &str)] = &[
     #[cfg(feature = "kv")]
     ("kv", "key value store: counters; put|putx|putp|get|del|exists|list|fill|clear|bench"),
     #[cfg(feature = "cs")]
-    ("slm", "[stats|read|write|fill|copy] the subsystem local memory namespace (NSID 3): backend, size and counters; Memory Read / Write / Fill / Copy"),
+    ("slm", "[stats|read|write|fill|copy|bench] the subsystem local memory namespace (NSID 3): backend, size and counters; Memory Read / Write / Fill / Copy; bench: their speed at queue depth 1"),
     #[cfg(feature = "cs")]
-    ("compute", "[queue|slm|set|prog|run|selftest] computational programs, range sets, local memory and counters; `compute` alone shows the state, `queue` the parked Execute commands, `compute selftest` runs the programs"),
+    ("compute", "[queue|set|prog|run|selftest] computational programs, range sets and counters (the local memory is `slm`); `compute` alone shows the state, `queue` the parked Execute commands, `compute selftest` runs the programs"),
     ("dma", "DMA copy backend; engine transfers, bytes, errors"),
     #[cfg(feature = "sanitize")]
     ("sanitize", "sanitize status; `sanitize start confirm` runs a block erase (destroys all data)"),
@@ -4994,16 +5064,20 @@ impl Ssd {
             return o.push_str("not available before NVMe 2.0\n");
         }
         match a {
-            [] | ["stats"] => {
-                let t = self.slm_stats();
-                w!(o, "local memory (NSID 3): {} B ({} KiB), backend {}\n", self.slm_size(), self.slm_size() / 1024, self.slm_backend());
-                w!(o, "{} reads, {} writes, {} fills, {} copies, {} B moved, {} backend faults\n", t.reads, t.writes, t.fills, t.copies, t.bytes, t.faults);
-            }
+            [] | ["stats"] => self.sh_slm_stats(o),
             #[cfg(feature = "host")]
             _ => self.sh_slm_cmd(a, o).await,
             #[cfg(not(feature = "host"))]
             _ => o.push_str("usage: slm [stats]\n"),
         }
+    }
+
+    /// `slm` / `slm stats`: the local memory's size, the backend that holds it, and its counters.
+    #[cfg(feature = "cs")]
+    fn sh_slm_stats(&self, o: &mut ShellOut) {
+        let t = self.slm_stats();
+        w!(o, "local memory (NSID 3): {} B ({} KiB), backend {}\n", self.slm_size(), self.slm_size() / 1024, self.slm_backend());
+        w!(o, "{} reads, {} writes, {} fills, {} copies, {} B moved, {} backend faults\n", t.reads, t.writes, t.fills, t.copies, t.bytes, t.faults);
     }
 
     /// The NVM subsystem as the firmware sees it: which controllers exist, what they share, and which namespace is attached where.

@@ -10,6 +10,12 @@ sim:
 test:
     cargo test --release
 
+# examples/csd-wasm: build the word-count WebAssembly program and run it inside the drive (args: [program.wasm] [text file])
+example-csd-wasm *args:
+    rustup target list --installed | grep -qx wasm32-unknown-unknown || rustup target add wasm32-unknown-unknown
+    cargo build --release --target wasm32-unknown-unknown --manifest-path examples/csd-wasm/program/Cargo.toml
+    cargo run --release --example csd-wasm --features sim,cs-wasm -- {{args}}
+
 # the drive as a PCIe function on this Linux machine (needs the PCIem kernel module and root)
 pciem:
     scripts/pciem_build.sh

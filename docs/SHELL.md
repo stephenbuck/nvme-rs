@@ -139,12 +139,14 @@ One table (`COMMANDS`) and one dispatcher in `src/console/shell.rs` hold every b
 | `tcp stats` | PDU, byte, command, R2T, termination and digest-error counters |
 | `tcp close <id\|all>` | close one connection or all (I/O connections first; closing the admin connection ends the association) |
 | `tcp selftest confirm [hdgst] [ddgst]` | loopback session: handshake, admin Connect, Identify (checks the NQN), I/O Connect, write / read back / restore LBA 0.  Then reads the discovery log.  Deletes I/O queue pair 1 and needs no association to be open |
-| `compute slm write <off> <hex>`, `slm read <off> <len>` | (features `cs`, `host`) write bytes to subsystem local memory; hexdump up to 256 bytes |
-| `compute slm fill <off> <len> [pattern]`, `slm copy <dst> <off:len>[,..]` | Memory Fill with a 32-bit pattern; Memory Copy (gather) |
+| `slm`, `slm stats` | (feature `cs`) the subsystem local memory (NSID 3): size, the backend that holds it, counters |
+| `slm write <off> <hex>`, `slm read <off> <len>` | (features `cs`, `host`) write bytes to subsystem local memory; hexdump up to 256 bytes |
+| `slm fill <off> <len> [pattern]`, `slm copy <dst> <off:len>[,..]` | Memory Fill with a 32-bit pattern; Memory Copy (gather) |
+| `slm bench read\|write\|fill\|copy <bytes> <secs> [confirm]` | Memory Read / Write / Fill / Copy commands of `bytes` (a dword multiple, at most 64 KiB) one at a time across the memory (a copy moves the lower half into the upper) for 1-60 s: commands per second, MB/s, latency spread, and the backend.  All but `read` change the memory and need `confirm` |
 | `compute set new <off:len>[,..]`, `set del <id>`, `set list` | memory range sets |
 | `compute run <prog> <off:len>[,..]\|set:<id> [p1] [p2]` | Execute a program; `prog` is a number or `crc32`, `count`, `fill`, `sum32`.  Device-defined programs must be active first |
 | `compute prog list\|activate <n\|all>\|deactivate <n\|all>\|unload <n>` | program management |
-| `compute prog load <n> sumbytes` / `ebpf <hex>` | load the built-in eBPF sample (sum of bytes) or a raw eBPF image (inactive until activated) |
+| `compute prog load <n> sumbytes` / `ebpf <image>` / `wasm <image>` | load the built-in eBPF sample (sum of bytes), a raw eBPF image, or (feature `cs-wasm`) a WebAssembly module, inactive until activated.  `<image>` is hex on the line, or `slm:<off>:<len>`: read from the local memory, where `slm write`s staged it (a line holds 128 bytes; examples/csd-wasm) |
 | `compute selftest` | fill local memory with a pattern, run the device programs (and the eBPF sample) and compare with host-computed results |
 | `nand` | the media backend (the FTL, or another `Media`) and the NAND driver under it (simulated, file image, NOR, flash controller), the geometry, and (when there is NAND) the flash controller counters: page reads, programs, erases, ECC corrected pages and bits, read retries, uncorrectable pages, failed programs and erases, bad blocks (totals; the model keeps no per-die ECC counters or read levels).  Replaces `nandctl` |
 | `heap [mark \| reset]` | allocations, frees, live and peak bytes, allocations since `heap mark`. Needs the global allocator wrapped in `heapstat::Counting`; otherwise it says so |
