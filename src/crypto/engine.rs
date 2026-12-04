@@ -25,7 +25,7 @@ use aes::{Aes256, Block};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// Key slots an engine must offer: one per Opal locking row, one per namespace without Opal, and the drive's own.
-pub const KEY_SLOTS: usize = 32;
+pub const KEY_SLOTS: usize = 40;
 /// An AES-256-XTS key: two AES-256 keys (data, tweak).
 pub const XTS_KEY_LEN: usize = 64;
 
@@ -162,7 +162,7 @@ impl CipherEngine for CipherBackend {
 #[cfg(feature = "cipher-null")]
 #[derive(Debug)]
 pub struct NullCipher {
-    loaded: u32,
+    loaded: u64,
 }
 
 #[cfg(feature = "cipher-null")]

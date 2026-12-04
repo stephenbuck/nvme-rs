@@ -41,19 +41,21 @@ pub const COMID_COUNT: u16 = 1;
 /// Locking ranges per namespace besides its global range.
 pub const MAX_RANGES: usize = 8;
 /// Rows of the Locking table, shared by all namespaces (Configurable Namespace Locking, CNL):
-/// row 0 = NSID 1's global range, 1..=8 = ranges that start out on NSID 1, 9..=11 = the global ranges of NSIDs 6..=8,
-/// 12..=19 = spare ranges that start out unassigned (NamespaceID 0), 20..=23 = the global ranges of NSIDs 2..=5 (compute, SLM, KV,
+/// row 0 = NSID 1's global range, 1..=8 = ranges that start out on NSID 1, 9..=19 = the global ranges of NSIDs 6..=16,
+/// 20..=27 = spare ranges that start out unassigned (NamespaceID 0), 28..=31 = the global ranges of NSIDs 2..=5 (compute, SLM, KV,
 /// ZNS), which have no LBA ranges to split: their one row locks the whole namespace.
-pub const ROWS: usize = 24;
+pub const ROWS: usize = GLOBAL_EXT_ROW + (NS_EXT_LAST - NS_EXT_FIRST + 1) as usize;
+/// Spare rows (unassigned at first).
+pub const SPARE_ROWS: usize = 8;
 /// First row of the global ranges of the other command sets' namespaces (NSIDs 2..=5).
-const GLOBAL_EXT_ROW: usize = 20;
+const GLOBAL_EXT_ROW: usize = SPARE_ROW + SPARE_ROWS;
 /// The first and last of those namespaces.
 const NS_EXT_FIRST: u32 = 2;
 const NS_EXT_LAST: u32 = 5;
 /// First row of the dynamic namespaces' global ranges.
 const GLOBAL_DYN_ROW: usize = 1 + MAX_RANGES;
 /// First spare row.
-const SPARE_ROW: usize = GLOBAL_DYN_ROW + NS_DYN_COUNT as usize;
+pub const SPARE_ROW: usize = GLOBAL_DYN_ROW + NS_DYN_COUNT as usize;
 
 /// The namespace whose global range row `n` is (None for an ordinary range).
 const fn row_global_ns(n: usize) -> Option<u32> {
@@ -75,7 +77,7 @@ const fn row_default_ns(n: usize) -> u32 {
         None => 0,
     }
 }
-/// Slot of a namespace in per-namespace arrays (NSID 1, then 6..=8, then 2..=5).
+/// Slot of a namespace in per-namespace arrays (NSID 1, then the dynamic ones, then 2..=5).
 fn ns_slot(nsid: u32) -> Option<usize> {
     if nsid == NSID {
         Some(0)

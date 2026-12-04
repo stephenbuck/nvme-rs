@@ -143,8 +143,8 @@ pub struct RsvNotification {
     pub nsid: u32,
 }
 
-/// Namespace ids reservations can address (this controller has 1 ..= 8).
-const RSV_NS_SLOTS: usize = 9;
+/// Namespace ids reservations can address: every NSID up to the controller's NN.
+const RSV_NS_SLOTS: usize = (crate::nvme::NS_DYN_FIRST + crate::nvme::NS_DYN_COUNT) as usize;
 
 /// Reservation state per namespace, in a fixed table indexed by NSID (no heap).
 #[derive(Debug)]

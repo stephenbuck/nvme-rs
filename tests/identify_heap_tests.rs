@@ -6,7 +6,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use nvme_rs::config::*;
-use nvme_rs::ns::ns_name;
+use nvme_rs::ns::{ns_name, NS_SLOTS};
 use nvme_rs::nvme::*;
 use nvme_rs::{sim, AdminCmd, Ssd};
 
@@ -766,7 +766,7 @@ fn namespace_processing_stays_off_the_heap() {
         assert!(r.is_ok(), "{r:?}");
         let mut ids = Vec::new();
         let lb = LOGICAL_BLOCKS as u64;
-        for (k, blocks) in [lb / 4, lb / 8, lb / 16, lb / 32].into_iter().enumerate() {
+        for (k, blocks) in (0..NS_SLOTS).map(|i| lb / (4 << i.min(5)) / 2).enumerate() {
             let r = m!(format!("create #{k}"), ssd.ns_create(blocks));
             ids.push(r.unwrap_or_else(|e| panic!("create #{k} ({blocks} blocks): {e:?}")));
         }

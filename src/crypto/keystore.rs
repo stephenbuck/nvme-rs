@@ -24,6 +24,9 @@ use super::sha256::hmac_sha256;
 
 /// The slot of every block no namespace or range claims.
 pub const DRIVE_SLOT: usize = KEY_SLOTS - 1;
+// with Opal every locking row has a slot of its own, below the drive's
+#[cfg(feature = "tcg")]
+const _: () = assert!(crate::opal::ROWS < DRIVE_SLOT, "a key slot per Opal row and one for the drive");
 /// A key-encryption key (an authority's, the device's or the LSK).
 pub type Kek = Zeroizing<[u8; 32]>;
 /// A 32-byte secret wrapped with AES Key Wrap.
@@ -317,7 +320,7 @@ impl KeyStore {
     pub const DURABLE_MAX: usize = 3 + 1 + 40 + 4 + 1 + KEY_SLOTS * (1 + 1 + 4 + 40) + 1 + 9 * (1 + 40);
 
     /// The record, appended to `v`; the device secret is wrapped under `root` when there is one.
-    #[allow(clippy::cast_possible_truncation)] // counts and indices below KEY_SLOTS (32) and 9 authorities: they fit a byte (asserted below)
+    #[allow(clippy::cast_possible_truncation)] // counts and indices below KEY_SLOTS (40) and 9 authorities: they fit a byte (asserted below)
     pub fn durable_into(&self, v: &mut Vec<u8>, root: Option<&Kek>) {
         v.extend_from_slice(b"KS\x02");
         if let Some(r) = root {

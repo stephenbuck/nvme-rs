@@ -74,7 +74,7 @@ fn rows_start_on_their_default_namespaces_and_discovery_advertises_cnl() {
         let l = ssd.opal_discovery().await.unwrap();
         assert!(l.features.contains(&0x0403));
         let s = activate(&ssd).await;
-        for (n, ns, global) in [(0, 1, true), (1, 1, false), (8, 1, false), (9, 6, true), (10, 7, true), (11, 8, true), (12, 0, false), (19, 0, false)] {
+        for (n, ns, global) in [(0, 1, true), (1, 1, false), (8, 1, false), (9, 6, true), (10, 7, true), (11, 8, true), (19, 16, true), (20, 0, false), (27, 0, false)] {
             assert_eq!(col(&ssd, &s, n, COL_NSID).await, V::Int(ns), "row {n}");
             assert_eq!(col(&ssd, &s, n, COL_GLOBAL).await, V::Int(global as u64), "row {n}");
         }
@@ -92,8 +92,8 @@ fn namespaces_lock_independently_and_lbas_are_namespace_relative() {
             assert_eq!(put(&ssd, ns, 500, 0x70 + ns as u8).await, Status::Success);
         }
         let s = activate(&ssd).await;
-        bind(&ssd, &s, 12, 6, 0, 100).await.unwrap(); // NS 6, blocks 0..100
-        lock(&ssd, &s, 12, true, true).await.unwrap();
+        bind(&ssd, &s, 20, 6, 0, 100).await.unwrap(); // NS 6, blocks 0..100
+        lock(&ssd, &s, 20, true, true).await.unwrap();
         assert_eq!(get(&ssd, 6, 10).await.0, DENIED);
         assert_eq!(put(&ssd, 6, 10, 1).await, DENIED);
         assert_eq!(get(&ssd, 6, 500).await, (Status::Success, 0x76), "outside the range, in the (unlocked) global range");
@@ -105,7 +105,7 @@ fn namespaces_lock_independently_and_lbas_are_namespace_relative() {
         assert_eq!(get(&ssd, 7, 10).await.0, DENIED);
         assert_eq!(put(&ssd, 7, 10, 2).await, Status::Success, "only reads are locked");
         assert_eq!(get(&ssd, 6, 500).await, (Status::Success, 0x76));
-        lock(&ssd, &s, 12, false, false).await.unwrap();
+        lock(&ssd, &s, 20, false, false).await.unwrap();
         assert_eq!(get(&ssd, 6, 10).await, (Status::Success, 0x66));
     });
 }
@@ -116,14 +116,14 @@ fn a_range_of_one_namespace_can_overlap_a_range_of_another_but_not_its_own() {
     run(&ssd, async {
         two_namespaces(&ssd).await;
         let s = activate(&ssd).await;
-        bind(&ssd, &s, 12, 6, 100, 100).await.unwrap();
-        bind(&ssd, &s, 13, 7, 100, 100).await.unwrap(); // same blocks, other namespace
-        assert_eq!(bind(&ssd, &s, 14, 6, 150, 10).await, Err(MS_INVALID_PARAMETER), "overlaps row 12 on NS 6");
+        bind(&ssd, &s, 20, 6, 100, 100).await.unwrap();
+        bind(&ssd, &s, 21, 7, 100, 100).await.unwrap(); // same blocks, other namespace
+        assert_eq!(bind(&ssd, &s, 22, 6, 150, 10).await, Err(MS_INVALID_PARAMETER), "overlaps row 20 on NS 6");
         // a failed Set changed nothing
-        assert_eq!(col(&ssd, &s, 14, 4).await, V::Int(0));
-        assert_eq!(bind(&ssd, &s, 14, 6, NS_BLOCKS - 5, 10).await, Err(MS_INVALID_PARAMETER), "past the end of NS 6");
-        assert_eq!(bind(&ssd, &s, 14, 7, NS_BLOCKS, 1).await, Err(MS_INVALID_PARAMETER));
-        assert_eq!(bind(&ssd, &s, 14, 6, NS_BLOCKS - 10, 10).await, Ok(()), "exactly to the end");
+        assert_eq!(col(&ssd, &s, 22, 4).await, V::Int(0));
+        assert_eq!(bind(&ssd, &s, 22, 6, NS_BLOCKS - 5, 10).await, Err(MS_INVALID_PARAMETER), "past the end of NS 6");
+        assert_eq!(bind(&ssd, &s, 22, 7, NS_BLOCKS, 1).await, Err(MS_INVALID_PARAMETER));
+        assert_eq!(bind(&ssd, &s, 22, 6, NS_BLOCKS - 10, 10).await, Ok(()), "exactly to the end");
     });
 }
 
@@ -137,23 +137,23 @@ fn binding_rules() {
             let (ssd, s) = (&ssd, &s);
             async move { ssd.opal_set(s, uid_range(row), &[(COL_NSID, V::Int(v))]).await }
         };
-        assert_eq!(set(12, 8).await, Err(MS_INVALID_PARAMETER), "NSID 8 does not exist");
-        assert_eq!(set(12, 3).await, Err(MS_INVALID_PARAMETER), "not a namespace with locking rows");
-        assert_eq!(set(12, 1 << 33).await, Err(MS_INVALID_PARAMETER));
+        assert_eq!(set(20, 8).await, Err(MS_INVALID_PARAMETER), "NSID 8 does not exist");
+        assert_eq!(set(20, 3).await, Err(MS_INVALID_PARAMETER), "not a namespace with locking rows");
+        assert_eq!(set(20, 1 << 33).await, Err(MS_INVALID_PARAMETER));
         assert_eq!(set(9, 7).await, Err(MS_INVALID_PARAMETER), "a global range row cannot move");
         assert_eq!(set(0, 6).await, Err(MS_INVALID_PARAMETER));
         assert_eq!(ssd.opal_set(&s, uid_range(9), &[(COL_GLOBAL, V::Int(0))]).await, Err(MS_INVALID_PARAMETER), "read only");
         // MAX_RANGES per namespace: the 8 spare rows fit on NS 6, and a 9th (row 1 moves over) does not
-        for n in 12..12 + MAX_RANGES {
+        for n in 20..20 + MAX_RANGES {
             set(n, 6).await.unwrap();
         }
         assert_eq!(set(1, 6).await, Err(MS_INVALID_PARAMETER));
         set(1, 7).await.unwrap(); // NS 7 has room
         // rebinding resets the row: no range or lock travels with it
-        bind(&ssd, &s, 12, 6, 0, 50).await.unwrap();
-        lock(&ssd, &s, 12, true, true).await.unwrap();
-        set(12, 7).await.unwrap();
-        assert_eq!((col(&ssd, &s, 12, 4).await, col(&ssd, &s, 12, 5).await, col(&ssd, &s, 12, 7).await, col(&ssd, &s, 12, 8).await), (V::Int(0), V::Int(0), V::Int(0), V::Int(0)));
+        bind(&ssd, &s, 20, 6, 0, 50).await.unwrap();
+        lock(&ssd, &s, 20, true, true).await.unwrap();
+        set(20, 7).await.unwrap();
+        assert_eq!((col(&ssd, &s, 20, 4).await, col(&ssd, &s, 20, 5).await, col(&ssd, &s, 20, 7).await, col(&ssd, &s, 20, 8).await), (V::Int(0), V::Int(0), V::Int(0), V::Int(0)));
         // users cannot rebind rows, even ones whose lock they control
         assert!(ssd.opal_end_session(&s).await);
         let s = admin1(&ssd).await;
@@ -161,7 +161,7 @@ fn binding_rules() {
         ssd.opal_set(&s, uid_auth_user(1), &[(5, V::Int(1))]).await.unwrap();
         assert!(ssd.opal_end_session(&s).await);
         let u = ssd.opal_start_session(UID_LOCKING_SP, true, Some((uid_auth_user(1), b"u1"))).await.unwrap();
-        assert_eq!(ssd.opal_set(&u, uid_range(13), &[(COL_NSID, V::Int(6))]).await, Err(MS_NOT_AUTHORIZED));
+        assert_eq!(ssd.opal_set(&u, uid_range(21), &[(COL_NSID, V::Int(6))]).await, Err(MS_NOT_AUTHORIZED));
     });
 }
 
@@ -172,30 +172,30 @@ fn deleting_a_namespace_clears_its_rows_and_a_new_one_starts_unlocked() {
         two_namespaces(&ssd).await;
         put(&ssd, 6, 5, 0x11).await;
         let s = activate(&ssd).await;
-        bind(&ssd, &s, 12, 6, 0, 100).await.unwrap();
-        lock(&ssd, &s, 12, true, true).await.unwrap();
+        bind(&ssd, &s, 20, 6, 0, 100).await.unwrap();
+        lock(&ssd, &s, 20, true, true).await.unwrap();
         ssd.opal_set(&s, uid_range(9), &[(5, V::Int(1)), (6, V::Int(1))]).await.unwrap();
         lock(&ssd, &s, 9, true, true).await.unwrap();
-        let k_row = ssd.opal_get(&s, uid_key(12), 0x80, 0x80).await.unwrap();
+        let k_row = ssd.opal_get(&s, uid_key(20), 0x80, 0x80).await.unwrap();
         let k_glob = ssd.opal_get(&s, uid_key(9), 0x80, 0x80).await.unwrap();
         assert!(ssd.opal_end_session(&s).await);
         ssd.ns_detach(6).await.unwrap();
         ssd.ns_delete(6).await.unwrap();
         let s = admin1(&ssd).await;
-        assert_eq!(col(&ssd, &s, 12, COL_NSID).await, V::Int(0), "the spare row is unassigned again");
-        assert_eq!(col(&ssd, &s, 12, 4).await, V::Int(0));
-        assert_eq!(col(&ssd, &s, 12, 7).await, V::Int(0));
+        assert_eq!(col(&ssd, &s, 20, COL_NSID).await, V::Int(0), "the spare row is unassigned again");
+        assert_eq!(col(&ssd, &s, 20, 4).await, V::Int(0));
+        assert_eq!(col(&ssd, &s, 20, 7).await, V::Int(0));
         assert_eq!(col(&ssd, &s, 9, COL_NSID).await, V::Int(6), "the global row stays with NSID 6");
         assert_eq!((col(&ssd, &s, 9, 5).await, col(&ssd, &s, 9, 7).await), (V::Int(0), V::Int(0)));
-        assert_ne!(ssd.opal_get(&s, uid_key(12), 0x80, 0x80).await.unwrap(), k_row, "the keys changed");
+        assert_ne!(ssd.opal_get(&s, uid_key(20), 0x80, 0x80).await.unwrap(), k_row, "the keys changed");
         assert_ne!(ssd.opal_get(&s, uid_key(9), 0x80, 0x80).await.unwrap(), k_glob);
         // the row cannot be bound to the deleted namespace, but can once it exists again
-        assert_eq!(ssd.opal_set(&s, uid_range(12), &[(COL_NSID, V::Int(6))]).await, Err(MS_INVALID_PARAMETER));
+        assert_eq!(ssd.opal_set(&s, uid_range(20), &[(COL_NSID, V::Int(6))]).await, Err(MS_INVALID_PARAMETER));
         let n = ssd.ns_create(NS_BLOCKS).await.unwrap();
         assert_eq!(n, 6);
         ssd.ns_attach(6).await.unwrap();
         assert_eq!(put(&ssd, 6, 5, 0x12).await, Status::Success, "no stale lock on the new namespace");
-        ssd.opal_set(&s, uid_range(12), &[(COL_NSID, V::Int(6))]).await.unwrap();
+        ssd.opal_set(&s, uid_range(20), &[(COL_NSID, V::Int(6))]).await.unwrap();
         // the other namespace was never touched
         assert_eq!(get(&ssd, 7, 5).await.0, Status::Success);
     });
@@ -212,20 +212,20 @@ fn genkey_erases_only_the_blocks_of_its_namespace() {
             }
         }
         let s = activate(&ssd).await;
-        bind(&ssd, &s, 12, 6, 0, 100).await.unwrap();
-        bind(&ssd, &s, 13, 7, 0, 100).await.unwrap();
-        ssd.opal_method(&s, uid_key(12), UID_M_GENKEY, Enc::new()).await.unwrap();
+        bind(&ssd, &s, 20, 6, 0, 100).await.unwrap();
+        bind(&ssd, &s, 21, 7, 0, 100).await.unwrap();
+        ssd.opal_method(&s, uid_key(20), UID_M_GENKEY, Enc::new()).await.unwrap();
         assert_eq!(get(&ssd, 6, 10).await, (Status::Success, 0), "NS 6 range erased");
         assert_eq!(get(&ssd, 6, 200).await, (Status::Success, 0x62));
         assert_eq!(get(&ssd, 7, 10).await, (Status::Success, 0x70), "NS 7 has the same LBAs and keeps them");
-        // NS 7's global range: its blocks outside row 13
+        // NS 7's global range: its blocks outside row 21
         ssd.opal_method(&s, uid_key(10), UID_M_GENKEY, Enc::new()).await.unwrap();
         assert_eq!(get(&ssd, 7, 200).await, (Status::Success, 0));
         assert_eq!(get(&ssd, 7, 500).await, (Status::Success, 0));
-        assert_eq!(get(&ssd, 7, 10).await, (Status::Success, 0x70), "inside row 13: not part of the global range");
+        assert_eq!(get(&ssd, 7, 10).await, (Status::Success, 0x70), "inside row 21: not part of the global range");
         assert_eq!(get(&ssd, 6, 500).await, (Status::Success, 0x65), "NS 6 untouched by NS 7's global key");
         // a row with no namespace holds nothing: GenKey is a no-op that still succeeds
-        ssd.opal_method(&s, uid_key(15), UID_M_GENKEY, Enc::new()).await.unwrap();
+        ssd.opal_method(&s, uid_key(23), UID_M_GENKEY, Enc::new()).await.unwrap();
         assert_eq!(get(&ssd, 6, 200).await, (Status::Success, 0x62));
     });
 }
@@ -239,13 +239,13 @@ fn reverting_the_locking_sp_erases_every_namespace_and_unbinds_the_rows() {
             put(&ssd, ns, 3, 0x30 + ns as u8).await;
         }
         let s = activate(&ssd).await;
-        bind(&ssd, &s, 12, 6, 0, 100).await.unwrap();
+        bind(&ssd, &s, 20, 6, 0, 100).await.unwrap();
         ssd.opal_method(&s, UID_LOCKING_SP, UID_M_REVERTSP, Enc::new()).await.unwrap();
         assert_eq!(get(&ssd, 6, 3).await, (Status::Success, 0));
         assert_eq!(get(&ssd, 7, 3).await, (Status::Success, 0));
         ssd.opal_activate(SID).await.unwrap();
         let s = admin1(&ssd).await;
-        assert_eq!(col(&ssd, &s, 12, COL_NSID).await, V::Int(0), "factory binding");
+        assert_eq!(col(&ssd, &s, 20, COL_NSID).await, V::Int(0), "factory binding");
     });
 }
 
@@ -257,18 +257,18 @@ fn locks_on_reset_hold_for_every_namespace_after_a_power_cycle() {
         put(&ssd, 6, 5, 0x66).await;
         put(&ssd, 7, 5, 0x77).await;
         let s = activate(&ssd).await;
-        bind(&ssd, &s, 12, 6, 0, 100).await.unwrap();
+        bind(&ssd, &s, 20, 6, 0, 100).await.unwrap();
         ssd.opal_set(&s, uid_range(10), &[(5, V::Int(1)), (6, V::Int(1))]).await.unwrap(); // NS 7 global
         assert!(ssd.opal_end_session(&s).await);
         ssd.flush().await;
     });
     let ssd = ssd.power_cycle();
     run(&ssd, async {
-        assert_eq!(get(&ssd, 6, 5).await.0, DENIED, "row 12 re-locked");
+        assert_eq!(get(&ssd, 6, 5).await.0, DENIED, "row 20 re-locked");
         assert_eq!(get(&ssd, 7, 5).await.0, DENIED, "NS 7's global range re-locked");
         let s = admin1(&ssd).await;
-        assert_eq!(col(&ssd, &s, 12, COL_NSID).await, V::Int(6), "the binding survived");
-        lock(&ssd, &s, 12, false, false).await.unwrap();
+        assert_eq!(col(&ssd, &s, 20, COL_NSID).await, V::Int(6), "the binding survived");
+        lock(&ssd, &s, 20, false, false).await.unwrap();
         assert_eq!(get(&ssd, 6, 5).await, (Status::Success, 0x66));
         assert_eq!(get(&ssd, 7, 5).await.0, DENIED, "NS 7 stays locked");
     });
@@ -289,6 +289,27 @@ fn namespaces_without_locking_rows_are_never_locked() {
 /// Format NVM and Sanitize respect the locking state: a namespace with a write-locked range cannot be formatted, and nothing can be sanitized while any
 /// namespace has one; the other namespaces are not held up by it, and read locks alone do not bar either.
 #[test]
+fn a_cross_namespace_copy_needs_its_source_range_read_unlocked() {
+    let ssd = Ssd::new();
+    let desc = ssd.host_alloc(4096);
+    run(&ssd, async {
+        two_namespaces(&ssd).await;
+        assert_eq!(put(&ssd, 6, 10, 0x66).await, Status::Success);
+        assert_eq!(put(&ssd, 6, 200, 0x62).await, Status::Success);
+        let s = activate(&ssd).await;
+        bind(&ssd, &s, 20, 6, 0, 100).await.unwrap(); // NS 6 blocks 0..100
+        lock(&ssd, &s, 20, true, false).await.unwrap();
+        // NS 6's locked range cannot be the source of a copy into NS 7; its unlocked blocks can
+        assert_eq!(ssd.copy_across(7, 0, &[(6, 10, 1)], desc).await, Status::Other(NvmeStatus::ACCESS_DENIED));
+        assert_eq!(ssd.copy_across(7, 0, &[(6, 200, 1)], desc).await, Status::Success);
+        assert_eq!(get(&ssd, 7, 0).await, (Status::Success, 0x62));
+        lock(&ssd, &s, 20, false, false).await.unwrap();
+        assert_eq!(ssd.copy_across(7, 1, &[(6, 10, 1)], desc).await, Status::Success);
+        assert_eq!(get(&ssd, 7, 1).await, (Status::Success, 0x66));
+    });
+}
+
+#[test]
 fn format_and_sanitize_respect_the_locks() {
     let ssd = Ssd::new();
     run(&ssd, async {
@@ -299,15 +320,15 @@ fn format_and_sanitize_respect_the_locks() {
         let s = activate(&ssd).await;
         let format = |nsid: u32| ssd.admin(AdminCmd::format_nvm(nsid, 0, 0));
         // nothing is locked yet (the ranges are only defined): formatting is fine, and reading shows the data is gone only where it was formatted
-        bind(&ssd, &s, 12, 6, 0, 100).await.unwrap(); // a range of NS 6, lock-enabled, not locked
+        bind(&ssd, &s, 20, 6, 0, 100).await.unwrap(); // a range of NS 6, lock-enabled, not locked
         assert!(format(7).await.status.is_success());
         assert_eq!(put(&ssd, 7, 10, 0x77).await, Status::Success);
         // read lock only: Format writes nothing a read lock protects
-        lock(&ssd, &s, 12, true, false).await.unwrap();
+        lock(&ssd, &s, 20, true, false).await.unwrap();
         assert!(format(6).await.status.is_success(), "a read lock does not bar a format");
         assert_eq!(put(&ssd, 6, 10, 0x66).await, Status::Success, "reads are locked, writes are not");
         // write lock on the range of NS 6
-        lock(&ssd, &s, 12, false, true).await.unwrap();
+        lock(&ssd, &s, 20, false, true).await.unwrap();
         assert_eq!(format(6).await.status, NvmeStatus::ACCESS_DENIED);
         assert_eq!(format(NSID_ALL).await.status, NvmeStatus::ACCESS_DENIED, "all namespaces: one of them is locked");
         assert!(format(7).await.status.is_success(), "NS 7 has no lock");
@@ -318,7 +339,7 @@ fn format_and_sanitize_respect_the_locks() {
             assert_eq!(get(&ssd, 6, 10).await, (Status::Success, 0x66));
         }
         // a global range locks the whole namespace
-        lock(&ssd, &s, 12, false, false).await.unwrap();
+        lock(&ssd, &s, 20, false, false).await.unwrap();
         ssd.opal_set(&s, uid_range(10), &[(5, V::Int(1)), (6, V::Int(1))]).await.unwrap(); // NS 7's global range
         lock(&ssd, &s, 10, false, true).await.unwrap();
         assert_eq!(format(7).await.status, NvmeStatus::ACCESS_DENIED);
@@ -331,7 +352,7 @@ fn format_and_sanitize_respect_the_locks() {
     });
 }
 
-/// The compute, SLM, KV and zoned namespaces have a global range each (rows 20..=23): a lock on it covers every command of that namespace, and its
+/// The compute, SLM, KV and zoned namespaces have a global range each (rows 28..=31): a lock on it covers every command of that namespace, and its
 /// GenKey erases what the namespace holds.
 #[cfg(all(feature = "cs", feature = "kv", feature = "zns"))]
 #[test]
@@ -340,10 +361,10 @@ fn the_other_command_sets_namespaces_have_locking_rows() {
     run(&ssd, async {
         let s = activate(&ssd).await;
         let denied = NvmeStatus::ACCESS_DENIED;
-        const COMPUTE: usize = 20;
-        const SLM: usize = 21;
-        const KV: usize = 22;
-        const ZNS: usize = 23;
+        const COMPUTE: usize = 28;
+        const SLM: usize = 29;
+        const KV: usize = 30;
+        const ZNS: usize = 31;
         for (row, ns) in [(COMPUTE, 2u32), (SLM, 3), (KV, 4), (ZNS, 5)] {
             assert_eq!(col(&ssd, &s, row, COL_NSID).await, V::Int(ns as u64));
             assert_eq!(col(&ssd, &s, row, COL_GLOBAL).await, V::Int(1));

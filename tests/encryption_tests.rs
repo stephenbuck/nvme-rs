@@ -191,7 +191,7 @@ fn the_crypto_shell_command_names_the_backends() {
         }
         put(&ssd, 1).await;
         let k = ssd.shell_exec("crypto keys").await.to_string();
-        assert!(k.contains("slot 31") && k.contains("key map"), "the drive slot: {k}");
+        assert!(k.contains(&format!("slot {}", nvme_rs::crypto::keystore::DRIVE_SLOT)) && k.contains("key map"), "the drive slot: {k}");
         let r = ssd.shell_exec("crypto random 16").await.to_string();
         assert_eq!(r.lines().next().unwrap().len(), 32);
     });

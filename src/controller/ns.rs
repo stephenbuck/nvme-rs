@@ -5,9 +5,10 @@
 //!
 //! ```text
 //!   NSID 1        full-size NVM namespace at power-up, attached (it can be deleted and created again)
-//!   NSID 6 ..= 8  free at power-up, created by the host (NS_DYN_COUNT of them)
-//!   NSID 2..=5    Compute, SLM, KV, ZNS: fixed, always attached, not managed (their resources are
-//!                 compiled in), so Delete / Attach on them is rejected
+//!   NSID 6 ..= 16 free at power-up, created by the host (NS_DYN_COUNT of them)
+//!   NSID 2..=5    Compute, SLM, KV, ZNS: fixed NSIDs whose resources are compiled in.  Present at power-up and
+//!                 always attached (Attach on them is rejected); each can be deleted and created again
+//!                 (Create with its CSI), one of each
 //! ```
 //!
 //! Create allocates the lowest free NSID (the new NSID is returned in CQE DW0), first-fit in the LBA
@@ -83,6 +84,9 @@ pub struct KvExt {
     pub cap: u64,
 }
 
+/// Bytes of the compute / SLM / zoned part of the table record: the deleted mask and three generation counters.
+const EXT_LEN: usize = 1 + 4 * EXT_COUNT;
+
 impl KvExt {
     pub const FACTORY: KvExt = KvExt { cap: KV_CAPACITY };
     /// Bytes in the table record: capacity, generation.
@@ -153,15 +157,23 @@ pub fn ns_managed(nsid: u32) -> bool {
 
 /// Slots of the table: NSID 1, then the dynamic NSIDs, so slot order is NSID order.
 pub const NS_SLOTS: usize = 1 + NS_DYN_COUNT as usize;
+// the Changed Namespace List masks are 32 bits: one per slot, then the key-value, zoned, compute and memory namespaces
+const _: () = assert!(NS_SLOTS + 4 <= 32, "too many namespace slots for the changed-namespace masks");
 
 /// Slot of a managed NSID in per-namespace tables (`None` for the others).
 pub(crate) fn ns_slot(nsid: u32) -> Option<usize> {
     ns_managed(nsid).then(|| gen_idx(nsid))
 }
 
-/// Bit of `nsid` in the changed-namespace masks: its slot, or `NS_SLOTS` for the key-value namespace.
-fn changed_bit(nsid: u32) -> usize {
-    if nsid == NSID_KV { NS_SLOTS } else { gen_idx(nsid) }
+/// Bit of `nsid` in the changed-namespace masks: its slot, `NS_SLOTS` for the key-value namespace, then the compute, SLM and zoned ones.
+fn changed_bit(nsid: u32) -> Option<usize> {
+    if ns_managed(nsid) {
+        Some(gen_idx(nsid))
+    } else if nsid == NSID_KV {
+        Some(NS_SLOTS)
+    } else {
+        ext_bit(nsid).map(|b| NS_SLOTS + 1 + b)
+    }
 }
 
 fn gen_idx(nsid: u32) -> usize {
@@ -177,12 +189,36 @@ pub struct NsTable {
     pub kv: Option<KvExt>,
     /// Generation counter of NSID 4 (survives a delete; part of the NGUID).
     pub kv_gen: u32,
+    /// Deleted fixed namespaces of the compute, memory and zoned command sets: bit [`ext_bit`] (0 = there, the factory state).
+    pub ext_gone: u8,
+    /// Their generation counters (bumped by every create).
+    pub ext_gen: [u32; EXT_COUNT],
+}
+
+/// The fixed namespaces of the other command sets that can be deleted and created again besides the KV one: compute, SLM, zoned.
+pub const EXT_NSIDS: [u32; EXT_COUNT] = [NSID_COMPUTE, NSID_SLM, NSID_ZNS];
+pub const EXT_COUNT: usize = 3;
+
+/// Index of `nsid` in [`EXT_NSIDS`].
+#[must_use]
+pub fn ext_bit(nsid: u32) -> Option<usize> {
+    EXT_NSIDS.iter().position(|&n| n == nsid)
+}
+
+/// The fixed NSID of the command set `csi` among [`EXT_NSIDS`].
+fn ext_nsid_of(csi: u8) -> Option<u32> {
+    match csi {
+        CSI_COMPUTE => Some(NSID_COMPUTE),
+        CSI_SLM => Some(NSID_SLM),
+        CSI_ZNS => Some(NSID_ZNS),
+        _ => None,
+    }
 }
 
 impl NsTable {
     #[must_use]
     pub const fn empty() -> Self {
-        NsTable { s: [None; NS_SLOTS], kv: None, kv_gen: 0 }
+        NsTable { s: [None; NS_SLOTS], kv: None, kv_gen: 0, ext_gone: 0, ext_gen: [0; EXT_COUNT] }
     }
     /// A table of `es` (managed NSIDs only; a later entry replaces an earlier one with the same NSID).
     #[must_use]
@@ -253,6 +289,16 @@ impl NsState {
     pub fn kv(&self) -> Option<KvExt> {
         self.t.borrow().kv
     }
+    /// Whether the compute, SLM or zoned namespace `nsid` exists (true for any other NSID).
+    #[must_use]
+    pub fn ext_present(&self, nsid: u32) -> bool {
+        ext_bit(nsid).is_none_or(|b| self.t.borrow().ext_gone >> b & 1 == 0)
+    }
+    /// Generation counter of the compute, SLM or zoned namespace `nsid` (0 for others).
+    #[must_use]
+    pub fn ext_gen(&self, nsid: u32) -> u32 {
+        ext_bit(nsid).map_or(0, |b| self.t.borrow().ext_gen[b])
+    }
     /// Generation counter of the key-value namespace.
     pub fn kv_gen(&self) -> u32 {
         self.t.borrow().kv_gen
@@ -319,8 +365,8 @@ impl NsState {
     fn changed_into(&self, c: u32, out: &mut [u8]) -> usize {
         let b = &mut out[..4096];
         let mut k = 0;
-        for nsid in core::iter::once(NSID).chain(core::iter::once(NSID_KV)).chain(NS_DYN_FIRST..NS_DYN_FIRST + NS_DYN_COUNT) {
-            if c >> changed_bit(nsid) & 1 != 0 {
+        for nsid in 1..NS_DYN_FIRST + NS_DYN_COUNT {
+            if changed_bit(nsid).is_some_and(|b| c >> b & 1 != 0) {
                 put_u32(b, k * 4, nsid);
                 k += 1;
             }
@@ -336,7 +382,7 @@ impl NsState {
         *self.gens.borrow_mut() = p.1;
     }
     /// Size of the record for a full table.
-    pub const IMAGE_MAX: usize = 1 + 4 * NS_SLOTS + NS_SLOTS * 34 + 1 + KvExt::LEN;
+    pub const IMAGE_MAX: usize = 1 + 4 * NS_SLOTS + NS_SLOTS * 34 + 1 + KvExt::LEN + EXT_LEN;
     /// The record into `out`, returning its length: `count, gens.., (nsid, base, nsze, ncap, attached, gen).., kv`
     /// (4 bytes per generation counter, 34 per entry; `kv` is a present byte, the KV namespace's capacity and its generation).  No heap.
     /// A record without the `kv` part (written before the KV namespace could be managed) restores the factory KV namespace.
@@ -361,7 +407,12 @@ impl NsState {
         out[o] = u8::from(t.kv.is_some());
         out[o + 1..o + 9].copy_from_slice(&t.kv.map_or(0, |k| k.cap).to_le_bytes());
         out[o + 9..o + 13].copy_from_slice(&t.kv_gen.to_le_bytes());
-        o + 1 + KvExt::LEN
+        let o = o + 1 + KvExt::LEN;
+        out[o] = t.ext_gone;
+        for (i, g) in t.ext_gen.iter().enumerate() {
+            out[o + 1 + 4 * i..o + 5 + 4 * i].copy_from_slice(&g.to_le_bytes());
+        }
+        o + EXT_LEN
     }
     /// [`write_bytes`](Self::write_bytes) as a `Vec` (for the NOR record list).
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -375,7 +426,8 @@ impl NsState {
         let gl = 4 * NS_SLOTS;
         let n = *b.first()? as usize;
         let ents = 1 + gl + n * 34;
-        if n > NS_SLOTS || (b.len() != ents && b.len() != ents + 1 + KvExt::LEN) {
+        let with_kv = ents + 1 + KvExt::LEN;
+        if n > NS_SLOTS || (b.len() != ents && b.len() != with_kv && b.len() != with_kv + EXT_LEN) {
             return None;
         }
         let u32_at = |o: usize| get_u32(b, o);
@@ -414,6 +466,16 @@ impl NsState {
         t.kv = kv;
         if b.len() > ents {
             t.kv_gen = u32_at(ents + 1 + 8);
+        }
+        if b.len() == with_kv + EXT_LEN {
+            // (a record from before these namespaces could be deleted has none of this: all of them are there)
+            if b[with_kv] >> EXT_COUNT != 0 {
+                return None;
+            }
+            t.ext_gone = b[with_kv];
+            for (i, g) in t.ext_gen.iter_mut().enumerate() {
+                *g = u32_at(with_kv + 1 + 4 * i);
+            }
         }
         Some((t, g))
     }
@@ -512,7 +574,7 @@ impl Ssd {
         if nsid == NSID {
             return Some(CSI_NVM); // 1.4: always there
         }
-        ns_csi(self.nvme.version, nsid)
+        ns_csi(self.nvme.version, nsid).filter(|_| self.ns.ext_present(nsid)) // the compute, SLM and zoned ones while not deleted
     }
 
     /// NSID within 1..=NN (it may still be inactive).
@@ -657,8 +719,8 @@ impl Ssd {
     }
 
     fn ns_note(&self, nsid: u32) {
-        if ns_managed(nsid) || nsid == NSID_KV {
-            self.sub.post_changed(changed_bit(nsid) as u32, self.cix); // every controller lists it; the others raise their own event
+        if let Some(b) = changed_bit(nsid) {
+            self.sub.post_changed(b as u32, self.cix); // every controller lists it; the others raise their own event
         }
         self.trace_fmt(format_args!("namespace {nsid} changed"));
         if self.nvme.features.borrow().async_event_config & AEC_NS_ATTR_NOTICE != 0 {
@@ -705,8 +767,11 @@ impl Ssd {
         if csi == CSI_KV && cfg!(feature = "kv") && self.regs.css() != 0 && self.iocs_enabled(CSI_KV) {
             return self.ns_create_kv_cmd(cmd).await;
         }
+        if let Some(nsid) = ext_nsid_of(csi).filter(|&n| ns_csi(self.nvme.version, n) == Some(csi) && self.regs.css() != 0 && self.iocs_enabled(csi)) {
+            return self.ns_create_ext_cmd(cmd, nsid).await;
+        }
         if csi != CSI_NVM {
-            return (NvmeStatus::INVALID_IO_COMMAND_SET, 0); // NVM and (one) key-value namespace can be created
+            return (NvmeStatus::INVALID_IO_COMMAND_SET, 0); // NVM, and one each of the key-value, compute, memory and zoned namespaces
         }
         // the fields are read out of the pool page; nothing is kept
         let f = match self
@@ -824,13 +889,86 @@ impl Ssd {
         (NvmeStatus::SUCCESS, NSID_KV)
     }
 
+    /// Size a compute, SLM or zoned namespace must be created with (its NSZE): the zoned area's blocks, the memory's bytes; the compute
+    /// namespace has no size of its own (any NSZE but 0).
+    fn ext_size(&self, nsid: u32) -> Option<u64> {
+        match nsid {
+            NSID_ZNS => Some(crate::zns::NSZE_BLOCKS),
+            NSID_SLM => Some(self.slm_size()),
+            _ => None,
+        }
+    }
+
+    /// Create the compute, SLM or zoned namespace `nsid` again (the command set's resources are compiled in, so there is one of
+    /// each): empty, active at once (no attachment), its generation counter bumped.
+    async fn ns_create_ext_cmd(&self, cmd: &AdminCmd, nsid: u32) -> (NvmeStatus, u32) {
+        let (nsze, ncap, flbas, dps, nmic) = match self.admin_data_in_with(cmd.prp1, cmd.prp2, 4096, |d| (get_u64(d, 0), get_u64(d, 8), d[26], d[29], d[30])).await {
+            Ok(f) => f,
+            Err(s) => return (s, 0),
+        };
+        if flbas != 0 {
+            return (NvmeStatus::INVALID_FORMAT, 0); // one format, no metadata
+        }
+        if nsze == 0 || (ncap != 0 && ncap != nsze) || dps != 0 || nmic != 0 {
+            return (NvmeStatus::INVALID_FIELD, 0);
+        }
+        if self.ns.ext_present(nsid) {
+            return (NvmeStatus::NS_ID_UNAVAILABLE, 0);
+        }
+        match self.ext_size(nsid) {
+            Some(want) if nsze > want => return (NvmeStatus::NS_INSUFFICIENT_CAPACITY, 0),
+            Some(want) if nsze != want => return (NvmeStatus::INVALID_FIELD, 0), // the whole of it (no smaller ones)
+            _ => {}
+        }
+        // it starts empty (deleting it emptied it already; a power cut in between may not have)
+        if let Err(s) = self.ext_empty(nsid).await {
+            return (s, 0);
+        }
+        {
+            let mut t = self.ns.t.borrow_mut();
+            let b = ext_bit(nsid).unwrap_or(0);
+            t.ext_gone &= !(1 << b);
+            t.ext_gen[b] += 1;
+        }
+        self.ns_note(nsid);
+        if let Err(s) = self.ns_persist().await {
+            return (s, 0);
+        }
+        (NvmeStatus::SUCCESS, nsid)
+    }
+
+    /// The compute, SLM or zoned namespace `nsid` loses everything it holds: downloaded programs, range sets and activation; the memory;
+    /// the zones (all empty).
+    async fn ext_empty(&self, nsid: u32) -> Result<(), NvmeStatus> {
+        match nsid {
+            NSID_ZNS => self.zns_clear().await,
+            _ => {
+                self.cs_namespace_reset(nsid);
+                Ok(())
+            }
+        }
+    }
+
     async fn ns_delete_cmd(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {
         // the key-value namespace goes with "all", or on its own
         let kv = if cmd.nsid == NSID_ALL || (cfg!(feature = "kv") && cmd.nsid == NSID_KV && self.nvme.version >= NvmeVersion::V2_0) { self.ns.kv() } else { None };
         if cmd.nsid == NSID_KV && kv.is_none() && cfg!(feature = "kv") && self.nvme.version >= NvmeVersion::V2_0 {
             return (NvmeStatus::INVALID_NAMESPACE, 0);
         }
-        let targets: NsTable = if cmd.nsid == NSID_ALL || cmd.nsid == NSID_KV && kv.is_some() {
+        // the compute, SLM and zoned namespaces: with "all", or on their own (bit `ext_bit` set)
+        let has_ext = |n: u32| ns_csi(self.nvme.version, n).is_some();
+        let exts: u8 = if cmd.nsid == NSID_ALL {
+            EXT_NSIDS.iter().enumerate().filter(|&(_, &n)| has_ext(n) && self.ns.ext_present(n)).fold(0, |m, (b, _)| m | 1 << b)
+        } else if let Some(b) = ext_bit(cmd.nsid).filter(|_| has_ext(cmd.nsid)) {
+            if !self.ns.ext_present(cmd.nsid) {
+                return (NvmeStatus::INVALID_NAMESPACE, 0);
+            }
+            1 << b
+        } else {
+            0
+        };
+        let ext_ids = move || EXT_NSIDS.into_iter().enumerate().filter(move |&(b, _)| exts >> b & 1 != 0).map(|(_, n)| n);
+        let targets: NsTable = if cmd.nsid == NSID_ALL || cmd.nsid == NSID_KV && kv.is_some() || exts != 0 {
             if cmd.nsid == NSID_ALL { self.ns.list() } else { NsTable::empty() }
         } else if !self.nsid_in_range(cmd.nsid) {
             return (NvmeStatus::INVALID_NAMESPACE, 0);
@@ -846,7 +984,7 @@ impl Ssd {
             return (NvmeStatus::SANITIZE_IN_PROGRESS, 0);
         }
         #[cfg(feature = "nswp")]
-        if targets.iter().any(|e| self.nswp_blocks_admin(e.nsid)) || kv.is_some() && self.nswp_blocks_admin(NSID_KV) {
+        if targets.iter().any(|e| self.nswp_blocks_admin(e.nsid)) || kv.is_some() && self.nswp_blocks_admin(NSID_KV) || ext_ids().any(|n| self.nswp_blocks_admin(n)) {
             return (NvmeStatus::NAMESPACE_WRITE_PROTECTED, 0);
         }
         // the extents removed, as (base, blocks)
@@ -867,6 +1005,17 @@ impl Ssd {
             #[cfg(feature = "rsv")]
             self.rsv_forget_ns(NSID_KV);
             self.kv_stop().await; // the store forgets every key
+        }
+        let mut ext_status = NvmeStatus::SUCCESS;
+        for n in ext_ids() {
+            #[cfg(feature = "nswp")]
+            self.nvme.nswp.forget(n);
+            self.selftest_ns_removed(n);
+            #[cfg(feature = "rsv")]
+            self.rsv_forget_ns(n);
+            if let Err(s) = self.ext_empty(n).await {
+                ext_status = s; // still deleted: it is created empty again in any case
+            }
         }
         for (base, n) in removed() {
             self.fw.unpoison(base, n);
@@ -898,6 +1047,12 @@ impl Ssd {
                 self.nvme.dir.forget_ns(NSID_KV);
                 self.nvme.err.forget_ns(NSID_KV);
             }
+            tb.ext_gone |= exts;
+            for n in ext_ids() {
+                self.opal_ns_removed(n);
+                self.nvme.dir.forget_ns(n);
+                self.nvme.err.forget_ns(n);
+            }
         }
         self.nvme.format_busy_clear();
         for e in targets.iter() {
@@ -908,8 +1063,11 @@ impl Ssd {
         if kv.is_some() {
             self.ns_note(NSID_KV); // it was active
         }
+        for n in ext_ids() {
+            self.ns_note(n);
+        }
         match self.ns_persist().await {
-            Ok(()) => (NvmeStatus::SUCCESS, 0),
+            Ok(()) => (ext_status, 0),
             Err(s) => (s, 0),
         }
     }

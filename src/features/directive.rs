@@ -65,8 +65,8 @@ pub struct StreamsParams {
 }
 
 #[cfg(feature = "streams")]
-/// Namespace ids a directive can address (the namespaces this controller has are 1 ..= 8).
-const NS_SLOTS: usize = 9;
+/// Namespace ids a directive can address: every NSID up to the controller's NN.
+const NS_SLOTS: usize = (crate::nvme::NS_DYN_FIRST + crate::nvme::NS_DYN_COUNT) as usize;
 
 #[cfg(feature = "streams")]
 /// Streams of one namespace.  Stream ids run 1..=[`MSL`]: `open` has bit `id` set for an open stream.

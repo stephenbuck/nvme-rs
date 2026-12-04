@@ -92,7 +92,7 @@ pub fn ns_csi(ver: NvmeVersion, nsid: u32) -> Option<u8> {
 /// Extra NSIDs (6 ..= 5 + NS_DYN_COUNT) that namespace management can use for NVM namespaces (2.0+).
 /// NSID 1 is the default full-size NVM namespace and can be deleted and created again.
 pub const NS_DYN_FIRST: u32 = 6;
-pub const NS_DYN_COUNT: u32 = 3;
+pub const NS_DYN_COUNT: u32 = 11;
 
 /// Number of namespaces (Identify Controller NN).
 #[must_use]

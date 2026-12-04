@@ -6,6 +6,9 @@ use crate::types::*;
 pub struct ZnsState;
 #[derive(Debug)]
 pub struct ZnsPersist;
+/// Blocks of the zoned namespace (none without the feature).
+pub const NSZE_BLOCKS: u64 = 0;
+
 impl ZnsState {
     pub fn new() -> Self {
         ZnsState

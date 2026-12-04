@@ -92,7 +92,7 @@ fn discovery() {
         assert_eq!(id.formats[0].max_key_len, 16);
         // wrong command set for the namespace / nonexistent NSID / NVM-style identify
         assert_eq!(ssd.identify_csi(CNS_NVM_NAMESPACE, NSID_KV, CSI_NVM).await.unwrap_err(), NvmeStatus::INVALID_FIELD);
-        assert_eq!(ssd.identify_csi(CNS_NVM_NAMESPACE, 9, CSI_KV).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
+        assert_eq!(ssd.identify_csi(CNS_NVM_NAMESPACE, 17, CSI_KV).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
         assert_eq!(ssd.identify_namespace(NSID_KV).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
         // controller side: no KV specific fields
         assert!(ssd.identify_csi(CNS_NVM_CONTROLLER, 0, CSI_KV).await.unwrap().iter().all(|&b| b == 0));
@@ -471,7 +471,7 @@ fn format_and_sanitize_erase_keys() {
         ssd.kv_store(b"b", b"2").await.unwrap();
         assert_eq!(ssd.kv_format(NSID_ALL).await, NvmeStatus::SUCCESS);
         assert!(ssd.kv_list(b"").await.unwrap().is_empty());
-        assert_eq!(ssd.kv_format(9).await, NvmeStatus::INVALID_NAMESPACE);
+        assert_eq!(ssd.kv_format(17).await, NvmeStatus::INVALID_NAMESPACE);
 
         // Sanitize: refused while it runs, keys gone afterwards, the feature setting stays
         ssd.kv_set_ednek(true).await.unwrap();

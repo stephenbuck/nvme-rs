@@ -99,7 +99,7 @@ fn bad_arguments() {
         let nsze = ssd.identify_namespace(1).await.unwrap().nsze;
         assert_eq!(ssd.get_lba_status(0, 0, 0, 64).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
         assert_eq!(ssd.get_lba_status(NSID_ALL, 0, 0, 64).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
-        assert_eq!(ssd.get_lba_status(9, 0, 0, 64).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
+        assert_eq!(ssd.get_lba_status(17, 0, 0, 64).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
         assert_eq!(ssd.get_lba_status(1, nsze, 0, 64).await.unwrap_err(), NvmeStatus::LBA_OUT_OF_RANGE);
         assert_eq!(ssd.get_lba_status(1, nsze - 1, 2, 64).await.unwrap_err(), NvmeStatus::LBA_OUT_OF_RANGE);
         assert!(ssd.get_lba_status(1, nsze - 1, 1, 64).await.is_ok());

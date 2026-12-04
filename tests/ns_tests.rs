@@ -119,14 +119,15 @@ fn create_assigns_ids_and_accounts_capacity() {
         let b = ssd.ns_create(500).await.unwrap();
         let c = ssd.ns_create(2000).await.unwrap();
         assert_eq!((a, b, c), (1, 6, 7), "lowest free NSID first");
-        let d = ssd.ns_create(100).await.unwrap();
-        assert_eq!(d, 8);
+        for want in 8..NS_DYN_FIRST + NS_DYN_COUNT {
+            assert_eq!(ssd.ns_create(100).await.unwrap(), want, "every creatable NSID, in order");
+        }
         assert_eq!(ssd.ns_create(1).await.unwrap_err(), NvmeStatus::NS_ID_UNAVAILABLE);
-        assert_eq!(ssd.identify_allocated_ns_list(0).await.unwrap(), vec![1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(ssd.identify_allocated_ns_list(0).await.unwrap(), (1..NS_DYN_FIRST + NS_DYN_COUNT).collect::<Vec<u32>>());
         // created namespaces start detached: not in the active list
         assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![2, 3, 4, 5]);
         let un = ssd.nvm_capacity().await.unwrap().1;
-        assert_eq!(un, (LOGICAL_BLOCKS as u64 - 3600) * PAGE_SIZE as u64);
+        assert_eq!(un, (LOGICAL_BLOCKS as u64 - 3500 - 100 * u64::from(NS_DYN_COUNT - 2)) * PAGE_SIZE as u64);
         let n = ssd.identify_allocated_ns(6).await.unwrap();
         assert_eq!((n.nsze, n.ncap, n.nuse), (500, 500, 0));
         assert_eq!(n.lbads, 12);
@@ -189,7 +190,8 @@ fn create_validation() {
         assert_eq!(e(ssd.ns_create_raw(&mk(&|d| d[100] = 1), 0).await), NvmeStatus::INVALID_FIELD); // NVMSETID
         let kv_there = if cfg!(feature = "kv") { NvmeStatus::NS_ID_UNAVAILABLE } else { NvmeStatus::INVALID_IO_COMMAND_SET };
         assert_eq!(e(ssd.ns_create_raw(&mk(&|_| {}), CSI_KV).await), kv_there, "there is one key-value namespace, and it exists");
-        assert_eq!(e(ssd.ns_create_raw(&mk(&|_| {}), CSI_ZNS).await), NvmeStatus::INVALID_IO_COMMAND_SET);
+        let zns_there = if cfg!(feature = "zns") { NvmeStatus::NS_ID_UNAVAILABLE } else { NvmeStatus::INVALID_IO_COMMAND_SET };
+        assert_eq!(e(ssd.ns_create_raw(&mk(&|_| {}), CSI_ZNS).await), zns_there, "there is one zoned namespace, and it exists");
         assert_eq!(e(ssd.ns_create_raw(&build_ns_create_data(LOGICAL_BLOCKS as u64 + 1, LOGICAL_BLOCKS as u64 + 1), 0).await), NvmeStatus::NS_INSUFFICIENT_CAPACITY);
         // a specific NSID in a Create is not accepted
         let buf = ssd.admin_host_buf();
@@ -211,11 +213,17 @@ fn create_validation() {
 fn delete_validation() {
     let ssd = Ssd::new();
     run(&ssd, async {
+        // the compute, memory and zoned namespaces can be deleted once (without their command set, the NSID is not one to delete)
         for n in [2, 3, 5] {
-            assert_eq!(ssd.ns_delete(n).await.unwrap_err(), NvmeStatus::INVALID_FIELD, "fixed NSID {n}");
+            if ns_csi(NvmeVersion::V2_0, n).is_some() {
+                assert_eq!(ssd.ns_delete(n).await, Ok(()), "fixed NSID {n}");
+                assert_eq!(ssd.ns_delete(n).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE, "fixed NSID {n}, deleted");
+            } else {
+                assert_eq!(ssd.ns_delete(n).await.unwrap_err(), NvmeStatus::INVALID_FIELD, "fixed NSID {n}");
+            }
         }
         assert_eq!(ssd.ns_delete(6).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE); // not allocated
-        assert_eq!(ssd.ns_delete(9).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE); // beyond NN
+        assert_eq!(ssd.ns_delete(17).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE); // beyond NN
         assert_eq!(ssd.ns_delete(0).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
         ssd.ns_delete(1).await.unwrap();
         assert_eq!(ssd.ns_delete(1).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
@@ -231,8 +239,8 @@ fn delete_validation() {
         };
         assert_eq!(ids, vec![1, 6]);
         ssd.ns_delete(NSID_ALL).await.unwrap();
-        // the key-value namespace goes too
-        assert_eq!(ssd.identify_allocated_ns_list(0).await.unwrap(), vec![2, 3, 5]);
+        // every namespace goes, the key-value, compute, memory and zoned ones too
+        assert_eq!(ssd.identify_allocated_ns_list(0).await.unwrap(), Vec::<u32>::new());
         assert_eq!(ssd.nvm_capacity().await.unwrap().1, LOGICAL_BLOCKS as u64 * PAGE_SIZE as u64);
     });
 }
@@ -520,7 +528,8 @@ fn failed_commands_do_not_report_changes() {
     let ssd = Ssd::new();
     run(&ssd, async {
         let _ = ssd.ns_attach(1).await; // already attached
-        let _ = ssd.ns_delete(2).await;
+        let _ = ssd.ns_delete(17).await; // beyond NN
+        let _ = ssd.ns_create_raw(&build_ns_create_data(1, 1), CSI_COMPUTE).await; // there already
         assert!(ssd.changed_ns_list(true).await.unwrap().is_empty());
     });
 }
@@ -554,7 +563,7 @@ fn lists_follow_attachment() {
         assert!(ssd.get_log_page(LID_SMART, 512, true).await.is_ok());
         let buf = ssd.host_alloc(4096);
         assert!(ssd.admin(AdminCmd::get_log_page(LID_SMART, 6, buf, 512, true, 0)).await.status.is_success());
-        assert_eq!(ssd.admin(AdminCmd::get_log_page(LID_SMART, 9, buf, 512, true, 0)).await.status, NvmeStatus::INVALID_NAMESPACE);
+        assert_eq!(ssd.admin(AdminCmd::get_log_page(LID_SMART, 17, buf, 512, true, 0)).await.status, NvmeStatus::INVALID_NAMESPACE);
     });
 }
 
@@ -565,10 +574,12 @@ fn lists_follow_attachment() {
 fn fixed_namespaces_keep_working() {
     let ssd = Ssd::new();
     run(&ssd, async {
+        // deleting NSID 1 leaves the namespaces of the other command sets working
+        ssd.ns_delete(NSID).await.unwrap();
+        assert!(ssd.kv_store(b"a", b"b").await.is_ok());
+        // "all" takes every namespace, the key-value, compute, memory and zoned ones too
         ssd.ns_delete(NSID_ALL).await.unwrap();
-        assert!(ssd.identify_namespace(NSID_ZNS).await.is_ok());
-        // "all" takes the key-value namespace too; the fixed ones stay
-        assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![2, 3, 5]);
+        assert_eq!(ssd.identify_ns_list(0).await.unwrap(), Vec::<u32>::new());
         assert_eq!(ssd.kv_store(b"k", b"v").await, Err(NvmeStatus::INVALID_NAMESPACE));
         assert_eq!(ssd.ns_create_kv(4096).await, Ok(NSID_KV));
         assert_eq!(ssd.kv_store(b"k", b"v").await, Ok(()));
@@ -733,7 +744,7 @@ fn a_corrupt_table_record_falls_back_to_the_default() {
     let mut ok = NsState::new();
     let b = ok.to_bytes();
     assert!(NsState::from_bytes(&b).is_some());
-    for (i, tamper) in [(1 + 16, 5u8), (1 + 16 + 12 + 7, 0xFF)] {
+    for (i, tamper) in [(1 + 4 * NS_SLOTS, 5u8), (1 + 4 * NS_SLOTS + 12 + 7, 0xFF)] {
         let mut x = b.clone();
         x[i] = tamper; // a fixed NSID / an absurd size
         assert!(NsState::from_bytes(&x).is_none(), "tamper at {i}");
@@ -745,12 +756,12 @@ fn a_corrupt_table_record_falls_back_to_the_default() {
             NsEntry { nsid: 1, base: 0, nsze: 100, ncap: 100, attached: true, gen: 1, extra: 0, shared: false },
             NsEntry { nsid: 6, base: 100, nsze: 50, ncap: 50, attached: true, gen: 1, extra: 0, shared: false },
         ]),
-        [1, 0, 0, 1],
+        core::array::from_fn(|i| u32::from(i == 0 || i == 1)),
     ));
     let tb = two.to_bytes();
     assert!(NsState::from_bytes(&tb).is_some());
     let mut ov = tb.clone();
-    ov[1 + 16 + 34 + 4] = 50; // second base 100 -> 50: overlaps the first
+    ov[1 + 4 * NS_SLOTS + 34 + 4] = 50; // second base 100 -> 50: overlaps the first
     assert!(NsState::from_bytes(&ov).is_none());
     assert!(NsState::from_bytes(&b[..b.len() - 1]).is_none());
     assert!(NsState::from_bytes(&[]).is_none());
@@ -840,4 +851,88 @@ fn the_key_value_namespace_is_sized_at_create() {
         assert_eq!(ssd.ns_create_kv(cap).await, Ok(NSID_KV));
         assert_eq!(ssd.kv_retrieve(b"b").await.unwrap_err(), NvmeStatus::KV_KEY_DOES_NOT_EXIST);
     });
+}
+
+// ---- the compute, memory and zoned namespaces -----------------------------------------------------------------------
+
+/// Create data for a namespace of `n` (blocks or bytes).
+fn create_data(n: u64) -> Vec<u8> {
+    build_ns_create_data(n, n)
+}
+
+#[cfg(all(feature = "zns", feature = "cs"))]
+#[test]
+fn the_zoned_compute_and_memory_namespaces_can_be_deleted_and_created_again() {
+    use nvme_rs::zns::NSZE_BLOCKS;
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        let gen0 = ssd.identify_ns_descriptors(NSID_ZNS).await.unwrap();
+        ssd.zns_write(0, &[0x5A; PAGE_SIZE]).await.unwrap();
+        ssd.slm_write(0, &[7; 16]).await.unwrap();
+        ssd.cp_activate(0).await.unwrap();
+        let _ = ssd.changed_ns_list(false).await;
+        // one at a time; each leaves the active and allocated lists, and is reported changed
+        assert_eq!(ssd.ns_delete(NSID_ZNS).await, Ok(()));
+        assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![1, 2, 3, 4]);
+        assert_eq!(ssd.identify_allocated_ns_list(0).await.unwrap(), vec![1, 2, 3, 4]);
+        assert_eq!(ssd.changed_ns_list(false).await.unwrap(), vec![NSID_ZNS]);
+        assert_eq!(ssd.zns_read(0, 1).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE, "I/O to a deleted namespace");
+        assert_eq!(ssd.ns_delete(NSID_ZNS).await, Err(NvmeStatus::INVALID_NAMESPACE), "deleted already");
+        assert_eq!(ssd.ns_delete(NSID_COMPUTE).await, Ok(()));
+        assert_eq!(ssd.ns_delete(NSID_SLM).await, Ok(()));
+        assert_eq!(ssd.slm_read(0, 16).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
+        assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![1, 4]);
+        assert_eq!(ssd.changed_ns_list(false).await.unwrap(), vec![NSID_COMPUTE, NSID_SLM]);
+        // created again with their command sets: whole size only, one of each
+        assert_eq!(ssd.ns_create_raw(&create_data(NSZE_BLOCKS / 2), CSI_ZNS).await, Err(NvmeStatus::INVALID_FIELD), "part of the zones");
+        assert_eq!(ssd.ns_create_raw(&create_data(NSZE_BLOCKS + 1), CSI_ZNS).await, Err(NvmeStatus::NS_INSUFFICIENT_CAPACITY));
+        let mut f = create_data(NSZE_BLOCKS);
+        f[26] = 1;
+        assert_eq!(ssd.ns_create_raw(&f, CSI_ZNS).await, Err(NvmeStatus::INVALID_FORMAT));
+        assert_eq!(ssd.ns_create_raw(&create_data(NSZE_BLOCKS), CSI_ZNS).await, Ok(NSID_ZNS));
+        assert_eq!(ssd.ns_create_raw(&create_data(NSZE_BLOCKS), CSI_ZNS).await, Err(NvmeStatus::NS_ID_UNAVAILABLE), "one zoned namespace");
+        assert_eq!(ssd.ns_create_raw(&create_data(ssd.slm_size()), CSI_SLM).await, Ok(NSID_SLM));
+        assert_eq!(ssd.ns_create_raw(&create_data(1), CSI_COMPUTE).await, Ok(NSID_COMPUTE));
+        assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![1, 2, 3, 4, 5]);
+        // empty, and a new identity
+        assert_eq!(ssd.zns_read(0, 1).await.unwrap(), vec![0; PAGE_SIZE]);
+        assert_eq!(ssd.zns_zone(0).await.unwrap().wp, 0, "the zones are empty");
+        assert_eq!(ssd.slm_read(0, 16).await.unwrap(), vec![0; 16]);
+        assert_eq!(ssd.cp_execute(0, nvme_rs::compute::RangeSel::Ranges(&[(0, 4)]), &[], 0, 0).await, Err(NvmeStatus::PROGRAM_NOT_ACTIVATED));
+        assert_ne!(ssd.identify_ns_descriptors(NSID_ZNS).await.unwrap(), gen0, "a new NGUID");
+    });
+}
+
+#[cfg(all(feature = "zns", feature = "cs"))]
+#[test]
+fn deleting_every_namespace_takes_the_fixed_ones_too_and_survives_a_power_cycle() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        ssd.ns_delete(NSID_ALL).await.unwrap();
+        assert_eq!(ssd.identify_allocated_ns_list(0).await.unwrap(), Vec::<u32>::new(), "NVM, KV, compute, memory and zoned: all gone");
+        assert_eq!(ssd.ns_create_raw(&create_data(1), CSI_COMPUTE).await, Ok(NSID_COMPUTE));
+    });
+    let ssd = ssd.power_cycle();
+    run(&ssd, async {
+        assert_eq!(ssd.identify_allocated_ns_list(0).await.unwrap(), vec![NSID_COMPUTE], "the deleted ones stay deleted");
+    });
+}
+
+#[test]
+fn the_table_record_keeps_the_deleted_fixed_namespaces() {
+    let st = NsState::new();
+    let mut t = NsTable::from_slice(&[NsEntry { nsid: 1, base: 0, nsze: 100, ncap: 100, attached: true, gen: 0, extra: 0, shared: false }]);
+    t.ext_gone = 0b101;
+    t.ext_gen = [3, 0, 7];
+    st.restore((t, [0; NS_SLOTS]));
+    let b = st.to_bytes();
+    let (back, _) = NsState::from_bytes(&b).unwrap();
+    assert_eq!((back.ext_gone, back.ext_gen), (0b101, [3, 0, 7]));
+    // a record from before (no such part) has all of them
+    let old = &b[..b.len() - 13];
+    assert_eq!(NsState::from_bytes(old).unwrap().0.ext_gone, 0);
+    let mut bad = b.clone();
+    let n = bad.len();
+    bad[n - 13] = 0x80; // an unknown namespace bit
+    assert!(NsState::from_bytes(&bad).is_none());
 }
