@@ -25,6 +25,25 @@ fn slm_write_read_fill_copy() {
 }
 
 #[test]
+fn the_slm_command_shows_the_backend_and_moves_bytes() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        let r = ssd.shell_exec("slm").await;
+        assert!(r.contains("backend ram") && r.contains("0 reads, 0 writes"), "{r}");
+        assert!(ssd.shell_exec("slm write 0 0a0b0c0d").await.contains("wrote 4 B"));
+        assert!(ssd.shell_exec("slm fill 8 8 0x11223344").await.contains("filled 8 B"));
+        assert!(ssd.shell_exec("slm copy 32 0:4,8:4").await.contains("copied 8 B"));
+        let r = ssd.shell_exec("slm read 32 8").await;
+        assert!(r.contains("0a 0b 0c 0d 44 33 22 11"), "{r}");
+        let r = ssd.shell_exec("slm stats").await;
+        assert!(r.contains("1 reads, 1 writes, 1 fills, 1 copies"), "{r}");
+        assert!(ssd.shell_exec("slm read 2 4").await.contains("failed"), "unaligned");
+        assert!(ssd.shell_exec("slm bogus").await.contains("usage: slm"));
+        assert!(ssd.shell_exec("help").await.contains("slm"));
+    });
+}
+
+#[test]
 fn run_device_programs_on_ranges_and_sets() {
     let ssd = Ssd::new();
     run(&ssd, async {

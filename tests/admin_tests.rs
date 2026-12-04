@@ -349,7 +349,7 @@ fn log_page_validation_and_fw_slot() {
         assert_eq!(c.status, NvmeStatus::INVALID_FIELD); // offset not dword aligned
         let c = ssd.admin(AdminCmd::get_log_page(LID_SMART, NSID_ALL, buf, 512, true, 512)).await;
         assert_eq!(c.status, NvmeStatus::INVALID_FIELD); // offset past the end
-        let c = ssd.admin(AdminCmd::get_log_page(LID_SMART, 9, buf, 512, true, 0)).await;
+        let c = ssd.admin(AdminCmd::get_log_page(LID_SMART, 17, buf, 512, true, 0)).await;
         assert_eq!(c.status, NvmeStatus::INVALID_NAMESPACE);
         let c = ssd.admin(AdminCmd::get_log_page(LID_SMART, NSID_ALL, 0x10, 512, true, 0)).await;
         assert_eq!(c.status, NvmeStatus::DATA_TRANSFER_ERROR);

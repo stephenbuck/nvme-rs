@@ -37,6 +37,8 @@ pub enum RunFault {
     StepLimit,
     /// A helper call with a bad argument (pointer or length).
     BadHelperArg,
+    /// The memory behind the ranges failed an access (the SLM backend's fault).
+    MemoryFault,
 }
 
 impl RunFault {
@@ -47,6 +49,7 @@ impl RunFault {
             RunFault::OutOfBounds => "program accessed memory outside its ranges",
             RunFault::StepLimit => "program ran past its step limit",
             RunFault::BadHelperArg => "program passed a bad argument to a helper",
+            RunFault::MemoryFault => "the local memory failed an access",
         }
     }
 }

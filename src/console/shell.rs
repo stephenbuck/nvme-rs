@@ -1692,11 +1692,51 @@ impl Ssd {
         o.push_str(if ok { "tcp selftest passed (I/O queue pair 1 was deleted; the connections are closed)\n" } else { "tcp selftest FAILED\n" });
     }
 
+    /// `slm read|write|fill|copy ...`: Memory Read / Write / Fill / Copy commands on the local memory namespace.
+    #[cfg(all(feature = "cs", feature = "host"))]
+    async fn sh_slm_cmd(&self, a: &[&str], o: &mut ShellOut) {
+        const SLM_USAGE: &str = "usage: slm [stats]                   backend, size, counters\n       slm write <off> <hex>            write bytes to local memory\n       slm read <off> <len>             hexdump (len <= 256)\n       slm fill <off> <len> [pattern]   32-bit pattern, default 0\n       slm copy <dst> <off:len>[,..]    gather ranges to dst\nnumbers: decimal or 0x hex; offsets and lengths are dword multiples\n";
+        fn fail(o: &mut ShellOut, e: NvmeStatus) {
+            w!(o, "failed: {}\n", e.text_in(StatusSet::Compute));
+        }
+        match a {
+            ["write", off, hex] => match (num(off), Self::cs_hex(hex)) {
+                (Some(off), Some(d)) => match self.slm_write(off, &d).await {
+                    Ok(()) => w!(o, "wrote {} B at {off:#x}\n", d.len()),
+                    Err(e) => fail(o, e),
+                },
+                _ => o.push_str(SLM_USAGE),
+            },
+            ["read", off, len] => match (num(off), num(len)) {
+                (Some(off), Some(len)) if (1..=256).contains(&len) => match self.slm_read(off, len as usize).await {
+                    Ok(d) => hexdump(o, &d, off as usize),
+                    Err(e) => fail(o, e),
+                },
+                _ => o.push_str("len must be 1..256\n"),
+            },
+            ["fill", off, len, rest @ ..] if rest.len() <= 1 => match (num(off), num(len), rest.first().map_or(Some(0), |p| num(p))) {
+                (Some(off), Some(len), Some(p)) => match self.slm_fill_pattern(off, len as usize, p as u32).await {
+                    Ok(()) => w!(o, "filled {len} B at {off:#x} with {:#010x}\n", p as u32),
+                    Err(e) => fail(o, e),
+                },
+                _ => o.push_str(SLM_USAGE),
+            },
+            ["copy", dst, src] => match (num(dst), Self::cs_ranges(src)) {
+                (Some(dst), Some(r)) => match self.slm_copy(dst, &r).await {
+                    Ok(()) => w!(o, "copied {} B to {dst:#x}\n", r.iter().map(|x| u64::from(x.1)).sum::<u64>()),
+                    Err(e) => fail(o, e),
+                },
+                _ => o.push_str(SLM_USAGE),
+            },
+            _ => o.push_str(SLM_USAGE),
+        }
+    }
+
     /// `compute <slm|set|prog|run|selftest> ...`: exercise the computational storage namespaces (NSID 2 compute, NSID 3 local memory).
     #[cfg(all(feature = "cs", feature = "host"))]
     async fn sh_compute_cmd(&self, a: &[&str], o: &mut ShellOut) {
         use crate::cs::compute::*;
-        const USAGE: &str = "usage: compute                          programs, range sets, counters\n       compute queue                    parked Execute commands\n       compute slm write <off> <hex>    write bytes to local memory\n       compute slm read <off> <len>     hexdump (len <= 256)\n       compute slm fill <off> <len> [pattern]   32-bit pattern, default 0\n       compute slm copy <dst> <off:len>[,..]    gather ranges to dst\n       compute set new <off:len>[,..]   create a range set, prints its id\n       compute set del <id>\n       compute set list\n       compute run <prog> <off:len>[,..]|set:<id> [p1] [p2]   prog: number, crc32, count, fill, sum32\n       compute prog list                program list log page\n       compute prog activate|deactivate <n|all>\n       compute prog unload <n>\n       compute prog load <n> sumbytes   built-in eBPF sample (sum of all bytes)\n       compute prog load <n> ebpf <hex>   raw eBPF program image\n       compute selftest                 run the device programs and compare with host results\nnumbers: decimal or 0x hex\n";
+        const USAGE: &str = "usage: compute                          programs, range sets, counters\n       compute queue                    parked Execute commands\n       compute slm ...                  the same as `slm ...`\n       compute set new <off:len>[,..]   create a range set, prints its id\n       compute set del <id>\n       compute set list\n       compute run <prog> <off:len>[,..]|set:<id> [p1] [p2]   prog: number, crc32, count, fill, sum32\n       compute prog list                program list log page\n       compute prog activate|deactivate <n|all>\n       compute prog unload <n>\n       compute prog load <n> sumbytes   built-in eBPF sample (sum of all bytes)\n       compute prog load <n> ebpf <hex>   raw eBPF program image\n       compute selftest                 run the device programs and compare with host results\nnumbers: decimal or 0x hex\n";
         if self.nvme.version < NvmeVersion::V2_0 {
             return o.push_str("not available before NVMe 2.0\n");
         }
@@ -1704,34 +1744,7 @@ impl Ssd {
             w!(o, "failed: {}\n", e.text_in(StatusSet::Compute));
         }
         match a {
-            ["slm", "write", off, hex] => match (num(off), Self::cs_hex(hex)) {
-                (Some(off), Some(d)) => match self.slm_write(off, &d).await {
-                    Ok(()) => w!(o, "wrote {} B at {off:#x}\n", d.len()),
-                    Err(e) => fail(o, e),
-                },
-                _ => o.push_str(USAGE),
-            },
-            ["slm", "read", off, len] => match (num(off), num(len)) {
-                (Some(off), Some(len)) if (1..=256).contains(&len) => match self.slm_read(off, len as usize).await {
-                    Ok(d) => hexdump(o, &d, off as usize),
-                    Err(e) => fail(o, e),
-                },
-                _ => o.push_str("len must be 1..256\n"),
-            },
-            ["slm", "fill", off, len, rest @ ..] if rest.len() <= 1 => match (num(off), num(len), rest.first().map_or(Some(0), |p| num(p))) {
-                (Some(off), Some(len), Some(p)) => match self.slm_fill_pattern(off, len as usize, p as u32).await {
-                    Ok(()) => w!(o, "filled {len} B at {off:#x} with {:#010x}\n", p as u32),
-                    Err(e) => fail(o, e),
-                },
-                _ => o.push_str(USAGE),
-            },
-            ["slm", "copy", dst, src] => match (num(dst), Self::cs_ranges(src)) {
-                (Some(dst), Some(r)) => match self.slm_copy(dst, &r).await {
-                    Ok(()) => w!(o, "copied {} B to {dst:#x}\n", r.iter().map(|x| u64::from(x.1)).sum::<u64>()),
-                    Err(e) => fail(o, e),
-                },
-                _ => o.push_str(USAGE),
-            },
+            ["slm", rest @ ..] => self.sh_slm_cmd(rest, o).await,
             ["set", "new", r] => match Self::cs_ranges(r) {
                 Some(r) => match self.cp_create_range_set(&r).await {
                     Ok(id) => w!(o, "range set {id} created\n"),
@@ -3592,6 +3605,8 @@ const COMMANDS: &[(&str, &str)] = &[
     #[cfg(feature = "kv")]
     ("kv", "key value store: counters; put|putx|putp|get|del|exists|list|fill|clear|bench"),
     #[cfg(feature = "cs")]
+    ("slm", "[stats|read|write|fill|copy] the subsystem local memory namespace (NSID 3): backend, size and counters; Memory Read / Write / Fill / Copy"),
+    #[cfg(feature = "cs")]
     ("compute", "[queue|slm|set|prog|run|selftest] computational programs, range sets, local memory and counters; `compute` alone shows the state, `queue` the parked Execute commands, `compute selftest` runs the programs"),
     ("dma", "DMA copy backend; engine transfers, bytes, errors"),
     #[cfg(feature = "sanitize")]
@@ -3784,7 +3799,7 @@ fn pcie_error_by_name(n: &str) -> Option<crate::pcie::PcieError> {
 /// Command categories shown by `help`: (name, heading, members).  Both the categories and the members of each are in name order (`categories_and_members_are_sorted` checks it).  A member that is not compiled in (or not registered) is left out.
 const CATEGORIES: &[(&str, &str, &[&str])] = &[
     ("controller", "controller state and features:\n", &["ana", "ctl", "events", "fabrics", "features", "getfeat", "identify", "log", "ns", "queues", "ratelimit", "regs", "save", "setfeat", "topology", "virt"]),
-    ("data", "data path and namespaces:\n", &["bench", "cmp", "compute", "fill", "hexdump", "kv", "lba", "pi", "read", "sanitize", "scrub", "streams", "trim", "verify", "write", "zones", "zrwa"]),
+    ("data", "data path and namespaces:\n", &["bench", "cmp", "compute", "fill", "hexdump", "kv", "lba", "pi", "read", "sanitize", "scrub", "slm", "streams", "trim", "verify", "write", "zones", "zrwa"]),
     ("firmware", "firmware and persistence:\n", &["boot", "fw", "nor"]),
     ("hardware", "transports and hardware:\n", &["fdp", "hmb", "pcie", "pmr", "rsv", "smbus", "tcp", "telnet", "uart", "usb"]),
     ("health", "health and performance:\n", &["aer", "blocks", "diff", "dma", "errors", "ftl", "gc", "lat", "nand", "power", "smart", "snap", "stats", "temp", "wear"]),
@@ -3918,6 +3933,8 @@ impl Ssd {
             "compute" if args.first().is_some_and(|f| *f != "queue") => self.sh_compute_cmd(args, o).await,
             #[cfg(feature = "cs")]
             "compute" => self.sh_compute(args, o),
+            #[cfg(feature = "cs")]
+            "slm" => self.sh_slm(args, o).await,
             "dma" => self.sh_dma(o),
             #[cfg(feature = "sanitize")]
             "sanitize" => self.sh_sanitize(args, o).await,
@@ -4840,7 +4857,27 @@ impl Ssd {
         }
         let t = cs.stats.get();
         w!(o, "executes {} ({} faulted)  steps {}\n", t.executes, t.faults, t.steps);
-        w!(o, "local memory {} KiB: {} reads, {} writes, {} fills, {} copies, {} B moved\n", SLM_SIZE / 1024, t.slm_reads, t.slm_writes, t.slm_fills, t.slm_copies, t.slm_bytes);
+        w!(o, "local memory {} KiB, {} backend (shell `slm`)\n", self.slm_size() / 1024, self.slm_backend());
+    }
+
+    /// `slm [stats]`: the Subsystem Local Memory namespace (NSID 3): its backend, size and counters; the other forms (host builds) read
+    /// and write it.
+    #[cfg(feature = "cs")]
+    async fn sh_slm(&self, a: &[&str], o: &mut ShellOut) {
+        if self.nvme.version < NvmeVersion::V2_0 {
+            return o.push_str("not available before NVMe 2.0\n");
+        }
+        match a {
+            [] | ["stats"] => {
+                let t = self.slm_stats();
+                w!(o, "local memory (NSID 3): {} B ({} KiB), backend {}\n", self.slm_size(), self.slm_size() / 1024, self.slm_backend());
+                w!(o, "{} reads, {} writes, {} fills, {} copies, {} B moved, {} backend faults\n", t.reads, t.writes, t.fills, t.copies, t.bytes, t.faults);
+            }
+            #[cfg(feature = "host")]
+            _ => self.sh_slm_cmd(a, o).await,
+            #[cfg(not(feature = "host"))]
+            _ => o.push_str("usage: slm [stats]\n"),
+        }
     }
 
     /// The NVM subsystem as the firmware sees it: which controllers exist, what they share, and which namespace is attached where.

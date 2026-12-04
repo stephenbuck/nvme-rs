@@ -14,6 +14,9 @@
 //! times, on a Memory Range Set created with Memory Range Set Management, or on
 //! ranges listed in the command's own data buffer) -> deactivate / unload.
 //!
+//! The SLM namespace itself (its commands, Identify, the memory and its pluggable backend) is `slm.rs`; programs reach the memory
+//! through its [`SlmMemory`](super::slm::SlmMemory) backend.
+//!
 //! Commands implemented
 //! * admin  : Load Program 85h, Program Activation Management 88h, Memory Range Set Management 89h
 //! * I/O    : Execute Program 01h (CSI 04h); Memory Read 02h, Write 05h, Fill 04h, Copy 01h (CSI 03h)
@@ -36,6 +39,8 @@ use crate::nvme::*;
 use crate::system::Ssd;
 use crate::time::now_ns;
 use crate::types::*;
+use super::runtime::RunFault;
+use super::slm::{SlmBackend, SlmFault, SlmMemory, SlmState, SLM_COPY_FORMATS};
 
 /// The memory a program sees: byte addressable, offsets from 0.
 pub trait Mem {
@@ -137,12 +142,6 @@ pub struct CsStats {
     pub runaways: u64,
     /// Steps run.
     pub steps: u64,
-    /// Subsystem Local Memory commands and the bytes they moved (a Copy counts its bytes once).
-    pub slm_reads: u64,
-    pub slm_writes: u64,
-    pub slm_fills: u64,
-    pub slm_copies: u64,
-    pub slm_bytes: u64,
 }
 
 /// Controller state of the computational command sets.  All of it is volatile:
@@ -190,7 +189,8 @@ pub struct CsState {
     pub scratch: RefCell<[Vec<usize>; 2]>,
     pub programs: RefCell<Vec<ProgramSlot>>,
     pub sets: RefCell<SmallVec<RangeSet, CP_MAX_RANGE_SETS>>,
-    pub slm: RefCell<Vec<u8>>,
+    /// The Subsystem Local Memory namespace (`slm.rs`).
+    pub slm: super::slm::SlmState,
     /// Host scratch buffer for the convenience API.
     pub host_buf: Cell<Option<u64>>,
     pub stats: Cell<CsStats>,
@@ -225,7 +225,7 @@ impl CsState {
             scratch: RefCell::new([Vec::new(), Vec::new()]),
             programs: RefCell::new(programs),
             sets: RefCell::new(SmallVec::new()),
-            slm: RefCell::new(vec![0; if cfg!(feature = "cs") { SLM_SIZE } else { 0 }]), // not allocated without the feature
+            slm: super::slm::SlmState::default(),
             host_buf: Cell::new(None),
             stats: Cell::new(CsStats::default()),
             trace: RefCell::new(Vec::new()),
@@ -255,7 +255,7 @@ impl CsState {
 
     /// SLM is cleared to zero (a cryptographic erase of the SLM namespace).
     pub(crate) fn erase_slm(&self) {
-        self.slm.borrow_mut().fill(0);
+        self.slm.erase();
     }
 }
 
@@ -274,12 +274,12 @@ fn parse_range_descs(b: &[u8], n: usize) -> SmallVec<MemRange, CP_MAX_RANGES> {
 
 /// Validate a list of memory ranges: all in the SLM namespace, dword aligned,
 /// non-empty, inside the memory, and no two overlapping.
-fn check_ranges(rs: &[MemRange]) -> Result<(), NvmeStatus> {
+fn check_ranges(rs: &[MemRange], slm: &SlmState) -> Result<(), NvmeStatus> {
     for r in rs {
         if r.mnsid != NSID_SLM {
             return Err(NvmeStatus::INVALID_MEMORY_NAMESPACE);
         }
-        if r.len == 0 || r.len % 4 != 0 || r.sb % 4 != 0 || r.sb + u64::from(r.len) > SLM_SIZE as u64 {
+        if !slm.in_range(r.sb, u64::from(r.len)) {
             return Err(NvmeStatus::INVALID_FIELD);
         }
     }
@@ -293,15 +293,15 @@ fn check_ranges(rs: &[MemRange]) -> Result<(), NvmeStatus> {
     Ok(())
 }
 
-/// The memory a program sees: the ranges concatenated, addressed from 0.
+/// The memory a program sees: the ranges concatenated, addressed from 0.  Every byte goes through the SLM backend.
 struct RangeMem<'a> {
-    slm: &'a mut [u8],
+    slm: &'a mut SlmBackend,
     ranges: &'a [MemRange],
     total: u64,
 }
 
 impl<'a> RangeMem<'a> {
-    fn new(slm: &'a mut [u8], ranges: &'a [MemRange]) -> Self {
+    fn new(slm: &'a mut SlmBackend, ranges: &'a [MemRange]) -> Self {
         let total = ranges.iter().map(|r| u64::from(r.len)).sum();
         RangeMem { slm, ranges, total }
     }
@@ -315,10 +315,19 @@ impl<'a> RangeMem<'a> {
         }
         None
     }
-    fn bytes(&self) -> impl Iterator<Item = u8> + '_ {
-        self.ranges
-            .iter()
-            .flat_map(move |r| self.slm[r.sb as usize..r.sb as usize + r.len as usize].iter().copied())
+    /// `f` on the bytes of the ranges in order, a piece at a time (each piece a multiple of 4 bytes: the ranges are).
+    fn for_each_piece(&self, mut f: impl FnMut(&[u8])) -> Result<(), SlmFault> {
+        let mut buf = [0u8; 256];
+        for r in self.ranges {
+            let (mut at, end) = (r.sb as usize, (r.sb + u64::from(r.len)) as usize);
+            while at < end {
+                let n = (end - at).min(buf.len());
+                self.slm.read(at, &mut buf[..n])?;
+                f(&buf[..n]);
+                at += n;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -327,53 +336,50 @@ impl Mem for RangeMem<'_> {
         self.total
     }
     fn load(&self, off: u64) -> Option<u8> {
-        self.locate(off).map(|i| self.slm[i])
+        let i = self.locate(off)?;
+        let mut b = [0u8];
+        self.slm.read(i, &mut b).ok()?; // a backend fault is a failed access, as out of bounds is
+        Some(b[0])
     }
     fn store(&mut self, off: u64, v: u8) -> bool {
-        match self.locate(off) {
-            Some(i) => {
-                self.slm[i] = v;
-                true
-            }
-            None => false,
-        }
+        self.locate(off).is_some_and(|i| self.slm.write(i, &[v]).is_ok())
     }
 }
 
-/// Run a device-defined program: `(return value, steps)`.
-fn run_builtin(pind: usize, mem: &mut RangeMem, p1: u64) -> (u64, u64) {
+/// Run a device-defined program: `(return value or the memory's fault, steps)`.
+fn run_builtin(pind: usize, mem: &mut RangeMem, p1: u64) -> (Result<u64, RunFault>, u64) {
     let steps = mem.total / 4 + 8;
     let value = match pind {
         DP_CRC32 => {
             // CRC-32 (IEEE 802.3, reflected, init FFFFFFFFh, final xor FFFFFFFFh)
             let mut crc = !0u32;
-            for b in mem.bytes() {
-                crc ^= u32::from(b);
-                for _ in 0..8 {
-                    crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            mem.for_each_piece(|p| {
+                for &b in p {
+                    crc ^= u32::from(b);
+                    for _ in 0..8 {
+                        crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+                    }
                 }
-            }
-            u64::from(!crc)
+            })
+            .map(|()| u64::from(!crc))
         }
-        DP_COUNT_BYTE => mem.bytes().filter(|&b| b == p1 as u8).count() as u64,
-        DP_FILL => {
-            for r in mem.ranges {
-                mem.slm[r.sb as usize..r.sb as usize + r.len as usize].fill(p1 as u8);
-            }
-            mem.total
+        DP_COUNT_BYTE => {
+            let mut n = 0u64;
+            mem.for_each_piece(|p| n += p.iter().filter(|&&b| b == p1 as u8).count() as u64).map(|()| n)
         }
+        DP_FILL => mem.ranges.iter().try_for_each(|r| mem.slm.fill(r.sb as usize, r.len as usize, [p1 as u8; 4])).map(|()| mem.total),
         DP_SUM32 => {
             let mut sum = 0u64;
-            for r in mem.ranges {
-                for w in mem.slm[r.sb as usize..r.sb as usize + r.len as usize].as_chunks::<4>().0.iter() {
-                    sum = sum.wrapping_add(u64::from(u32::from_le_bytes([w[0], w[1], w[2], w[3]])));
+            mem.for_each_piece(|p| {
+                for w in p.as_chunks::<4>().0 {
+                    sum = sum.wrapping_add(u64::from(u32::from_le_bytes(*w)));
                 }
-            }
-            sum
+            })
+            .map(|()| sum)
         }
-        _ => 0,
+        _ => Ok(0),
     };
-    (value, steps)
+    (value.map_err(|SlmFault| RunFault::MemoryFault), steps)
 }
 
 
@@ -425,65 +431,6 @@ pub fn parse_cp_identify_namespace(b: &[u8]) -> CpIdNs {
     }
 }
 
-/// Subsystem Local Memory Identify Namespace (CNS 05h, CSI 03h).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SlmIdNs {
-    /// Size in bytes.
-    pub nsze: u64,
-    pub nf: u8,
-    /// Optimal write granularity, power of two, in dwords.
-    pub nowg: u32,
-    /// Max total bytes / bytes per source range / source ranges (0's based) of a Memory Copy.
-    pub mcmcl: u64,
-    pub mcmssrl: u32,
-    pub mcmsrc: u8,
-    /// Copy descriptor formats supported, a bit mask: bit n = format n (bytes 27:26; the position is assumed).
-    pub mcdfs: u16,
-    /// Format 0 descriptor: valid bit and data size (log2 bytes).
-    pub f0_val: bool,
-    pub f0_ds: u8,
-}
-
-/// Memory Copy descriptor formats this namespace accepts, as a bit mask (bit n = format n): format 4 (byte addressed ranges) only.
-pub const SLM_COPY_FORMATS: u16 = 1 << 4;
-
-#[cfg(feature = "host")]
-#[must_use]
-pub fn build_slm_identify_namespace() -> Vec<u8> {
-    let mut v = alloc::vec![0u8; 4096];
-    write_slm_identify_namespace(&mut v);
-    v
-}
-
-/// build_slm_identify_namespace into `out` (zero filled, at least 4096 bytes).
-pub fn write_slm_identify_namespace(out: &mut [u8]) {
-    let b = &mut out[..4096];
-    put_u64(b, 0, SLM_SIZE as u64); // NSZE
-    b[8] = 0; // NF: one format
-    put_u32(b, 9, 16); // NOWG: 16 dwords (64 bytes)
-    put_u64(b, 13, SLM_MAX_XFER as u64); // MCMCL
-    put_u32(b, 21, SLM_MAX_XFER as u32); // MCMSSRL
-    b[25] = (SLM_MAX_COPY_RANGES - 1) as u8; // MCMSRC (0's based)
-    put_u16(b, 26, SLM_COPY_FORMATS); // copy descriptor formats supported
-    b[512] = 0; // F0.DS: 2^0 = 1 byte
-    b[527] |= 0x80; // F0.VAL (bit 127)
-}
-
-
-#[must_use]
-pub fn parse_slm_identify_namespace(b: &[u8]) -> SlmIdNs {
-    SlmIdNs {
-        nsze: get_u64(b, 0),
-        nf: b[8],
-        nowg: get_u32(b, 9),
-        mcmcl: get_u64(b, 13),
-        mcmssrl: get_u32(b, 21),
-        mcmsrc: b[25],
-        mcdfs: get_u16(b, 26),
-        f0_val: b[527] & 0x80 != 0,
-        f0_ds: b[512],
-    }
-}
 
 /// I/O command set specific Identify Controller (CNS 06h) of CSI 03h / 04h:
 /// only the specification version.
@@ -585,13 +532,13 @@ pub(crate) fn write_program_types(b: &mut [u8]) -> usize {
 /// SLM namespace).  Layout (**invented from memory of the idea, unverified**): dword 0 = total dwords of the page; from byte 32 one 32-byte entry per
 /// namespace: NSID (3:0), CSI (4), flags (5; bit 0 = Memory Read / Write / Fill / Copy accepted), size in bytes (15:8), copy descriptor formats
 /// supported (17:16, as in Identify Namespace).
-pub(crate) fn write_host_addressable(b: &mut [u8]) -> usize {
+pub(crate) fn write_host_addressable(slm_size: u64, b: &mut [u8]) -> usize {
     let total = 32 + 32;
     put_u32(b, 0, (total / 4) as u32);
     put_u32(b, 32, NSID_SLM);
     b[36] = CSI_SLM;
     b[37] = 1;
-    put_u64(b, 40, SLM_SIZE as u64);
+    put_u64(b, 40, slm_size);
     put_u16(b, 48, SLM_COPY_FORMATS);
     total
 }
@@ -917,7 +864,7 @@ impl Ssd {
                     Ok(r) => r,
                     Err(s) => return (s, 0),
                 };
-                if let Err(s) = check_ranges(&ranges) {
+                if let Err(s) = check_ranges(&ranges, &self.nvme.cs.slm) {
                     return (s, 0);
                 }
                 let mut sets = self.nvme.cs.sets.borrow_mut();
@@ -972,7 +919,7 @@ impl Ssd {
                 total
             }
             LID_PROGRAM_TYPES => write_program_types(b),
-            LID_HOST_ADDRESSABLE_NS => write_host_addressable(b),
+            LID_HOST_ADDRESSABLE_NS => write_host_addressable(self.slm_size(), b),
             _ => {
                 let rio = (cmd.cdw10 >> 8) & 1 != 0; // LSP bit 0
                 let sets = self.nvme.cs.sets.borrow();
@@ -1045,7 +992,7 @@ impl Ssd {
             }
         } else {
             let r = parse_range_descs(buf, numr);
-            if let Err(s) = check_ranges(&r) {
+            if let Err(s) = check_ranges(&r, &self.nvme.cs.slm) {
                 return fail(s);
             }
             r
@@ -1075,11 +1022,11 @@ impl Ssd {
         // the value, or the fault (`None`: no program loaded); and the steps run
         let (outcome, steps): (Result<u64, Option<super::runtime::RunFault>>, u64) = {
             let progs = self.nvme.cs.programs.borrow();
-            let mut slm = self.nvme.cs.slm.borrow_mut();
-            let mut mem = RangeMem::new(slm.as_mut_slice(), &ranges);
+            let mut slm = self.nvme.cs.slm.mem.borrow_mut();
+            let mut mem = RangeMem::new(&mut slm, &ranges);
             if pind < CP_DEVICE_PROGRAMS {
                 let (v, steps) = run_builtin(pind, &mut mem, p1);
-                (Ok(v), steps)
+                (v.map_err(Some), steps)
             } else {
                 let ctx = super::runtime::ExecCtx { pdata, p1, p2, time_ns: now_ns(), max_steps: CP_MAX_STEPS };
                 match super::runtime::run(&progs[pind].prog, &mut mem, &ctx) {
@@ -1264,128 +1211,6 @@ impl Ssd {
         }
     }
 
-    /// Subsystem Local Memory commands (CSI 03h).
-    pub(crate) async fn do_slm(&self, id: usize, sqe: &Sqe) -> IoRes {
-        let c = &sqe.cdw;
-        let sb = u64::from(c[10]) | (u64::from(c[11]) << 32);
-        let len = c[12] as usize;
-        let in_range = |sb: u64, len: usize| len != 0 && len.is_multiple_of(4) && sb.is_multiple_of(4) && sb + len as u64 <= SLM_SIZE as u64;
-        if matches!(sqe.op, Op::MemRead | Op::MemWrite | Op::MemFill) && len > SLM_MAX_XFER {
-            return fail(NvmeStatus::COMMAND_SIZE_LIMIT_EXCEEDED); // as a Memory Copy that is too long
-        }
-        match sqe.op {
-            Op::MemRead => {
-                if !in_range(sb, len) {
-                    return fail(NvmeStatus::INVALID_FIELD);
-                }
-                {
-                    let slm = self.nvme.cs.slm.borrow();
-                    let mut mem = self.mem.borrow_mut();
-                    let o = self.buf_off(id);
-                    mem.dev[o..o + len].copy_from_slice(&slm[sb as usize..sb as usize + len]);
-                }
-                self.nvme.cs.count(|s| {
-                    s.slm_reads += 1;
-                    s.slm_bytes += len as u64;
-                });
-                if let Err(s) = self.dma_out(id, sqe, len).await {
-                        return (s, 0, 0);
-                }
-                (Status::Success, 0, 0)
-            }
-            Op::MemWrite => {
-                if !in_range(sb, len) {
-                    return fail(NvmeStatus::INVALID_FIELD);
-                }
-                if let Err(s) = self.dma_in(id, sqe, len).await {
-                        return (s, 0, 0);
-                }
-                // staging buffer -> memory directly (two different cells)
-                let m = self.mem.borrow();
-                self.nvme.cs.slm.borrow_mut()[sb as usize..sb as usize + len].copy_from_slice(&m.dev[self.buf_off(id)..self.buf_off(id) + len]);
-                drop(m);
-                self.nvme.cs.count(|s| {
-                    s.slm_writes += 1;
-                    s.slm_bytes += len as u64;
-                });
-                (Status::Success, now_ns(), 0)
-            }
-            Op::MemFill => {
-                if !in_range(sb, len) {
-                    return fail(NvmeStatus::INVALID_FIELD);
-                }
-                // CDW13: a 32-bit pattern repeated through the range (0 = zeroes, the default of a command that leaves it clear)
-                let pat = c[13].to_le_bytes();
-                for (i, b) in self.nvme.cs.slm.borrow_mut()[sb as usize..sb as usize + len].iter_mut().enumerate() {
-                    *b = pat[i % 4];
-                }
-                self.nvme.cs.count(|s| {
-                    s.slm_fills += 1;
-                    s.slm_bytes += len as u64;
-                });
-                (Status::Success, now_ns(), 0)
-            }
-            _ => self.do_slm_copy(id, sqe).await,
-        }
-    }
-
-    /// Memory Copy: gather source ranges (byte-addressed descriptor format 4h)
-    /// to consecutive destination bytes.
-    async fn do_slm_copy(&self, id: usize, sqe: &Sqe) -> IoRes {
-        let c = &sqe.cdw;
-        let total = u64::from(c[2]) | (u64::from(c[3]) << 32);
-        let dst = u64::from(c[10]) | (u64::from(c[11]) << 32);
-        let nr = (c[12] & 0xFF) as usize + 1;
-        let desfmt = (c[12] >> 8) & 0xF;
-        if SLM_COPY_FORMATS & (1 << desfmt) == 0 || desfmt != 4 || total == 0 || total % 4 != 0 || dst % 4 != 0 {
-            return fail(NvmeStatus::INVALID_FIELD);
-        }
-        if total > SLM_MAX_XFER as u64 || nr > SLM_MAX_COPY_RANGES {
-            return fail(NvmeStatus::COMMAND_SIZE_LIMIT_EXCEEDED);
-        }
-        if let Err(s) = self.dma_in(id, sqe, nr * 32).await {
-                return (s, 0, 0);
-        }
-        let mut src: SmallVec<(u64, usize), SLM_MAX_COPY_RANGES> = SmallVec::new(); // (start, len)
-        let mut sum = 0u64;
-        let m = self.mem.borrow();
-        let d = &m.dev[self.buf_off(id)..self.buf_off(id) + nr * 32];
-        for i in 0..nr {
-            let e = &d[i * 32..];
-            let (snsid, saddr, nbyte) = (get_u32(e, 0), get_u64(e, 8), get_u32(e, 16));
-            if snsid != NSID_SLM {
-                return fail(NvmeStatus::INCOMPATIBLE_NS_OR_FORMAT);
-            }
-            if nbyte == 0 || nbyte % 4 != 0 || saddr % 4 != 0 || saddr + u64::from(nbyte) > SLM_SIZE as u64 {
-                return fail(NvmeStatus::INVALID_FIELD);
-            }
-            sum += u64::from(nbyte);
-            src.push((saddr, nbyte as usize));
-        }
-        drop(m);
-        if sum != total || dst + total > SLM_SIZE as u64 {
-            return fail(NvmeStatus::INVALID_FIELD);
-        }
-        for &(s, n) in &src {
-            if dst < s + n as u64 && s < dst + total {
-                return fail(NvmeStatus::OVERLAPPING_IO_RANGE);
-            }
-        }
-        {
-            let mut slm = self.nvme.cs.slm.borrow_mut();
-            // the destination overlaps no source (checked above), so the ranges can be copied one after the other
-            let mut at = dst as usize;
-            for &(s, n) in &src {
-                slm.copy_within(s as usize..s as usize + n, at);
-                at += n;
-            }
-        }
-        self.nvme.cs.count(|s| {
-            s.slm_copies += 1;
-            s.slm_bytes += total;
-        });
-        (Status::Success, now_ns(), 0)
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1404,7 +1229,7 @@ pub enum RangeSel<'a> {
 }
 
 impl Ssd {
-    fn cs_host_buf(&self) -> u64 {
+    pub(super) fn cs_host_buf(&self) -> u64 {
         match self.nvme.cs.host_buf.get() {
             Some(a) => a,
             None => {
@@ -1453,7 +1278,7 @@ impl Ssd {
         self.cs_result(self.execute_cmd(1, Op::Execute, NSID_COMPUTE, cdw, host).await)
     }
 
-    fn cs_result(&self, r: Result<Cqe, HostError>) -> Result<u64, NvmeStatus> {
+    pub(super) fn cs_result(&self, r: Result<Cqe, HostError>) -> Result<u64, NvmeStatus> {
         match r {
             Ok(c) if c.status == Status::Success => Ok(c.result),
             Ok(c) => Err(c.status.to_nvme()),
@@ -1461,87 +1286,6 @@ impl Ssd {
         }
     }
 
-    #[cfg_attr(not(feature = "host"), allow(dead_code))]
-    fn slm_cdw(sb: u64, len: usize) -> [u32; 16] {
-        let mut c = [0u32; 16];
-        c[10] = sb as u32;
-        c[11] = (sb >> 32) as u32;
-        c[12] = len as u32;
-        c
-    }
-
-    #[cfg(feature = "host")]
-    pub async fn slm_write(&self, sb: u64, data: &[u8]) -> Result<(), NvmeStatus> {
-        if data.len() > SLM_MAX_XFER {
-            return Err(NvmeStatus::INVALID_FIELD);
-        }
-        let host = self.cs_host_buf();
-        self.host_copy_in(host, data);
-        let r = self.execute_cmd(1, Op::MemWrite, NSID_SLM, Self::slm_cdw(sb, data.len()), host).await;
-        self.cs_result(r).map(|_| ())
-    }
-
-    #[cfg(feature = "host")]
-    pub async fn slm_read(&self, sb: u64, len: usize) -> Result<Vec<u8>, NvmeStatus> {
-        if len > SLM_MAX_XFER {
-            return Err(NvmeStatus::INVALID_FIELD);
-        }
-        let host = self.cs_host_buf();
-        self.host_fill(host, len, 0xEE);
-        let r = self.execute_cmd(1, Op::MemRead, NSID_SLM, Self::slm_cdw(sb, len), host).await;
-        self.cs_result(r)?;
-        Ok(self.host_copy_out(host, len))
-    }
-
-    #[cfg(feature = "host")]
-    /// Memory Fill (fills with zeros).
-    pub async fn slm_fill(&self, sb: u64, len: usize) -> Result<(), NvmeStatus> {
-        self.slm_fill_pattern(sb, len, 0).await
-    }
-
-    /// Memory Fill with a 32-bit pattern (little endian, repeated through the range; CDW13).
-    pub async fn slm_fill_pattern(&self, sb: u64, len: usize, pattern: u32) -> Result<(), NvmeStatus> {
-        let mut c = Self::slm_cdw(sb, len);
-        c[13] = pattern;
-        let r = self.execute_cmd(1, Op::MemFill, NSID_SLM, c, 0).await;
-        self.cs_result(r).map(|_| ())
-    }
-
-    /// Memory Copy: gather `(source start, bytes)` ranges to `dst`.
-    pub async fn slm_copy(&self, dst: u64, srcs: &[(u64, u32)]) -> Result<(), NvmeStatus> {
-        self.slm_copy_fmt(dst, srcs, 4, None).await
-    }
-
-    /// Memory Copy with an explicit descriptor format and, optionally, a forced total length.
-    pub async fn slm_copy_fmt(
-        &self,
-        dst: u64,
-        srcs: &[(u64, u32)],
-        desfmt: u32,
-        total_override: Option<u64>,
-    ) -> Result<(), NvmeStatus> {
-        let host = self.cs_host_buf();
-        let mut buf = Vec::new();
-        let mut total = 0u64;
-        for &(s, n) in srcs {
-            let mut e = [0u8; 32];
-            e[0..4].copy_from_slice(&NSID_SLM.to_le_bytes());
-            e[8..16].copy_from_slice(&s.to_le_bytes());
-            e[16..20].copy_from_slice(&n.to_le_bytes());
-            buf.extend_from_slice(&e);
-            total += u64::from(n);
-        }
-        self.host_copy_in(host, &buf);
-        let total = total_override.unwrap_or(total);
-        let mut c = [0u32; 16];
-        c[2] = total as u32;
-        c[3] = (total >> 32) as u32;
-        c[10] = dst as u32;
-        c[11] = (dst >> 32) as u32;
-        c[12] = (srcs.len().max(1) as u32 - 1) | (desfmt << 8);
-        let r = self.execute_cmd(1, Op::MemCopy, NSID_SLM, c, host).await;
-        self.cs_result(r).map(|_| ())
-    }
 
     // ---- admin ------------------------------------------------------------------------------
 
@@ -1734,10 +1478,6 @@ impl Ssd {
         Ok(parse_cp_identify_namespace(&self.identify_csi(CNS_NVM_NAMESPACE, NSID_COMPUTE, CSI_COMPUTE).await?))
     }
 
-    #[cfg(feature = "host")]
-    pub async fn slm_identify_namespace(&self) -> Result<SlmIdNs, NvmeStatus> {
-        Ok(parse_slm_identify_namespace(&self.identify_csi(CNS_NVM_NAMESPACE, NSID_SLM, CSI_SLM).await?))
-    }
 
     #[cfg(feature = "host")]
     /// Specification version descriptor of command set `csi`.

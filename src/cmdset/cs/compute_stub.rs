@@ -3,7 +3,6 @@ use crate::nvme::*;
 use crate::system::Ssd;
 
 pub fn write_cs_identify_controller(_out: &mut [u8]) {}
-pub fn write_slm_identify_namespace(_out: &mut [u8]) {}
 pub fn write_cp_identify_namespace(_out: &mut [u8]) {}
 impl Ssd {
     pub(crate) async fn cp_admin_load(&self, _cmd: &AdminCmd) -> (NvmeStatus, u32) {

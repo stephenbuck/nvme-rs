@@ -12,6 +12,7 @@ use nvme_rs::config::*;
 use nvme_rs::ebpf::asm::*;
 use nvme_rs::ebpf::Insn;
 use nvme_rs::nvme::*;
+use nvme_rs::slm::*;
 use nvme_rs::{AdminCmd, Op, Ssd, Status};
 
 mod common;
@@ -876,15 +877,19 @@ fn counters_and_the_compute_shell_command() {
         // reads beyond the ranges
         install(&ssd, 4, &[ldx(DW, 2, 1, CTX_MEM), mov64_imm(3, 100_000), alu64_reg(ADD, 2, 3), ldx(B, 0, 2, 0), exit()]).await;
         let _ = ssd.cp_execute(4, RangeSel::Ranges(&[(0, 64)]), &[], 0, 0).await;
+        let m = ssd.slm_stats();
+        assert_eq!((m.writes, m.reads, m.fills, m.copies, m.faults), (1, 1, 1, 1, 0));
+        assert_eq!(m.bytes, 4096 + 64 + 32 + 32);
         let s = ssd.cs_stats();
-        assert_eq!((s.slm_writes, s.slm_reads, s.slm_fills, s.slm_copies), (1, 1, 1, 1));
-        assert_eq!(s.slm_bytes, 4096 + 64 + 32 + 32);
         assert_eq!(s.executes, 2);
         assert!(s.steps > 0);
         let out = ssd.shell_exec("compute").await.to_string();
         assert!(out.contains("executes 2"), "{out}");
         assert!(out.contains(&format!("engine: {ENGINE_BACKEND}")), "{out}");
+        assert!(out.contains("local memory 256 KiB, ram backend"), "{out}");
+        let out = ssd.shell_exec("slm").await.to_string();
         assert!(out.contains("1 reads, 1 writes, 1 fills, 1 copies"), "{out}");
+        let out = ssd.shell_exec("compute").await.to_string();
         assert!(out.contains("4: downloadable") && out.contains("0: device-defined"), "{out}");
     });
 }
@@ -1288,5 +1293,103 @@ fn programs_run_through_the_runtime_trait() {
         let types = ssd.cp_program_types().await.unwrap();
         assert_eq!(types, RUNTIMES.iter().map(|&(t, info)| (t, 0, info)).collect::<Vec<_>>());
         assert_eq!(ssd.cp_load_program(CP_DEVICE_PROGRAMS as u16, 0x7F, None, &img).await, Err(NvmeStatus::INVALID_PROGRAM_TYPE));
+    });
+}
+
+// ---- the SLM backend seam ------------------------------------------------------------------------------------------------
+
+/// A test double for an external SLM backend (a CXL window, say): `len` bytes, every access counted, and one poisoned dword that
+/// fails any access touching it.
+struct Window {
+    mem: Vec<u8>,
+    poison: Option<usize>,
+    accesses: std::rc::Rc<core::cell::Cell<u32>>,
+}
+
+impl Window {
+    fn hits(&self, off: usize, n: usize) -> bool {
+        self.poison.is_some_and(|p| off < p + 4 && p < off + n)
+    }
+}
+
+impl SlmMemory for Window {
+    fn name(&self) -> &'static str {
+        "window"
+    }
+    fn len(&self) -> usize {
+        self.mem.len()
+    }
+    fn read(&self, off: usize, out: &mut [u8]) -> Result<(), SlmFault> {
+        self.accesses.set(self.accesses.get() + 1);
+        if self.hits(off, out.len()) {
+            return Err(SlmFault);
+        }
+        out.copy_from_slice(&self.mem[off..off + out.len()]);
+        Ok(())
+    }
+    fn write(&mut self, off: usize, data: &[u8]) -> Result<(), SlmFault> {
+        self.accesses.set(self.accesses.get() + 1);
+        if self.hits(off, data.len()) {
+            return Err(SlmFault);
+        }
+        self.mem[off..off + data.len()].copy_from_slice(data);
+        Ok(())
+    }
+}
+
+fn window(len: usize, poison: Option<usize>) -> (SlmBackend, std::rc::Rc<core::cell::Cell<u32>>) {
+    let n = std::rc::Rc::new(core::cell::Cell::new(0));
+    (SlmBackend::External(Box::new(Window { mem: vec![0; len], poison, accesses: n.clone() })), n)
+}
+
+#[test]
+fn an_external_slm_backend_serves_the_commands_and_sets_the_size() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        assert_eq!((ssd.slm_backend(), ssd.slm_size()), ("ram", SLM_SIZE as u64));
+        ssd.slm_write(0, &[9; 16]).await.unwrap();
+        let (w, accesses) = window(64 * 1024, None);
+        let old = ssd.slm_install(w);
+        assert_eq!(old.len(), SLM_SIZE);
+        assert_eq!((ssd.slm_backend(), ssd.slm_size()), ("window", 64 * 1024));
+        // the new memory starts as the backend has it, and every command goes through it
+        assert_eq!(ssd.slm_read(0, 16).await.unwrap(), vec![0; 16]);
+        ssd.slm_write(100 * 4, &[1, 2, 3, 4, 5, 6, 7, 8]).await.unwrap();
+        ssd.slm_fill_pattern(1024, 12, 0xDDCC_BBAA).await.unwrap(); // the provided fill, through `write`
+        ssd.slm_copy(2048, &[(400, 8), (1024, 4)]).await.unwrap(); // the provided copy, through `read` and `write`
+        assert_eq!(ssd.slm_read(2048, 12).await.unwrap(), vec![1, 2, 3, 4, 5, 6, 7, 8, 0xAA, 0xBB, 0xCC, 0xDD]);
+        assert!(accesses.get() >= 6);
+        // Identify and the range checks follow the backend's size
+        assert_eq!(ssd.slm_identify_namespace().await.unwrap().nsze, 64 * 1024);
+        assert_eq!(ssd.slm_read(64 * 1024 - 4, 8).await.unwrap_err(), NvmeStatus::INVALID_FIELD);
+        assert_eq!(ssd.slm_read(64 * 1024 - 4, 4).await.unwrap(), vec![0; 4]);
+        // programs run on it too
+        ssd.cp_activate(DP_SUM32 as u16).await.unwrap();
+        assert_eq!(ssd.cp_execute(DP_SUM32 as u16, RangeSel::Ranges(&[(400, 8)]), &[], 0, 0).await, Ok(0x0403_0201 + 0x0807_0605));
+        // and back: the RAM memory kept its contents
+        ssd.slm_install(old);
+        assert_eq!(ssd.slm_read(0, 16).await.unwrap(), vec![9; 16]);
+    });
+}
+
+#[test]
+fn a_backend_fault_fails_the_command_that_met_it() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        let (w, _) = window(16 * 1024, Some(512));
+        ssd.slm_install(w);
+        assert_eq!(ssd.slm_read(500, 16).await.unwrap_err(), NvmeStatus::UNRECOVERED_READ);
+        assert_eq!(ssd.slm_write(508, &[1; 8]).await.unwrap_err(), NvmeStatus::WRITE_FAULT);
+        assert_eq!(ssd.slm_fill(256, 512).await.unwrap_err(), NvmeStatus::WRITE_FAULT);
+        assert_eq!(ssd.slm_copy(4096, &[(512, 4)]).await.unwrap_err(), NvmeStatus::WRITE_FAULT);
+        assert_eq!(ssd.slm_read(0, 16).await.unwrap(), vec![0; 16], "the rest of the memory works");
+        let m = ssd.slm_stats();
+        assert_eq!((m.faults, m.reads, m.writes, m.fills, m.copies), (4, 1, 0, 0, 0));
+        // a device-defined program whose ranges cross the poison fails (a memory fault); one that does not, runs
+        ssd.cp_activate(DP_CRC32 as u16).await.unwrap();
+        assert_eq!(ssd.cp_execute(DP_CRC32 as u16, RangeSel::Ranges(&[(256, 512)]), &[], 0, 0).await, Err(NvmeStatus::INTERNAL_ERROR));
+        assert!(ssd.cp_execute(DP_CRC32 as u16, RangeSel::Ranges(&[(0, 256)]), &[], 0, 0).await.is_ok());
+        let out = ssd.shell_exec("slm").await.to_string();
+        assert!(out.contains("backend window") && out.contains("4 backend faults"), "{out}");
     });
 }
