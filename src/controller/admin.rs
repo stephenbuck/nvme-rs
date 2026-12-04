@@ -1845,7 +1845,7 @@ impl Ssd {
                     ftl.trim(l as u32);
                 }
             }
-            self.pi_set_format(&[cmd.nsid], newfmt);
+            self.pi_set_format(&[cmd.nsid], newfmt).await;
             self.nvme.format_busy_clear();
             return (NvmeStatus::SUCCESS, 0);
         }
@@ -1865,7 +1865,6 @@ impl Ssd {
             return (NvmeStatus::SUCCESS, 0);
         }
         self.fw.poison_clear();
-        self.fw.mdst.md.borrow_mut().clear();
         // At most the static namespace and the three dynamic ones: a fixed array, no heap.
         let mut ids = [cmd.nsid; 4];
         let nvm_ids: &[u32] = if cmd.nsid == NSID_ALL {
@@ -1878,7 +1877,7 @@ impl Ssd {
         } else {
             &ids[..1]
         };
-        self.pi_set_format(nvm_ids, newfmt);
+        self.pi_set_format(nvm_ids, newfmt).await;
         if cmd.nsid == NSID_ALL {
             if let Err(e) = self.kv_clear().await {
                 self.nvme.format_busy_clear();
@@ -1928,7 +1927,6 @@ impl Ssd {
         self.drain_for_erase().await;
         let t = now_ns();
         self.fw.poison_clear();
-        self.fw.mdst.md.borrow_mut().clear();
         let _ = self.kv_clear().await; // the keys and zones go first, so the erase below takes their old pages with it
         let _ = self.zns_clear().await;
         #[cfg(feature = "crypto-erase")]

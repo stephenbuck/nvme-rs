@@ -75,7 +75,12 @@ pub struct Oob {
     pub grp: u32,
     pub grp_idx: u16,
     pub grp_n: u16,
+    /// Bytes of metadata stored with the page (0: none).
+    pub md_len: u8,
 }
+
+/// Most metadata bytes a page can carry (the largest LBA format's metadata).
+pub const PAGE_MD_MAX: usize = 64;
 
 /// What a power loss did to the operations that were in flight (see [`Nand::power_cut`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -154,7 +159,7 @@ enum Undo {
     /// A page program: the page goes back to erased.
     Program(u32),
     /// A block erase: the block's contents before it.
-    Erase { gb: usize, meta: BlockMeta, data: Vec<u8>, oob: Vec<Oob> },
+    Erase { gb: usize, meta: BlockMeta, data: Vec<u8>, oob: Vec<Oob>, md: Vec<u8> },
 }
 
 #[derive(Clone, Default, Debug)]
@@ -202,6 +207,11 @@ pub struct Nand {
     undo: Vec<Undo>,
     /// Group tag for the next program (see `Oob::grp`).
     pending_grp: Option<(u32, u16, u16)>,
+    /// Metadata of every page, `md_stride` bytes each (the largest metadata size of the LBA formats in use: none without metadata formats).
+    md: Vec<u8>,
+    md_stride: usize,
+    /// Metadata for the next program (`NandDriver::md_next_program`).
+    pending_md: Option<([u8; PAGE_MD_MAX], u8)>,
     pub stats: NandStats,
 }
 
@@ -225,6 +235,9 @@ impl Nand {
             cut: CutArm::default(),
             undo: Vec::new(),
             pending_grp: None,
+            md: Vec::new(),
+            md_stride: 0,
+            pending_md: None,
             stats: NandStats::default(),
         };
         for _ in 0..factory_bad_blocks {
@@ -297,6 +310,7 @@ impl Nand {
     pub fn program(&mut self, ppn: u32, data: &[u8], lba: u32, seq: u64) -> NandStatus {
         let p = ppn as usize;
         let gb = ppn_to_gb(ppn);
+        let pending_md = self.pending_md.take(); // for this program only, whatever becomes of it
         if self.blkm[gb].bad {
             return NandStatus::BadBlock;
         }
@@ -314,7 +328,15 @@ impl Nand {
             *d = !*s;
         }
         let (grp, grp_idx, grp_n) = self.pending_grp.take().unwrap_or((0, 0, 0));
-        self.oob[p] = Oob { lba, seq, programmed: true, torn: false, grp, grp_idx, grp_n };
+        let md_len = match pending_md {
+            Some((b, n)) if self.md_stride > 0 => {
+                let n = usize::from(n).min(self.md_stride);
+                self.md[p * self.md_stride..p * self.md_stride + n].copy_from_slice(&b[..n]);
+                n as u8
+            }
+            _ => 0,
+        };
+        self.oob[p] = Oob { lba, seq, programmed: true, torn: false, grp, grp_idx, grp_n, md_len };
         match act {
             CutAct::Run => {}
             CutAct::Tear => {
@@ -339,6 +361,7 @@ impl Nand {
                 meta: self.blkm[gb],
                 data: self.data[first * PAGE_SIZE..(first + PAGES_PER_BLOCK) * PAGE_SIZE].to_vec(),
                 oob: self.oob[first..first + PAGES_PER_BLOCK].to_vec(),
+                md: self.md[first * self.md_stride..(first + PAGES_PER_BLOCK) * self.md_stride].to_vec(),
             });
         }
         self.blkm[gb].pe += 1;
@@ -397,7 +420,7 @@ impl Nand {
                     self.stats.page_progs = self.stats.page_progs.saturating_sub(1);
                     self.cut.report.reverted_programs += 1;
                 }
-                Undo::Erase { gb, meta, data, oob } => {
+                Undo::Erase { gb, meta, data, oob, md } => {
                     let first = gb * PAGES_PER_BLOCK;
                     if self.blkm[gb].bad && !meta.bad {
                         // the erase that never happened is the one that wore the block out
@@ -406,6 +429,9 @@ impl Nand {
                     }
                     self.data[first * PAGE_SIZE..(first + PAGES_PER_BLOCK) * PAGE_SIZE].copy_from_slice(&data);
                     self.oob[first..first + PAGES_PER_BLOCK].copy_from_slice(&oob);
+                    if md.len() == PAGES_PER_BLOCK * self.md_stride {
+                        self.md[first * self.md_stride..(first + PAGES_PER_BLOCK) * self.md_stride].copy_from_slice(&md);
+                    }
                     self.blkm[gb] = meta;
                     self.stats.block_erases = self.stats.block_erases.saturating_sub(1);
                     self.cut.report.reverted_erases += 1;
@@ -413,6 +439,45 @@ impl Nand {
             }
         }
         self.cut.take()
+    }
+
+    /// Keep `ms` bytes of metadata per page (see `NandDriver::set_md_size`): the store is rebuilt at the new stride, each page keeping its first
+    /// `min(old, ms)` bytes.  `ms` = 0 frees it.
+    pub fn set_md_size(&mut self, ms: usize) {
+        let ms = ms.min(PAGE_MD_MAX);
+        if ms == self.md_stride {
+            return;
+        }
+        let mut md = vec![0u8; TOTAL_PAGES * ms];
+        let keep = ms.min(self.md_stride);
+        if keep > 0 {
+            for p in 0..TOTAL_PAGES {
+                md[p * ms..p * ms + keep].copy_from_slice(&self.md[p * self.md_stride..p * self.md_stride + keep]);
+            }
+        }
+        for o in &mut self.oob {
+            o.md_len = o.md_len.min(ms as u8);
+        }
+        self.md = md;
+        self.md_stride = ms;
+    }
+
+    /// Bytes the per-page metadata store takes.
+    #[must_use]
+    pub fn md_bytes(&self) -> usize {
+        self.md.len()
+    }
+
+    /// The metadata of page `ppn` into `out`; its length (0 for an erased, torn or metadata-less page).
+    pub fn page_md(&self, ppn: u32, out: &mut [u8]) -> usize {
+        let p = ppn as usize;
+        let o = &self.oob[p];
+        if !o.programmed || o.torn {
+            return 0;
+        }
+        let n = usize::from(o.md_len).min(out.len());
+        out[..n].copy_from_slice(&self.md[p * self.md_stride..p * self.md_stride + n]);
+        n
     }
 
     /// Make page `p` a torn page: garbage data, a record nobody can trust.
@@ -507,6 +572,24 @@ impl crate::nand_driver::NandDriver for Nand {
     }
     fn tag_next_program(&mut self, id: u32, idx: u16, n: u16) {
         self.pending_grp = Some((id, idx, n));
+    }
+    fn md_capacity(&self) -> usize {
+        PAGE_MD_MAX
+    }
+    fn set_md_size(&mut self, ms: usize) {
+        Nand::set_md_size(self, ms);
+    }
+    fn md_size(&self) -> usize {
+        self.md_stride
+    }
+    fn md_next_program(&mut self, md: &[u8]) {
+        let n = md.len().min(PAGE_MD_MAX);
+        let mut b = [0u8; PAGE_MD_MAX];
+        b[..n].copy_from_slice(&md[..n]);
+        self.pending_md = Some((b, n as u8));
+    }
+    fn page_md(&mut self, ppn: u32, out: &mut [u8]) -> usize {
+        Nand::page_md(self, ppn, out)
     }
     async fn peek(&mut self, ppn: u32, buf: &mut [u8]) {
         Nand::peek(self, ppn, buf);

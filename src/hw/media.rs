@@ -45,6 +45,23 @@ pub trait Media {
     }
     /// Deallocate one logical block.
     fn trim(&mut self, lba: u32);
+
+    // ---- per-page metadata (the host's metadata / protection information; docs/PI.md) ----------
+    /// The most metadata bytes stored with a block (0: none; LBA formats with more are not offered).
+    fn md_capacity(&self) -> usize {
+        0
+    }
+    /// Keep `ms` bytes of metadata per block (the largest metadata size of the LBA formats in use); the memory follows it.
+    fn set_md_size(&mut self, _ms: usize) {}
+    fn md_size(&self) -> usize {
+        0
+    }
+    /// The next write (any of `write`, `write_ruh`, `write_die`) stores `md` with its block, in the same program.
+    fn md_next_write(&mut self, _md: &[u8]) {}
+    /// The metadata of `lba` into `out`, called right after a `read` of it; its length (0: unmapped or stored without metadata).
+    fn read_md(&mut self, _lba: u32, _out: &mut [u8]) -> usize {
+        0
+    }
     /// The stored data of `lba` without error injection (zeros if unmapped).
     fn peek<'a>(&'a mut self, lba: u32, buf: &'a mut [u8]) -> MFut<'a, ()>;
     fn is_mapped(&self, lba: u32) -> bool;
@@ -163,6 +180,21 @@ impl<N: NandDriver + 'static, G: GcPolicy + 'static> Media for Ftl<N, G> {
     }
     fn trim(&mut self, lba: u32) {
         Ftl::<N, G>::trim(self, lba);
+    }
+    fn md_capacity(&self) -> usize {
+        Ftl::<N, G>::md_capacity(self)
+    }
+    fn set_md_size(&mut self, ms: usize) {
+        Ftl::<N, G>::set_md_size(self, ms);
+    }
+    fn md_size(&self) -> usize {
+        Ftl::<N, G>::md_size(self)
+    }
+    fn md_next_write(&mut self, md: &[u8]) {
+        Ftl::<N, G>::md_next_write(self, md);
+    }
+    fn read_md(&mut self, lba: u32, out: &mut [u8]) -> usize {
+        Ftl::<N, G>::read_md(self, lba, out)
     }
     fn peek<'a>(&'a mut self, lba: u32, buf: &'a mut [u8]) -> MFut<'a, ()> {
         Box::pin(Ftl::<N, G>::peek(self, lba, buf))
@@ -402,6 +434,23 @@ impl AnyMedia {
         each!(self, m => m.trim(lba));
     }
     #[must_use]
+    pub fn md_capacity(&self) -> usize {
+        each!(self, m => m.md_capacity())
+    }
+    pub fn set_md_size(&mut self, ms: usize) {
+        each!(self, m => m.set_md_size(ms));
+    }
+    #[must_use]
+    pub fn md_size(&self) -> usize {
+        each!(self, m => m.md_size())
+    }
+    pub fn md_next_write(&mut self, md: &[u8]) {
+        each!(self, m => m.md_next_write(md));
+    }
+    pub fn read_md(&mut self, lba: u32, out: &mut [u8]) -> usize {
+        each!(self, m => m.read_md(lba, out))
+    }
+    #[must_use]
     pub fn is_mapped(&self, lba: u32) -> bool {
         each!(self, m => m.is_mapped(lba))
     }
@@ -543,6 +592,21 @@ impl Media for AnyMedia {
     }
     fn trim(&mut self, lba: u32) {
         AnyMedia::trim(self, lba);
+    }
+    fn md_capacity(&self) -> usize {
+        AnyMedia::md_capacity(self)
+    }
+    fn set_md_size(&mut self, ms: usize) {
+        AnyMedia::set_md_size(self, ms);
+    }
+    fn md_size(&self) -> usize {
+        AnyMedia::md_size(self)
+    }
+    fn md_next_write(&mut self, md: &[u8]) {
+        AnyMedia::md_next_write(self, md);
+    }
+    fn read_md(&mut self, lba: u32, out: &mut [u8]) -> usize {
+        AnyMedia::read_md(self, lba, out)
     }
     fn peek<'a>(&'a mut self, lba: u32, buf: &'a mut [u8]) -> MFut<'a, ()> {
         Box::pin(AnyMedia::peek(self, lba, buf))

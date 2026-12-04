@@ -338,6 +338,21 @@ impl<N: NandDriver> NandDriver for BbtNand<N> {
     async fn mark_block_bad(&mut self, gb: usize) {
         let _ = self.record_grown(gb).await;
     }
+    fn md_capacity(&self) -> usize {
+        self.inner.md_capacity()
+    }
+    fn set_md_size(&mut self, ms: usize) {
+        self.inner.set_md_size(ms);
+    }
+    fn md_size(&self) -> usize {
+        self.inner.md_size()
+    }
+    fn md_next_program(&mut self, md: &[u8]) {
+        self.inner.md_next_program(md);
+    }
+    fn page_md(&mut self, ppn: u32, out: &mut [u8]) -> usize {
+        self.inner.page_md(ppn, out)
+    }
     fn tag_next_program(&mut self, id: u32, idx: u16, n: u16) {
         self.inner.tag_next_program(id, idx, n);
     }

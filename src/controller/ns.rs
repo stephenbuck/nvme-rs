@@ -840,7 +840,7 @@ impl Ssd {
         {
             self.ns.t.borrow_mut().put(e); // slots are in NSID order
         }
-        self.pi_set_format(&[nsid], fmt); // not what an earlier namespace of this NSID was formatted to
+        self.pi_set_format(&[nsid], fmt).await; // not what an earlier namespace of this NSID was formatted to
         self.sub.ana.set_group(nsid, if w23 == 0 { 1 } else { w23 });
         self.ana_membership_changed(nsid);
         #[cfg(feature = "fdp")]

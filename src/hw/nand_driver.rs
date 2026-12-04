@@ -56,6 +56,29 @@ pub trait NandDriver {
     /// mount finds it.  A driver that cannot (the default) gives no atomicity across a power loss for multi-block writes.
     fn tag_next_program(&mut self, _id: u32, _idx: u16, _n: u16) {}
 
+    // ---- per-page metadata (the host's metadata / protection information of the block the page holds) -----------------------
+    /// The most metadata bytes the driver stores with a page, beside the data and the record (0: none; the drive then offers no LBA
+    /// format with metadata).  At most [`PAGE_MD_MAX`](crate::nand::PAGE_MD_MAX).
+    fn md_capacity(&self) -> usize {
+        0
+    }
+    /// Keep `ms` bytes of metadata per page from now on (at most [`Self::md_capacity`]): the largest metadata size of the LBA formats in use,
+    /// so a drive without metadata formats keeps none.  Pages programmed before keep their first `min(old, ms)` bytes.  Called when a
+    /// format changes, never on the I/O path.
+    fn set_md_size(&mut self, _ms: usize) {}
+    /// The metadata size set by [`Self::set_md_size`].
+    fn md_size(&self) -> usize {
+        0
+    }
+    /// The next program stores `md` (at most the metadata size; longer is cut) with its page, in the same operation: a power loss
+    /// keeps both or neither.
+    fn md_next_program(&mut self, _md: &[u8]) {}
+    /// The metadata stored with page `ppn` into `out`; its length (0: none: erased, torn, or programmed without metadata).  Valid at any
+    /// time for an array the driver holds, and for one it reads through, right after a `read` of that page.
+    fn page_md(&mut self, _ppn: u32, _out: &mut [u8]) -> usize {
+        0
+    }
+
     // ---- bad blocks (`hw/bbt.rs`) -----------------------------------------------------------------------
     /// The bad-block marker byte of block `gb` (what the spare area of its first page holds): `0xFF` for a good block, anything else for a block marked
     /// bad at the factory or since.  The default derives it from `is_bad`.

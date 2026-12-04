@@ -41,14 +41,17 @@ use std::vec;
 use std::vec::Vec;
 
 use crate::config::*;
-use crate::nand::{NandStatus, Oob};
+use crate::nand::{NandStatus, Oob, PAGE_MD_MAX};
 use crate::nand_async::{AsyncNandDriver, ReadOutcome};
 use crate::util::crc::crc32_parts;
 
 const MAGIC: &[u8; 8] = b"SSDFNAN1";
 const VERSION: u32 = 1;
 const HEADER: u64 = 4096;
-const SPARE: usize = 64;
+/// Spare bytes of a slot: the 32-byte record, then the page's metadata (`PAGE_MD_MAX` bytes; its length is record byte 24).
+const SPARE: usize = 32 + PAGE_MD_MAX;
+/// Where the metadata starts in the spare area.
+const MD_OFF: usize = 32;
 const SLOT: usize = PAGE_SIZE + SPARE;
 const REC_MAGIC: u32 = 0x4650_4731; // "FPG1"
 const TABLE_BYTES: u64 = ((TOTAL_BLOCKS * 8) as u64).div_ceil(4096) * 4096;
@@ -111,6 +114,11 @@ pub struct FileNand {
     endurance: u32,
     policy: SyncPolicy,
     slot: Vec<u8>,
+    /// The page whose slot `slot` holds (after a read), for `page_md`.
+    slot_ppn: Option<u32>,
+    /// Metadata for the next program.
+    pending_md: Option<([u8; PAGE_MD_MAX], u8)>,
+    md_size: usize,
     pub stats: FileStats,
 }
 
@@ -191,7 +199,7 @@ impl FileNand {
                 }
             })
             .collect();
-        Ok(FileNand { f, table, endurance: PE_ENDURANCE, policy: SyncPolicy::OnErase, slot: vec![0; SLOT], stats: FileStats::default() })
+        Ok(FileNand { f, table, endurance: PE_ENDURANCE, policy: SyncPolicy::OnErase, slot: vec![0; SLOT], slot_ppn: None, pending_md: None, md_size: 0, stats: FileStats::default() })
     }
 
     pub fn set_sync_policy(&mut self, p: SyncPolicy) {
@@ -240,8 +248,10 @@ impl FileNand {
 
     /// Read page `ppn`'s slot into `self.slot`; `true` if it is erased (all zero).
     fn load_slot(&mut self, ppn: u32) -> std::io::Result<bool> {
+        self.slot_ppn = None;
         self.f.seek(SeekFrom::Start(Self::slot_offset(ppn)))?;
         self.f.read_exact(&mut self.slot)?;
+        self.slot_ppn = Some(ppn);
         Ok(self.slot.iter().all(|&b| b == 0))
     }
 
@@ -250,7 +260,8 @@ impl FileNand {
         let r = &self.slot[PAGE_SIZE..];
         let m = u32::from_le_bytes([r[0], r[1], r[2], r[3]]);
         let stored = u32::from_le_bytes([r[28], r[29], r[30], r[31]]);
-        if m != REC_MAGIC || stored != crc(&[&self.slot[..PAGE_SIZE], &r[..28]]) {
+        let md_len = usize::from(r[24]);
+        if m != REC_MAGIC || md_len > PAGE_MD_MAX || stored != crc(&[&self.slot[..PAGE_SIZE], &r[..28], &r[MD_OFF..MD_OFF + md_len]]) {
             return None;
         }
         let mut seq = [0u8; 8];
@@ -263,6 +274,7 @@ impl FileNand {
             grp: u32::from_le_bytes([r[16], r[17], r[18], r[19]]),
             grp_idx: u16::from_le_bytes([r[20], r[21]]),
             grp_n: u16::from_le_bytes([r[22], r[23]]),
+            md_len: md_len as u8,
         })
     }
 }
@@ -300,7 +312,14 @@ impl AsyncNandDriver for FileNand {
         r[16..20].copy_from_slice(&oob.grp.to_le_bytes());
         r[20..22].copy_from_slice(&oob.grp_idx.to_le_bytes());
         r[22..24].copy_from_slice(&oob.grp_n.to_le_bytes());
-        let c = crc(&[&self.slot[..PAGE_SIZE], &self.slot[PAGE_SIZE..PAGE_SIZE + 28]]);
+        // the metadata, in the same slot write as the data: both or neither survive a crash
+        if let Some((b, n)) = self.pending_md.take() {
+            let n = usize::from(n).min(self.md_size);
+            r[24] = n as u8;
+            r[MD_OFF..MD_OFF + n].copy_from_slice(&b[..n]);
+        }
+        let n = usize::from(self.slot[PAGE_SIZE + 24]);
+        let c = crc(&[&self.slot[..PAGE_SIZE], &self.slot[PAGE_SIZE..PAGE_SIZE + 28], &self.slot[PAGE_SIZE + MD_OFF..PAGE_SIZE + MD_OFF + n]]);
         self.slot[PAGE_SIZE + 28..PAGE_SIZE + 32].copy_from_slice(&c.to_le_bytes());
         let ok = self.f.seek(SeekFrom::Start(Self::slot_offset(ppn))).and_then(|_| self.f.write_all(&self.slot)).is_ok();
         self.stats.programs += 1;
@@ -332,6 +351,31 @@ impl AsyncNandDriver for FileNand {
         }
     }
 
+    fn md_capacity(&self) -> usize {
+        PAGE_MD_MAX
+    }
+    fn set_md_size(&mut self, ms: usize) {
+        self.md_size = ms.min(PAGE_MD_MAX); // the slot always has room for the most; the size only limits what is stored
+    }
+    fn md_size(&self) -> usize {
+        self.md_size
+    }
+    fn md_next_program(&mut self, md: &[u8]) {
+        let n = md.len().min(PAGE_MD_MAX);
+        let mut b = [0u8; PAGE_MD_MAX];
+        b[..n].copy_from_slice(&md[..n]);
+        self.pending_md = Some((b, n as u8));
+    }
+    fn page_md(&mut self, ppn: u32, out: &mut [u8]) -> usize {
+        // the slot of the last read: the metadata came with its data
+        if self.slot_ppn != Some(ppn) || self.check_slot().is_none() {
+            return 0;
+        }
+        let r = &self.slot[PAGE_SIZE..];
+        let n = usize::from(r[24]).min(self.md_size).min(out.len());
+        out[..n].copy_from_slice(&r[MD_OFF..MD_OFF + n]);
+        n
+    }
     async fn read_oob(&mut self, ppn: u32) -> Option<Oob> {
         match self.load_slot(ppn) {
             Ok(true) => None,

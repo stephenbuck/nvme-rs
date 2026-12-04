@@ -320,8 +320,7 @@ impl Ssd {
         let fwu = self.nvme.fwu.into_persist(); // and the firmware slots
         let ns = self.ns.persist(); // and the namespace table
         let poison = self.fw.poison.take(); // and blocks marked uncorrectable
-        let md = self.fw.mdst.md.take(); // metadata and LBA formats travel with them
-        let mdfmt = self.fw.mdst.fmt.take();
+        let mdfmt = self.fw.mdst.fmt.take(); // the LBA formats (the metadata is on the media)
         #[cfg(feature = "rsv")]
         let rsv = own(self.nvme.rsv).into_persist(); // reservations with PTPL survive
         #[cfg(feature = "otp")]
@@ -343,8 +342,8 @@ impl Ssd {
         ssd.nvme.zns.restore(zns);
         ssd.ns.restore(ns);
         ssd.fw.poison.replace(poison);
-        ssd.fw.mdst.md.replace(md);
         ssd.fw.mdst.fmt.replace(mdfmt);
+        ssd.md_mount();
         ssd.opal.restore(opal);
         #[cfg(feature = "encryption")]
         ssd.sub.crypt.take_over(&crypt); // only the unsealed keys come back: a sealed range needs its password again

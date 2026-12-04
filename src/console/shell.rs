@@ -2444,7 +2444,6 @@ impl Ssd {
                             p.insert(l as u32);
                         }
                     }
-                    self.fw.md_drop(lba, n);
                     self.lba_status_changed();
                     w!(o, "{n} LBAs from {lba} now read as uncorrectable until written\n");
                 }
@@ -2722,7 +2721,34 @@ impl Ssd {
         }
     }
 
-    fn sh_lba(&self, a: &[&str], o: &mut ShellOut) {
+    async fn sh_lba(&self, a: &[&str], o: &mut ShellOut) {
+        self.sh_lba_place(a, o);
+        // the block's metadata, read from the media with the data (after the placement: that one does not wait for the media)
+        let (Some(nsid), Some(lba)) = (a.first().and_then(|s| num(s)), a.get(1).and_then(|s| num(s))) else { return };
+        let Some(e) = self.ns_io(nsid as u32).filter(|e| lba < e.nsze) else { return };
+        let Some(p) = self.md_peek(nsid as u32, (e.base + lba) as u32).await else { return };
+        let ms = p.fmt.ms();
+        w!(o, "  metadata  {ms} bytes{}:", if p.stored { "" } else { " (none stored: blank)" });
+        for (i, b) in p.md[..ms].iter().enumerate() {
+            if i > 0 && i % 32 == 0 {
+                o.push_str("\n           ");
+            }
+            w!(o, " {b:02x}");
+        }
+        o.push_str("\n");
+        if p.fmt.pi_on() {
+            let (g, app, rf) = crate::pi::get_pi(&p.md[..ms], p.fmt);
+            w!(o, "  PI        type {}, guard {g:04x}", p.fmt.pit);
+            match p.guard {
+                Some(d) if d == g => o.push_str(" (matches the data)"),
+                Some(d) => w!(o, " (the data's is {d:04x}: MISMATCH)"),
+                None => {}
+            }
+            w!(o, ", application tag {app:04x}, reference tag {rf:08x}{}\n", if app == 0xFFFF { " (checks off)" } else { "" });
+        }
+    }
+
+    fn sh_lba_place(&self, a: &[&str], o: &mut ShellOut) {
         let (Some(nsid), Some(lba)) = (a.first().and_then(|s| num(s)), a.get(1).and_then(|s| num(s))) else { return o.push_str("usage: lba <nsid> <lba>\n") };
         let Some(e) = self.ns_io(nsid as u32) else { return w!(o, "namespace {nsid} is not attached to this controller\n") };
         if lba >= e.nsze {
@@ -3012,7 +3038,8 @@ impl Ssd {
             if f.pit == 0 && f.ms() == 0 {
                 w!(o, "  nsid {n}: LBAF {}  no metadata, no PI\n", f.lbaf);
             } else {
-                w!(o, "  nsid {n}: LBAF {}  {} bytes metadata per block  PI type {}{}\n", f.lbaf, f.ms(), f.pit, if f.pit != 0 { if f.pil_last { " (last 8 bytes)" } else { " (first 8 bytes)" } } else { "" });
+                let at = if f.ext { "extended LBAs" } else { "separate buffer" };
+                w!(o, "  nsid {n}: LBAF {}  {} bytes metadata per block ({at})  PI type {}{}\n", f.lbaf, f.ms(), f.pit, if f.pit != 0 { if f.pil_last { " (last 8 bytes)" } else { " (first 8 bytes)" } } else { "" });
             }
         }
     }
@@ -3654,7 +3681,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("events", "asynchronous events queued, requests waiting, masked types"),
     ("export", "[file]: counters, snapshot difference and namespaces as JSON"),
     ("expect", "[!]<text> : <command>: PASS when the output has (lacks) the text; `expect` shows the tally, `expect reset`"),
-    ("lba", "<nsid> <lba>: where a block lives (die, channel, block, page) and its flash block's valid pages and erase count; unmapped or uncorrectable"),
+    ("lba", "<nsid> <lba>: where a block lives (die, channel, block, page) and its flash block's valid pages and erase count; unmapped or uncorrectable; with a metadata format its metadata, and the PI (guard checked against the data, application and reference tags)"),
     ("blocks", "[die] | bad: map of block states (F free, O open, U full, B bad) with valid pages and wear; `bad` lists the bad blocks"),
     #[cfg(feature = "zns")]
     ("zrwa", "zones with a random write area: write pointer and window fill"),
@@ -4008,7 +4035,7 @@ impl Ssd {
             "run" => o.push_str("usage: run <alias>   (no such alias)\n"), // args defined alias is run by the line executor
             "more" => o.push_str("usage: more <command...>\n"),
             "repeat" => o.push_str("usage: repeat <n> <command...>\n"),
-            "lba" => self.sh_lba(args, o),
+            "lba" => self.sh_lba(args, o).await,
             "blocks" => self.sh_blocks(args, o),
             "crypto" => self.sh_crypto(args, o).await,
             #[cfg(feature = "zns")]

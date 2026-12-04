@@ -37,7 +37,7 @@ Creating with a CSI whose command set is not compiled in, or not enabled (CC.CSS
 
 **Namespace Management (0Dh)**, SEL in CDW10 bits 3:0.
 - *Create* (SEL 0): NSID field must be 0; CSI in CDW11 31:24 must be 0. Data (4096 B): NSZE (bytes 0-7), NCAP (8-15),
-  FLBAS (26: format 0, or with feature `pi` 1 or 2; bit 4, extended LBAs, is refused), DPS (29: protection type and
+  FLBAS (26: format 0, or with feature `pi` 1 or 2; bit 4 = extended LBAs), DPS (29: protection type and
   location, checked as Format NVM checks them), NMIC (30, 0 or 1), ANAGRPID (92-95), NVMSETID (100-101) and ENDGID
   (102-103) must be 0. NSZE must equal NCAP (smaller NCAP returns Thin Provisioning Not Supported, 0 or NCAP > NSZE is Invalid
   Field). Allocates the lowest free NSID of {1, 6 ..= 16} (none: Namespace Identifier Unavailable) and the first

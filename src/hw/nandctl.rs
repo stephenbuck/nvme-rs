@@ -140,6 +140,7 @@ fn parse_record(r: &[u8]) -> Option<Oob> {
         grp: get32(r, 16),
         grp_idx: u16::from_le_bytes([r[20], r[21]]),
         grp_n: u16::from_le_bytes([r[22], r[23]]),
+        md_len: 0,
     })
 }
 
@@ -431,13 +432,13 @@ impl<C: NandChip> NandCtl<C> {
             self.stats.program_fails += 1;
         } else {
             let (grp, grp_idx, grp_n) = self.pending_grp.take().unwrap_or((0, 0, 0));
-            self.oob[ppn as usize] = Oob { lba, seq, programmed: true, torn: false, grp, grp_idx, grp_n };
+            self.oob[ppn as usize] = Oob { lba, seq, programmed: true, torn: false, grp, grp_idx, grp_n, md_len: 0 };
         }
     }
 
     fn take_oob(&mut self, lba: u32, seq: u64) -> Oob {
         let (grp, grp_idx, grp_n) = self.pending_grp.unwrap_or((0, 0, 0));
-        Oob { lba, seq, programmed: true, torn: false, grp, grp_idx, grp_n }
+        Oob { lba, seq, programmed: true, torn: false, grp, grp_idx, grp_n, md_len: 0 }
     }
 
     fn program_page(&mut self, ppn: u32, data: &[u8], lba: u32, seq: u64) -> NandStatus {
@@ -510,7 +511,7 @@ impl<C: NandChip> NandCtl<C> {
         let mut grp = self.pending_grp;
         self.cut_tick(die); // the pair is one program command
         for (i, op) in [&a, &b].into_iter().enumerate() {
-            let oob = { let (g, gi, gn) = grp.unwrap_or((0, 0, 0)); Oob { lba: op.lba, seq: op.seq, programmed: true, torn: false, grp: g, grp_idx: gi, grp_n: gn } };
+            let oob = { let (g, gi, gn) = grp.unwrap_or((0, 0, 0)); Oob { lba: op.lba, seq: op.seq, programmed: true, torn: false, grp: g, grp_idx: gi, grp_n: gn, md_len: 0 } };
             self.build_image(&mut wb[..n], op.data, &oob);
             let (_, _, blk, page) = Self::split(op.ppn);
             let chip = &mut self.chips[die];

@@ -107,6 +107,8 @@ impl core::fmt::Debug for Subsystem {
 impl Subsystem {
     #[must_use]
     pub fn new(media: AnyMedia) -> Self {
+        let mdst = crate::pi::MdState::new();
+        mdst.md_cap.set(if cfg!(feature = "pi") { media.md_capacity().min(crate::pi::MD_MAX) } else { 0 }); // formats the media cannot store are not offered
         let ftl = Rc::new(crate::media::MediaCell::new(media));
         #[cfg(feature = "encryption")]
         let crypt = Rc::new(crate::crypto::sed::Crypt::new());
@@ -128,7 +130,7 @@ impl Subsystem {
             nswp: Rc::new(crate::nswp::NswpState::new()),
             poison: Rc::new(RefCell::new(crate::util::bits::BitSet::new(LOGICAL_BLOCKS))),
             lba_status_gen: Rc::new(Cell::new(0)),
-            mdst: Rc::new(crate::pi::MdState::new()),
+            mdst: Rc::new(mdst),
             dir: Rc::new(crate::directive::DirShared::new()),
             #[cfg(feature = "fdp")]
             fdp: Rc::new(crate::fdp::FdpState::new()),

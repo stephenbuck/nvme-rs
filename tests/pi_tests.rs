@@ -8,8 +8,12 @@ use nvme_rs::nvme::*;
 use nvme_rs::pi::*;
 use nvme_rs::{Op, Ssd, Status};
 
+use nvme_rs::ftl::Ftl;
+use nvme_rs::nand::{Nand, NandStatus};
+use nvme_rs::nand_driver::NandDriver;
+
 mod common;
-use common::run;
+use common::{bo, run};
 
 const NS: u32 = 1;
 
@@ -49,7 +53,7 @@ fn identify_advertises_formats_in_every_version() {
             assert_eq!(ns.lbafs[0].0, 0);
             assert_eq!(ns.lbafs[1].0, 8);
             assert_eq!(ns.lbafs[2].0, 64);
-            assert_ne!(ns.mc & 2, 0, "separate metadata buffer supported");
+            assert_eq!(ns.mc & 3, 3, "extended LBAs and a separate metadata buffer supported");
             assert_eq!(ns.dps, 0);
             assert_eq!(ssd.ns_format(NS), (0, 0, 0, false));
         });
@@ -63,10 +67,12 @@ fn format_validation() {
         assert_eq!(ssd.format_nvm_pi(NS, 3, 0, false, 0).await, NvmeStatus::INVALID_FORMAT, "no such format");
         assert_eq!(ssd.format_nvm_pi(NS, 0, 1, false, 0).await, NvmeStatus::INVALID_FORMAT, "PI needs metadata");
         assert_eq!(ssd.format_nvm_pi(NS, 1, 4, false, 0).await, NvmeStatus::INVALID_FORMAT, "PI type 4 does not exist");
-        // MSET=1 (extended LBA) is not supported
-        let mut c = AdminCmd::format_nvm(NS, 1, 0);
-        c.cdw10 |= 1 << 4;
-        assert_eq!(ssd.admin(c).await.status, NvmeStatus::INVALID_FIELD);
+        // MSET=1 (extended LBAs) is reported in FLBAS bit 4; without metadata it means nothing
+        assert_eq!(ssd.format_nvm_ext(NS, 1, 0, false, 0).await, NvmeStatus::SUCCESS);
+        assert!(ssd.ns_extended(NS));
+        assert_eq!(ssd.identify_namespace(NS).await.unwrap().flbas, 0x11);
+        assert_eq!(ssd.format_nvm_ext(NS, 0, 0, false, 0).await, NvmeStatus::SUCCESS);
+        assert!(!ssd.ns_extended(NS));
         assert_eq!(ssd.format_nvm_pi(NS, 1, 1, false, 0).await, NvmeStatus::SUCCESS);
         assert_eq!(ssd.ns_format(NS), (1, 8, 1, false));
         let ns = ssd.identify_namespace(NS).await.unwrap();
@@ -410,7 +416,9 @@ fn namespace_create_takes_the_lba_format_and_protection() {
         assert_eq!(ssd.ns_create_fmt(100, 0, 1, false).await, Err(NvmeStatus::INVALID_FORMAT), "PI needs metadata");
         assert_eq!(ssd.ns_create_fmt(100, 1, 4, false).await, Err(NvmeStatus::INVALID_FORMAT), "no PI type 4");
         assert_eq!(ssd.ns_create_fmt(100, 0x21, 0, false).await, Err(NvmeStatus::INVALID_FORMAT), "format index above 15");
-        assert_eq!(ssd.ns_create_fmt(100, 0x11, 0, false).await, Err(NvmeStatus::INVALID_FIELD), "no extended LBAs");
+        let e = ssd.ns_create_fmt(100, 0x11, 0, false).await.unwrap();
+        assert!(ssd.ns_extended(e), "FLBAS bit 4: extended LBAs");
+        ssd.ns_delete(e).await.unwrap();
         // protected namespaces in one command; they report their format and enforce it
         let a = ssd.ns_create_fmt(1000, 2, 1, false).await.unwrap();
         let b = ssd.ns_create_fmt(1000, 1, 0, false).await.unwrap();
@@ -434,5 +442,203 @@ fn namespace_create_takes_the_lba_format_and_protection() {
         ssd.ns_delete(a).await.unwrap();
         assert_eq!(ssd.ns_create(500).await, Ok(a));
         assert_eq!(ssd.ns_format(a), (0, 0, 0, false));
+    });
+}
+
+// ---- extended LBAs (MSET = 1) -------------------------------------------------------------------------------------
+
+/// A host buffer of `n` extended blocks: each block's data (as `data_buf` makes it), then `ms` bytes of metadata whose first 8 are a
+/// valid PI (Type 1, reference tags from `ref0`) and the rest a pattern.
+fn ext_buf(ssd: &Ssd, n: usize, ms: usize, seed: u8, app: u16, ref0: u32) -> (u64, Vec<u8>) {
+    let stride = PAGE_SIZE + ms;
+    let mut v = vec![0u8; n * stride];
+    for i in 0..n {
+        let blk = &mut v[i * stride..(i + 1) * stride];
+        for (j, b) in blk[..PAGE_SIZE].iter_mut().enumerate() {
+            *b = ((i * PAGE_SIZE + j) as u8).wrapping_mul(7).wrapping_add(seed);
+        }
+        let pi = host_pi(&blk[..PAGE_SIZE], app, ref0 + i as u32);
+        blk[PAGE_SIZE..PAGE_SIZE + 8].copy_from_slice(&pi);
+        for (j, b) in blk[PAGE_SIZE + 8..].iter_mut().enumerate() {
+            *b = j as u8 ^ seed;
+        }
+    }
+    let b = ssd.host_alloc(v.len());
+    ssd.host_copy_in(b, &v);
+    (b, v)
+}
+
+#[test]
+fn extended_lbas_carry_the_metadata_after_each_block() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        assert_eq!(ssd.format_nvm_ext(NS, 2, 1, false, 0).await, NvmeStatus::SUCCESS);
+        let id = ssd.identify_namespace(NS).await.unwrap();
+        assert_eq!((id.flbas, id.dps & 7), (0x12, 1));
+        let n = 4;
+        let (wb, v) = ext_buf(&ssd, n, 64, 3, 0x1234, 100);
+        // no MPTR: the metadata comes with the data, and its PI is checked
+        assert_eq!(ssd.write_md(NS, 100, n as u32, wb, 0, PiParams::check_all(100, 0x1234)).await, Status::Success);
+        let rb = ssd.host_alloc(n * (PAGE_SIZE + 64));
+        assert_eq!(ssd.read_md(NS, 100, n as u32, rb, 0, PiParams::check_all(100, 0x1234)).await, Status::Success);
+        assert_eq!(ssd.host_copy_out(rb, v.len()), v, "data and metadata come back interleaved");
+        // a bad guard in the interleaved metadata fails the write, and nothing is stored
+        let (bad, mut bv) = ext_buf(&ssd, 1, 64, 9, 0, 7);
+        bv[0] ^= 1;
+        ssd.host_copy_in(bad, &bv);
+        assert_eq!(ssd.write_md(NS, 7, 1, bad, 0, PiParams::check_all(7, 0)).await, Status::Other(NvmeStatus::E2E_GUARD_ERROR));
+        // Compare looks at the data only
+        assert_eq!(ssd.execute_nvm(Op::Compare, NS, 100, n as u32, wb, [0; 16]).await, Status::Success);
+        let (other, _) = ext_buf(&ssd, n, 64, 4, 0x1234, 100);
+        assert_eq!(ssd.execute_nvm(Op::Compare, NS, 100, n as u32, other, [0; 16]).await, Status::Other(NvmeStatus::COMPARE_FAILURE));
+    });
+}
+
+#[test]
+fn extended_lbas_with_pract_and_8_byte_metadata_move_only_the_data() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        assert_eq!(ssd.format_nvm_ext(NS, 1, 1, false, 0).await, NvmeStatus::SUCCESS);
+        let n = 3;
+        let data = data_buf(&ssd, n, 5);
+        // the controller makes the PI: the host buffer is the data alone
+        assert_eq!(ssd.write_md(NS, 0, n as u32, data, 0, PiParams::act(0, 0xBEEF)).await, Status::Success);
+        let strip = ssd.host_alloc(n * PAGE_SIZE);
+        assert_eq!(ssd.read_md(NS, 0, n as u32, strip, 0, PiParams::act(0, 0xBEEF)).await, Status::Success);
+        assert_eq!(ssd.host_copy_out(strip, n * PAGE_SIZE), ssd.host_copy_out(data, n * PAGE_SIZE));
+        // without PRACT the read returns the generated PI after each block
+        let full = ssd.host_alloc(n * (PAGE_SIZE + 8));
+        assert_eq!(ssd.read_md(NS, 0, n as u32, full, 0, PiParams::check_all(0, 0xBEEF)).await, Status::Success);
+        let got = ssd.host_copy_out(full, n * (PAGE_SIZE + 8));
+        for i in 0..n {
+            let d = ssd.host_copy_out(data + (i * PAGE_SIZE) as u64, PAGE_SIZE);
+            let blk = &got[i * (PAGE_SIZE + 8)..(i + 1) * (PAGE_SIZE + 8)];
+            assert_eq!(&blk[..PAGE_SIZE], &d[..]);
+            assert_eq!(blk[PAGE_SIZE..], host_pi(&d, 0xBEEF, i as u32), "block {i}");
+        }
+    });
+}
+
+#[test]
+fn extended_lbas_count_the_metadata_against_mdts() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        assert_eq!(ssd.format_nvm_ext(NS, 2, 0, false, 0).await, NvmeStatus::SUCCESS);
+        let most = MAX_XFER_BLOCKS * PAGE_SIZE / (PAGE_SIZE + 64);
+        let buf = ssd.host_alloc((most + 1) * (PAGE_SIZE + 64));
+        assert_eq!(ssd.write_md(NS, 0, most as u32 + 1, buf, 0, PiParams::default()).await, Status::InvalidField, "past MDTS with the metadata");
+        assert_eq!(ssd.write_md(NS, 0, most as u32, buf, 0, PiParams::default()).await, Status::Success);
+        assert_eq!(ssd.read_md(NS, 0, most as u32 + 1, buf, 0, PiParams::default()).await, Status::InvalidField);
+        // with the PI made by the controller nothing but data moves: a full MDTS of blocks
+        assert_eq!(ssd.format_nvm_ext(NS, 1, 1, false, 0).await, NvmeStatus::SUCCESS);
+        let data = data_buf(&ssd, MAX_XFER_BLOCKS, 1);
+        assert_eq!(ssd.write_md(NS, 0, MAX_XFER_BLOCKS as u32, data, 0, PiParams::act(0, 0)).await, Status::Success);
+    });
+}
+
+// ---- the metadata on the media: written with the page, moved with it, lost with it -----------------------------------------------
+
+#[test]
+fn the_metadata_store_follows_the_lba_formats_in_use() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        assert_eq!(ssd.ftl.get().md_size(), 0, "no format with metadata: no memory for it");
+        assert_eq!(ssd.format_nvm_pi(NS, 1, 1, false, 0).await, NvmeStatus::SUCCESS);
+        assert_eq!(ssd.ftl.get().md_size(), 8);
+        assert_eq!(ssd.format_nvm_pi(NS, 2, 1, false, 0).await, NvmeStatus::SUCCESS);
+        assert_eq!(ssd.ftl.get().md_size(), 64);
+        assert_eq!(ssd.format_nvm_pi(NS, 0, 0, false, 0).await, NvmeStatus::SUCCESS);
+        assert_eq!(ssd.ftl.get().md_size(), 0, "back to no metadata: the memory is given back");
+    });
+    // the model's store is one slot per page at that size
+    let mut nand = Nand::new(1, 0);
+    assert_eq!(nand.md_bytes(), 0);
+    nand.set_md_size(8);
+    assert_eq!(nand.md_bytes(), TOTAL_PAGES * 8);
+    nand.set_md_size(64);
+    assert_eq!(nand.md_bytes(), TOTAL_PAGES * 64);
+}
+
+#[test]
+fn a_torn_or_undone_program_keeps_no_metadata() {
+    let mut nand = Nand::new(1, 0);
+    nand.set_md_size(8);
+    let data = vec![0x5Au8; PAGE_SIZE];
+    let mut out = [0u8; 64];
+    NandDriver::md_next_program(&mut nand, &[1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(nand.program(0, &data, 0, 1), NandStatus::Ok);
+    // the cut falls in the next program (torn); the one after it is undone by the power loss
+    nand.arm_cut(0);
+    NandDriver::md_next_program(&mut nand, &[9; 8]);
+    let _ = nand.program(1, &data, 1, 2);
+    NandDriver::md_next_program(&mut nand, &[10; 8]);
+    let _ = nand.program(2, &data, 2, 3);
+    nand.power_cut();
+    assert_eq!(nand.page_md(0, &mut out), 8, "programmed before the cut: kept");
+    assert_eq!(out[..8], [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(nand.page_md(1, &mut out), 0, "torn: data and metadata both lost");
+    assert_eq!(nand.page_md(2, &mut out), 0, "undone");
+    // the undone page is free again; a program without metadata stores none, even when the store has room
+    assert_eq!(nand.program(2, &data, 2, 4), NandStatus::Ok);
+    assert_eq!(nand.page_md(2, &mut out), 0);
+}
+
+#[test]
+fn metadata_moves_with_its_page_when_the_ftl_relocates_it() {
+    let mut ftl = Ftl::new(Nand::new(0xBEEF, INITIAL_BAD_BLOCKS));
+    ftl.set_md_size(8);
+    let md = |lba: u32, epoch: u32| {
+        let mut m = [0u8; 8];
+        m[..4].copy_from_slice(&lba.to_le_bytes());
+        m[4..].copy_from_slice(&epoch.to_le_bytes());
+        m
+    };
+    let page = vec![0u8; PAGE_SIZE];
+    let n = LOGICAL_BLOCKS as u32;
+    for lba in 0..n {
+        ftl.md_next_write(&md(lba, 1));
+        bo(ftl.write(lba, &page)).unwrap();
+    }
+    let first: Vec<Option<u32>> = (0..n).map(|l| ftl.lookup(l)).collect();
+    // a small hot set rewritten over and over: its blocks wear, and static wear leveling (a tight threshold) has to move the cold
+    // blocks, page by page, the way GC copies them
+    ftl.set_wl_params(true, 2, 1);
+    let hot = 256;
+    let (mut moved, mut writes) = (0, 0u32);
+    while moved == 0 && writes < 64 * n {
+        for lba in 0..hot {
+            ftl.md_next_write(&md(lba, 2 + writes / hot));
+            bo(ftl.write(lba, &page)).unwrap();
+            writes += 1;
+        }
+        while ftl.bg_needed() && bo(ftl.background()) {}
+        moved = (hot..n).filter(|&l| ftl.lookup(l) != first[l as usize]).count();
+    }
+    assert!(moved > 0, "no cold page was relocated in {writes} writes");
+    let last = 2 + (writes - 1) / hot;
+    let mut buf = vec![0u8; PAGE_SIZE];
+    let mut out = [0u8; 64];
+    for lba in 0..n {
+        bo(ftl.read(lba, &mut buf)).unwrap();
+        assert_eq!(ftl.read_md(lba, &mut out), 8, "lba {lba}");
+        assert_eq!(out[..8], md(lba, if lba < hot { last } else { 1 }), "lba {lba} (moved: {})", ftl.lookup(lba) != first[lba as usize]);
+    }
+    ftl.trim(hot);
+    assert_eq!(ftl.read_md(hot, &mut out), 0, "deallocated: no metadata");
+}
+
+/// The formats are in NOR (`KEY_LBAF`): a drive booted from it has them, and its media keeps the metadata they need.
+#[cfg(feature = "host")]
+#[test]
+fn the_lba_formats_come_back_from_nor_at_boot() {
+    let f = nvme_rs::nor::SimNor::new(4 * 1024 * 1024 + 4096 * 8);
+    common::boot_with(&f, |ssd| async move {
+        assert_eq!(ssd.format_nvm_ext(NS, 2, 3, true, 0).await, NvmeStatus::SUCCESS);
+    });
+    common::boot_with(&f, |ssd| async move {
+        assert_eq!(ssd.ns_format(NS), (2, 64, 3, true));
+        assert!(ssd.ns_extended(NS));
+        assert_eq!(ssd.ftl.get().md_size(), 64);
+        assert_eq!(ssd.identify_namespace(NS).await.unwrap().flbas, 0x12);
     });
 }

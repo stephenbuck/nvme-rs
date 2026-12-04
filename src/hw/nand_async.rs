@@ -44,6 +44,19 @@ pub trait AsyncNandDriver {
     async fn block_state(&mut self, gb: usize) -> (bool, u32);
     /// Set the endurance limit (simulation only; default: nothing).
     fn set_endurance(&mut self, _pe_cycles: u32) {}
+    /// Per-page metadata, as [`NandDriver`]'s methods of the same names (default: none).
+    fn md_capacity(&self) -> usize {
+        0
+    }
+    fn set_md_size(&mut self, _ms: usize) {}
+    fn md_size(&self) -> usize {
+        0
+    }
+    fn md_next_program(&mut self, _md: &[u8]) {}
+    /// Valid right after a `read` of `ppn`.
+    fn page_md(&mut self, _ppn: u32, _out: &mut [u8]) -> usize {
+        0
+    }
 }
 
 /// Adapter: an [`AsyncNandDriver`] (stateless I/O) as the [`NandDriver`] the FTL takes: it owns the cache (OOB, bad flags, erase counts, next page,
@@ -93,6 +106,21 @@ impl<D: AsyncNandDriver> Cached<D> {
 }
 
 impl<D: AsyncNandDriver> NandDriver for Cached<D> {
+    fn md_capacity(&self) -> usize {
+        self.drv.md_capacity()
+    }
+    fn set_md_size(&mut self, ms: usize) {
+        self.drv.set_md_size(ms);
+    }
+    fn md_size(&self) -> usize {
+        self.drv.md_size()
+    }
+    fn md_next_program(&mut self, md: &[u8]) {
+        self.drv.md_next_program(md);
+    }
+    fn page_md(&mut self, ppn: u32, out: &mut [u8]) -> usize {
+        self.drv.page_md(ppn, out)
+    }
     fn kind(&self) -> &'static str {
         self.drv.kind()
     }

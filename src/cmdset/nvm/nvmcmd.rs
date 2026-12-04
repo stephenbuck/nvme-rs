@@ -75,7 +75,6 @@ impl Ssd {
             ftl.trim(lba); // the old data is gone
             p.insert(lba);
         }
-        self.fw.md_drop(sqe.lba, u64::from(sqe.nblocks));
         drop(p);
         drop(ftl);
         self.lba_status_changed();
@@ -99,7 +98,14 @@ impl Ssd {
         let (mut t_ok, mut status) = (now, Status::Success);
         for i in 0..n {
             let lba = (sqe.lba + i) as u32;
-            if self.ftl.lock().await.write(lba, &ZERO).await.is_err() {
+            let mut m = self.ftl.lock().await;
+            if fmt.ms() > 0 {
+                // zero data with its protection information (or zero metadata), in the same program
+                let mut md = [0u8; crate::pi::MD_MAX];
+                let k = Self::pi_zero_block_md(sqe, fmt, i as usize, &mut md);
+                m.md_next_write(&md[..k]);
+            }
+            if m.write(lba, &ZERO).await.is_err() {
                 status = Status::NoSpace;
             }
         }
@@ -108,7 +114,6 @@ impl Ssd {
         }
         if status == Status::Success {
             self.fw.unpoison(sqe.lba, n);
-            self.pi_zero_md(sqe, fmt);
         }
         (status, t_ok)
     }
@@ -120,6 +125,23 @@ impl Ssd {
         }
         match self.ftl.lock().await.read(lba, out).await {
             Ok(()) => Ok(now),
+            Err(_) => Err(Status::MediaError),
+        }
+    }
+
+    /// `media_block`, and the block's metadata as namespace format `fmt` reads it into `md` (blank if none was stored).
+    pub(crate) async fn media_block_md(&self, lba: u32, now: u64, out: &mut [u8], fmt: crate::pi::NsFmt, md: &mut [u8]) -> Result<u64, Status> {
+        if self.fw.poison.borrow().contains(lba) {
+            return Err(Status::MediaError);
+        }
+        let mut got = [0u8; crate::pi::MD_MAX];
+        let mut m = self.ftl.lock().await;
+        match m.read(lba, out).await {
+            Ok(()) => {
+                let k = m.read_md(lba, &mut got); // under the same lock: the page has not moved
+                crate::pi::md_from_media(fmt, &got, k, md);
+                Ok(now)
+            }
             Err(_) => Err(Status::MediaError),
         }
     }
@@ -140,13 +162,17 @@ impl Ssd {
         let fmt = self.ns_fmt(sqe.nsid);
         let so = scratch_off(id);
         for i in 0..u64::from(sqe.nblocks) {
-            // the block is read into this worker's scratch page in controller DRAM (no heap buffer)
-            let r = self.media_block_dev((sqe.lba + i) as u32, now, so).await;
+            // the block is read into this worker's scratch page in controller DRAM through a bounce page (no borrow across the media)
+            let mut page = self.fw.page_take();
+            let mut md = [0u8; crate::pi::MD_MAX];
+            let r = self.media_block_md((sqe.lba + i) as u32, now, &mut page, fmt, &mut md).await;
+            self.mem.borrow_mut().dev[so..so + PAGE_SIZE].copy_from_slice(&page);
+            self.fw.page_give(page);
             match r {
                 Ok(t) => {
                     ready = ready.max(t);
                     let m = self.mem.borrow();
-                    if let Err(s) = self.pi_verify_block(sqe.lba, i, &m.dev[so..so + PAGE_SIZE], sqe, fmt) {
+                    if let Err(s) = Self::pi_verify_block(i, &m.dev[so..so + PAGE_SIZE], &md, sqe, fmt) {
                         status = s; // end-to-end protection check failed
                     }
                 }
@@ -157,14 +183,16 @@ impl Ssd {
     }
 
     /// Compare: the host's data (DMA'd in like a Write) against what a Read would return.
+    /// With extended LBAs the host buffer holds each block's metadata after its data: only the data is compared.
     pub(crate) async fn do_compare(&self, id: usize, sqe: &Sqe) -> (Status, u64) {
         let n = sqe.nblocks as usize;
-        let pages = match self.sqe_pages(sqe, n * PAGE_SIZE).await {
+        let stride = self.ns_fmt(sqe.nsid).stride(sqe.cdw[12]);
+        let pages = match self.sqe_pages(sqe, n * stride).await {
             Ok(p) => p,
             Err(s) => return (s, 0),
         };
         let descs: DescChain = (0..n)
-            .flat_map(|i| pages.descs_in(i * PAGE_SIZE, PAGE_SIZE, self.buf_dev(id) + (i * PAGE_SIZE) as u64))
+            .flat_map(|i| pages.descs_in(i * stride, PAGE_SIZE, self.buf_dev(id) + (i * PAGE_SIZE) as u64))
             .collect();
         if self.dma.transfer(DMA_CH_H2D, &descs).await.is_err() {
             return (Status::DmaError, 0);

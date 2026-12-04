@@ -249,9 +249,35 @@ fn key_name(k: u16) -> String {
         0x11..=0x1F => format!("fw_slot_{}", k - 0x11),
         0x20 => "boot".into(),
         0x30 => "namespace_table".into(),
+        0x31 => "ana".into(),
+        0x32 => "lba_formats".into(),
+        0x40 => "opal".into(),
+        0x41 => "media_keys".into(),
         0x100..=0x1FF => format!("error_log_{}", k - 0x100),
         _ => "unknown".into(),
     }
+}
+
+/// The `lba_formats` record: per namespace slot (NSID 1, then the managed ones), the LBA format, its metadata size, PI type and location
+/// (which end of the metadata the 8 PI bytes are at: what `flash` shows as `pi_if_first` / `pi_if_last`) and extended LBAs.
+fn lba_formats_json(v: &[u8]) -> J {
+    const LBAF_MS: [u64; 3] = [0, 8, 64];
+    J::Arr(
+        v.as_chunks::<2>().0.iter()
+            .enumerate()
+            .map(|(i, b)| {
+                let lbaf = usize::from(b[0] & 0xF);
+                J::Obj(vec![
+                    ("slot", n(i as u64)),
+                    ("lbaf", n(lbaf as u64)),
+                    ("metadata_bytes", LBAF_MS.get(lbaf).map_or(J::Null, |&m| n(m))),
+                    ("pi_type", n(u64::from(b[1]))),
+                    ("pi_location", s(if b[1] == 0 { "none" } else if b[0] & 0x20 != 0 { "last" } else { "first" })),
+                    ("extended_lbas", J::Bool(b[0] & 0x10 != 0)),
+                ])
+            })
+            .collect(),
+    )
 }
 
 fn dump_nor(path: &str, values: bool, extract: Option<(usize, &str)>) -> R<J> {
@@ -325,6 +351,9 @@ fn dump_nor(path: &str, values: bool, extract: Option<(usize, &str)>) -> R<J> {
         .iter()
         .map(|(k, (q, v))| {
             let mut e: Vec<(&'static str, J)> = vec![("key", h32(*k as u32)), ("name", s(key_name(*k))), ("seq", n(*q)), ("len", n(v.len() as u64))];
+            if *k == 0x32 {
+                e.push(("formats", lba_formats_json(v)));
+            }
             if values {
                 e.push(("value", hex(v)));
             }
@@ -441,6 +470,44 @@ struct Opts {
     page: Option<u32>,
 }
 
+/// The page's record (`r`, the spare after the data) is whole: magic, and the CRC over the data, the record and the metadata it holds.
+/// Returns the metadata (empty if the page has none), or `None` for a torn page.
+fn page_rec<'a>(data: &[u8], r: &'a [u8]) -> Option<&'a [u8]> {
+    let md_len = usize::from(r[24]);
+    if le32(r, 0) != 0x4650_4731 || 32 + md_len > r.len() {
+        return None;
+    }
+    let md = &r[32..32 + md_len];
+    (le32(r, 28) == crc32_parts(&[data, &r[..28], md])).then_some(md)
+}
+
+/// A page's metadata: the bytes, and the protection information as it would read at the start (PIL = 0) and at the end (PIL = 1) of the
+/// metadata; the drive's LBA format (in NOR) says which, if any, is the PI.  With the data: its guard (CRC-16 T10-DIF), to compare.
+fn md_json(md: &[u8], data: Option<&[u8]>) -> J {
+    let pi = |b: &[u8]| {
+        J::Obj(vec![
+            ("guard", s(format!("{:04x}", u16::from_be_bytes([b[0], b[1]])))),
+            ("application_tag", s(format!("{:04x}", u16::from_be_bytes([b[2], b[3]])))),
+            ("reference_tag", s(format!("{:08x}", u32::from_be_bytes([b[4], b[5], b[6], b[7]])))),
+        ])
+    };
+    let mut o: Vec<(&'static str, J)> = vec![("bytes", n(md.len() as u64)), ("hex", hex(md))];
+    if md.len() >= 8 {
+        o.push(("pi_if_first", pi(&md[..8])));
+        if md.len() > 8 {
+            o.push(("pi_if_last", pi(&md[md.len() - 8..])));
+        }
+        if let Some(d) = data {
+            o.push(("data_guard", s(format!("{:04x}", nvme_rs::pi::crc16_update(0, d)))));
+            if md.len() > 8 {
+                // PIL = 1: the guard also covers the metadata before the PI
+                o.push(("data_guard_if_last", s(format!("{:04x}", nvme_rs::pi::crc16_update(nvme_rs::pi::crc16_update(0, d), &md[..md.len() - 8])))));
+            }
+        }
+    }
+    J::Obj(o)
+}
+
 fn dump_flash(path: &str, op: &Opts) -> R<J> {
     let mut f = File::open(path).map_err(|e| format!("{path}: {e}"))?;
     let flen = f.metadata().map_err(|e| format!("{path}: {e}"))?.len();
@@ -480,7 +547,7 @@ fn dump_flash(path: &str, op: &Opts) -> R<J> {
         o.push(("error", s("file shorter than its geometry")));
         return Ok(J::Obj(o));
     }
-    let same = (ps, spare, ppb, nb) == (cfg::PAGE_SIZE, 64, cfg::PAGES_PER_BLOCK, cfg::TOTAL_BLOCKS);
+    let same = (ps, spare, ppb, nb) == (cfg::PAGE_SIZE, 32 + nvme_rs::nand::PAGE_MD_MAX, cfg::PAGES_PER_BLOCK, cfg::TOTAL_BLOCKS);
     o.push(("geometry_matches_this_build", J::Bool(same)));
 
     // block table
@@ -512,8 +579,10 @@ fn dump_flash(path: &str, op: &Opts) -> R<J> {
         grp: u32,
         gi: u16,
         gn: u16,
+        md: [u8; 64],
+        md_len: u8,
     }
-    let (mut erased, mut torn, mut ok_pages) = (0u64, 0u64, 0u64);
+    let (mut erased, mut torn, mut ok_pages, mut with_md) = (0u64, 0u64, 0u64, 0u64);
     let mut newest: BTreeMap<u32, Pg> = BTreeMap::new();
     let mut by_lba: BTreeMap<u32, Vec<Pg>> = BTreeMap::new();
     let mut all_ok: Vec<Pg> = Vec::new();
@@ -528,15 +597,18 @@ fn dump_flash(path: &str, op: &Opts) -> R<J> {
             continue;
         }
         let r = &buf[ps..];
-        let good = le32(r, 0) == 0x4650_4731 && le32(r, 28) == crc32_parts(&[&buf[..ps], &r[..28]]);
-        if !good {
+        let Some(mdb) = page_rec(&buf[..ps], r) else {
             torn += 1;
             per_block[gb].1 += 1;
             continue;
-        }
+        };
         ok_pages += 1;
         per_block[gb].0 += 1;
-        let p = Pg { ppn: ppn as u32, lba: le32(r, 4), seq: le64(r, 8), grp: le32(r, 16), gi: le16(r, 20), gn: le16(r, 22) };
+        let mut md = [0u8; 64];
+        let md_len = mdb.len().min(64);
+        md[..md_len].copy_from_slice(&mdb[..md_len]);
+        with_md += u64::from(md_len > 0);
+        let p = Pg { ppn: ppn as u32, lba: le32(r, 4), seq: le64(r, 8), grp: le32(r, 16), gi: le16(r, 20), gn: le16(r, 22), md, md_len: md_len as u8 };
         if newest.get(&p.lba).map_or(true, |x| p.seq > x.seq) {
             newest.insert(p.lba, p);
         }
@@ -561,6 +633,7 @@ fn dump_flash(path: &str, op: &Opts) -> R<J> {
             ("seq", n(p.seq)),
             ("write_group", J::Obj(vec![("id", n(p.grp)), ("index", n(p.gi)), ("count", n(p.gn))])),
             ("newest_for_lba", J::Bool(live)),
+            ("metadata_bytes", n(u64::from(p.md_len))),
         ])
     };
     o.push((
@@ -574,7 +647,7 @@ fn dump_flash(path: &str, op: &Opts) -> R<J> {
     ));
     o.push((
         "pages_summary",
-        J::Obj(vec![("erased", n(erased)), ("programmed", n(ok_pages)), ("torn", n(torn)), ("stale", n(ok_pages - newest.len() as u64))]),
+        J::Obj(vec![("erased", n(erased)), ("programmed", n(ok_pages)), ("torn", n(torn)), ("stale", n(ok_pages - newest.len() as u64)), ("with_metadata", n(with_md))]),
     ));
     let mapped = newest.len() as u64;
     let mut m: Vec<(&'static str, J)> = vec![("lbas_with_a_page", n(mapped))];
@@ -615,8 +688,14 @@ fn dump_flash(path: &str, op: &Opts) -> R<J> {
                 J::Obj(x) => x,
                 _ => unreachable!(),
             };
-            if op.data && i == 0 {
-                j.push(("data", hex(&read_page(&mut f, p.ppn)?)));
+            if p.md_len > 0 || (op.data && i == 0) {
+                let d = read_page(&mut f, p.ppn)?;
+                if p.md_len > 0 {
+                    j.push(("metadata", md_json(&p.md[..usize::from(p.md_len)], Some(&d))));
+                }
+                if op.data && i == 0 {
+                    j.push(("data", hex(&d)));
+                }
             }
             e.push(J::Obj(j));
         }
@@ -629,17 +708,21 @@ fn dump_flash(path: &str, op: &Opts) -> R<J> {
         let mut b = vec![0u8; slot];
         f.seek(SeekFrom::Start(data_off + ppn as u64 * slot as u64)).and_then(|_| f.read_exact(&mut b)).map_err(|e| e.to_string())?;
         let r = &b[ps..];
+        let md = page_rec(&b[..ps], r);
         let state = if b.iter().all(|&x| x == 0) {
             "erased"
-        } else if le32(r, 0) == 0x4650_4731 && le32(r, 28) == crc32_parts(&[&b[..ps], &r[..28]]) {
+        } else if md.is_some() {
             "programmed"
         } else {
             "torn"
         };
-        let mut e: Vec<(&'static str, J)> = vec![("ppn", n(ppn)), ("state", s(state)), ("record", hex(r))];
-        if state == "programmed" {
+        let mut e: Vec<(&'static str, J)> = vec![("ppn", n(ppn)), ("state", s(state)), ("record", hex(&r[..32]))];
+        if let (Some(md), "programmed") = (md, state) {
             e.push(("lba", n(le32(r, 4))));
             e.push(("seq", n(le64(r, 8))));
+            if !md.is_empty() {
+                e.push(("metadata", md_json(md, Some(&b[..ps]))));
+            }
         }
         if op.data {
             e.push(("data", hex(&b[..ps])));

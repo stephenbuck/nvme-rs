@@ -26,7 +26,6 @@ fields) are **from memory** of the NVM Command Set and Base specifications and a
 | **Copy with PI** | today Invalid Field on a namespace with metadata.  The Copy command has separate read and write PRINFO (PRINFOR / PRINFOW, in CDW12; positions from memory), per-range initial reference tag, and the controller checks the *source* PI and generates / checks the *destination* PI (the reference tag changes because the LBA changes: the source tag must be re-stamped) | medium; the biggest functional gap |
 | **Compare with metadata** | Compare ignores metadata today.  With PRCHK it should check the stored PI; the metadata comparison itself is host-specified | small |
 | **Zone Append with PI** | the reference tag of an appended block depends on where it lands, so PI cannot be fully host-generated; the spec's rules (ILBRT relative to ZSLBA, from memory) need a decision | small once decided |
-| **Extended LBAs** (MSET = 1) | metadata interleaved with data in one buffer: PRP / SGL walkers would have to handle (4096 + ms) strided blocks; PRP / `host_pi` helpers too | medium |
 | **SGL metadata pointer** (MPTR as SGL, `PSDT` bit patterns) | the separate-buffer path uses a flat MPTR | medium |
 | **64-bit guard / "extended PI" formats and storage tag** | 16-byte PI with CRC-64 (NVMe CRC-64, polynomial from memory `AD93D23594C93659`, reflected, init / xor all-ones), 48-bit reference tag, storage tag; Identify-NVM-specific fields (ELBAF, PIC, STS) and `DPC` bits, Format PIF field | medium; CRC-64 table plus new tuple layouts |
 | **Namespace Management create with a format** | creates always start at format 0 (`PI.md`); the create data has FLBAS / DPS | small |
@@ -46,11 +45,12 @@ The model has a DMA engine and a controller-DRAM buffer area (`mem.dev`), and th
 
 ### Leg 3: media: the largest conceptual gap
 
-* **PI does not live with the data.**  Metadata is kept in `mdst.md`, a `BTreeMap<global LBA, bytes>`: *by LBA, in RAM, in the subsystem*, not in NAND, not in the page OOB, not in NOR (`PI.md` gap list).  Consequences:
-  * GC, wear levelling and refresh move data without touching PI, so they cannot check or break it; real drives verify (or at least carry) the guard on every internal copy and can find silent corruption during GC.
-  * A **misdirected read** (L2P points at the wrong page) is not detectable: the PI is looked up by the *requested* LBA, so it always matches what the host wrote, whatever the media returned.  This is exactly the failure the reference tag exists to catch, and the model cannot exhibit it.
-  * Power loss: data in the volatile write cache can be lost while metadata, stored immediately at buffering time, survives (and the reverse); the two never disagree in a way that tests could observe.
-  * Metadata survives `power_cycle` only because the model carries the map across; it does not go through NOR and the NOR journal does not contain it.
+* **PI lives with the data (done: option B, with the full metadata).**  Each block's metadata is programmed with its NAND page, moved by GC,
+  wear leveling and refresh with it, and lost with it on a torn program (`PI.md`, "Where the metadata lives").  The per-page memory follows
+  the LBA formats in use; the formats are in NOR (`KEY_LBAF`).  What is still missing:
+  * GC and refresh *carry* the guard but do not *check* it, so silent corruption found during a copy is not reported.
+  * A **misdirected read** is now detectable in principle (the reference tag comes from the page that was read), but nothing injects one:
+    no fault makes the L2P point at the wrong page.
 * **Media errors are counts, not corruption.**  The NAND model (`hw/nand.rs`) decides correctable or not from a bit-error *count*; an uncorrectable read returns a zeroed buffer and `NandStatus::Uncorrectable`.  Data in a correctable read is always the original.  There is therefore **no silent data corruption** (ECC miscorrection, a stuck or flipped bit above the ECC's detection power, a torn program) and no path where the guard tag is what stops it.  A zeroed buffer on an uncorrectable read also hides the failure from the guard check; the right path is "uncorrectable → error status, no data" (it is, but only for non-PI users to see through the status).
 
 ### Design options for Leg 3 (the core decision)
@@ -90,7 +90,7 @@ Recommendation: **B for PI, keep non-PI metadata where it is** unless a test nee
 2. **Reporting** (error log + SMART counters for PI failures) and the missing command coverage: **Copy with PI**, **Compare** (medium).
 3. **Leg 2 fault injection and re-checks** (`inject dma-corrupt`, re-verify before program and before host DMA).
 4. **Leg 3 option B**: PI in the OOB, GC copy / verify, OOB LBA check, `inject silent-corrupt` / `misdirect`, power-loss consistency tests.
-5. Then formats: **64-bit guard / storage tag**, extended LBAs, SGL metadata.
+5. Then formats: **64-bit guard / storage tag**, SGL metadata.  (Extended LBAs are done: docs/PI.md.)
 
 Tests would stay "hand-written host model against hand-written firmware": the PI layout, CRC-16 / CRC-64 and reference-tag rules are from memory, so a second source (libnvme headers for constants; `crc` computed with an independent Python implementation for the CRC test vectors, e.g. `crcmod` if installed, otherwise a table-less bitwise reference) should check the CRC values at least.
 

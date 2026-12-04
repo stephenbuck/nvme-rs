@@ -17,7 +17,7 @@ It is an `AsyncNandDriver` (stateless I/O, `nand_async.rs`) put under the FTL by
 |---|---|
 | 0 | header, 4096 B: magic `SSDFNAN1`, version, page size, spare size, pages per block, blocks, CRC-32 |
 | 4096 | block table: 8 B per block (program / erase count, bad flag, check byte) |
-| after the table | one slot per page: `PAGE_SIZE` data bytes and a 64 B record (magic, lba, sequence, write-group tag, CRC-32 over data and record) |
+| after the table | one slot per page: `PAGE_SIZE` data bytes and a 96 B spare: a 32 B record (magic, lba, sequence, write-group tag, metadata length, CRC-32 over the data, the record and the metadata) and up to 64 B of the host's metadata / protection information |
 
 All zero bytes in a slot = an erased page (reads as ones).  A slot that is not zero but whose record does not check out is a **torn** page: `read` fails (`Uncorrectable`), `read_oob` says `torn`, mount skips it.  The geometry is `config.rs`; opening an image of another geometry is refused with a message naming both.  The image is sparse: an empty drive takes almost no disk.
 
@@ -47,8 +47,8 @@ file is still described and each part says whether its checks passed).  Errors a
 | command | shows |
 |---|---|
 | `otp FILE [--secrets]` | fuse words, decoded lifecycle / config / locks, UID, RoT key hashes, counters, CRC.  The UDS is redacted unless `--secrets`. |
-| `nor FILE [--no-values]` | every log sector (header state, records with key, length, sequence, CRC, value), the live value of each key, the firmware slot table and whether each image matches its CRC |
-| `flash FILE [--blocks] [--pages] [--lba N] [--page PPN] [--data]` | header and geometry, bad / erase-count summary, erased / programmed / torn / stale page counts, LBAs with a page in the host, KV and zoned regions; per block, per page, per LBA (newest first) or one raw slot on request; `--data` adds page contents as hex |
+| `nor FILE [--no-values]` | every log sector (header state, records with key, length, sequence, CRC, value), the live value of each key (`lba_formats` decoded: each namespace slot's LBA format, metadata size, PI type and location), the firmware slot table and whether each image matches its CRC |
+| `flash FILE [--blocks] [--pages] [--lba N] [--page PPN] [--data]` | header and geometry, bad / erase-count summary, erased / programmed / torn / stale page counts, LBAs with a page in the host, KV and zoned regions; per block, per page, per LBA (newest first) or one raw slot on request, with each page's metadata (hex, the PI read at either end of it, and the data's guard to compare); `--data` adds page contents as hex |
 | `pmr FILE [--data]` | the Persistent Memory Region image: size and whether it is the expected 128 KiB, nonzero byte count, runs of nonzero bytes (gaps under 16 bytes merge; 64 listed at most); `--data` adds each run as hex |
 | `dir DIR` | the files of a `shell --dir DIR` drive in one object (`pmr` is `{"absent": true}` when there is no `pmr.img`) |
 

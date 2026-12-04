@@ -258,7 +258,6 @@ impl FwState {
 
     /// `n` blocks from `base` are written, deallocated or formatted: they are no longer uncorrectable.
     pub(crate) fn unpoison(&self, base: u64, n: u64) {
-        self.md_drop(base, n); // whatever drops the "uncorrectable" mark also drops the metadata (a write stores its own afterwards)
         let mut p = self.poison.borrow_mut();
         if p.is_empty() {
             return;
@@ -621,6 +620,7 @@ impl Ssd {
                 if sqe.nblocks == 0
                     || sqe.nblocks as usize > MAX_XFER_BLOCKS
                     || sqe.lba + nb > ns_size
+                    || !self.xfer_fits(&sqe)
                 {
                     (Status::InvalidField, 0)
                 } else {
@@ -633,7 +633,7 @@ impl Ssd {
                     r
                 }
             }
-            Op::Compare if sqe.nblocks == 0 || sqe.nblocks as usize > MAX_XFER_BLOCKS || sqe.lba + nb > ns_size => (Status::InvalidField, 0),
+            Op::Compare if sqe.nblocks == 0 || sqe.nblocks as usize > MAX_XFER_BLOCKS || sqe.lba + nb > ns_size || !self.xfer_fits(&sqe) => (Status::InvalidField, 0),
             Op::WriteUncorrectable | Op::WriteZeroes | Op::Verify if sqe.nblocks == 0 || sqe.lba + nb > ns_size => (Status::InvalidField, 0),
             Op::Compare => {
                 sqe.lba += ns_base;
@@ -710,9 +710,22 @@ impl Ssd {
 
     // ---- READ ----------------------------------------------------------------
 
+    /// Whether the data buffer of a Read, Write or Compare stays within MDTS (with extended LBAs it holds the metadata too).
+    pub(crate) fn xfer_fits(&self, sqe: &Sqe) -> bool {
+        sqe.nblocks as usize * self.ns_fmt(sqe.nsid).stride(sqe.cdw[12]) <= MAX_XFER_BLOCKS * PAGE_SIZE
+    }
+
+    /// Bus address of the scratch page of worker `id` (where a command's metadata is gathered).
+    pub(crate) fn scratch_dev(id: usize) -> u64 {
+        DEV_DRAM_BASE + scratch_off(id) as u64
+    }
+
     async fn do_read(&self, id: usize, sqe: &Sqe) -> (Status, u64) {
         let n = sqe.nblocks as usize;
-        let pages = match self.sqe_pages(sqe, n * PAGE_SIZE).await {
+        let fmt = self.ns_fmt(sqe.nsid);
+        // extended LBAs: each block's metadata follows its data in the host buffer
+        let (stride, xms) = (fmt.stride(sqe.cdw[12]), fmt.xfer_ms(sqe.cdw[12]));
+        let pages = match self.sqe_pages(sqe, n * stride).await {
             Ok(p) => p,
             Err(s) => return (s, 0),
         };
@@ -721,6 +734,14 @@ impl Ssd {
         let mut ready: [Option<u64>; MAX_XFER_BLOCKS] = [None; MAX_XFER_BLOCKS];
         let dulbe = self.nvme.err.dulbe(sqe.nsid);
         let mut t_err = 0;
+        let ms = fmt.ms();
+        // each block's metadata into the scratch page at `i * ms`: what the media stored with it, or blank
+        let put_md = |i: usize, got: &[u8], k: usize| {
+            if ms > 0 {
+                let o = scratch_off(id) + i * ms;
+                crate::pi::md_from_media(fmt, got, k, &mut self.mem.borrow_mut().dev[o..o + ms]);
+            }
+        };
         {
             // each page goes through a bounce page: neither the media nor the controller DRAM is borrowed while the other works
             let mut page = self.fw.page_take();
@@ -732,6 +753,7 @@ impl Ssd {
                 if self.opal_mbr_fill(sqe.nsid, u64::from(lba) - self.ns_io(sqe.nsid).map_or(0, |e| e.base), &mut page) {
                     // TCG Opal MBR shadow: the pre-boot image instead of the media
                     self.mem.borrow_mut().dev[off..off + PAGE_SIZE].copy_from_slice(&page);
+                    put_md(i, &[], 0);
                     ready[i] = Some(now);
                     continue;
                 }
@@ -743,8 +765,15 @@ impl Ssd {
                         status = Status::Other(NvmeStatus::DEALLOCATED_OR_UNWRITTEN);
                     }
                 } else {
-                    let res = self.ftl.lock().await.read(lba, &mut page).await;
+                    let mut md = [0u8; crate::pi::MD_MAX];
+                    let (res, k) = {
+                        let mut m = self.ftl.lock().await;
+                        let res = m.read(lba, &mut page).await;
+                        let k = if ms > 0 && res.is_ok() { m.read_md(lba, &mut md) } else { 0 }; // under the same lock: the page has not moved
+                        (res, k)
+                    };
                     self.mem.borrow_mut().dev[off..off + PAGE_SIZE].copy_from_slice(&page);
+                    put_md(i, &md, k);
                     if let Err(e) = res {
                         // nothing to send: uncorrectable, or (encryption) a sealed range whose key no password has opened
                         status = ftl_status(e, Status::MediaError);
@@ -756,14 +785,13 @@ impl Ssd {
             }
             self.fw.page_give(page);
         }
-        let fmt = self.ns_fmt(sqe.nsid);
         if fmt.ms() > 0 && status == Status::Success {
-            status = self.pi_read_finish(id, sqe, fmt); // PI checks, metadata to MPTR
+            status = self.pi_read_finish(id, sqe, fmt); // PI checks, metadata to MPTR (or the scratch page)
         }
         // All pages proceed concurrently; each waits for its NAND data, then
         // queues on the D2H channel.
         let pages: [_; MAX_XFER_BLOCKS] =
-            core::array::from_fn(|i| self.read_page(id, &pages, i, ready[i]));
+            core::array::from_fn(|i| self.read_page(id, &pages, i, ready[i], stride, xms));
         for ok in join_array(pages).await {
             if !ok {
                 status = Status::DmaError;
@@ -773,13 +801,18 @@ impl Ssd {
     }
 
     /// Deliver page `i` once it is ready.  `None` = nothing to do.
-    async fn read_page(&self, id: usize, pages: &PageList, i: usize, ready: Option<u64>) -> bool {
+    /// The block's data goes to `i * stride` of the host buffer; with extended LBAs (`xms` > 0) its metadata, from the scratch page,
+    /// right after it.
+    async fn read_page(&self, id: usize, pages: &PageList, i: usize, ready: Option<u64>, stride: usize, xms: usize) -> bool {
         let Some(t) = ready else {
             return true;
         };
         sleep_until_ns(t).await;
-        let d = pages.descs_out(i * PAGE_SIZE, PAGE_SIZE, self.buf_dev(id) + (i * PAGE_SIZE) as u64);
-        self.dma.transfer(DMA_CH_D2H, &d).await.is_ok()
+        let d = pages.descs_out(i * stride, PAGE_SIZE, self.buf_dev(id) + (i * PAGE_SIZE) as u64);
+        if self.dma.transfer(DMA_CH_D2H, &d).await.is_err() {
+            return false;
+        }
+        xms == 0 || self.dma.transfer(DMA_CH_D2H, &pages.descs_out(i * stride + PAGE_SIZE, xms, Self::scratch_dev(id) + (i * xms) as u64)).await.is_ok()
     }
 
     // ---- FUA -----------------------------------------------------------------
@@ -809,7 +842,9 @@ impl Ssd {
 
     async fn do_write(&self, id: usize, sqe: &Sqe) -> (Status, u64) {
         let n = sqe.nblocks as usize;
-        let pages = match self.sqe_pages(sqe, n * PAGE_SIZE).await {
+        let fmt = self.ns_fmt(sqe.nsid);
+        let (stride, xms) = (fmt.stride(sqe.cdw[12]), fmt.xfer_ms(sqe.cdw[12]));
+        let pages = match self.sqe_pages(sqe, n * stride).await {
             Ok(p) => p,
             Err(s) => return (s, 0),
         };
@@ -818,9 +853,14 @@ impl Ssd {
         // Scatter-gather chain, host -> staging buffer: one descriptor per LBA
         // (more if a block straddles two non-adjacent host pages).
         let descs: DescChain = (0..n)
-            .flat_map(|i| pages.descs_in(i * PAGE_SIZE, PAGE_SIZE, self.buf_dev(id) + (i * PAGE_SIZE) as u64))
+            .flat_map(|i| pages.descs_in(i * stride, PAGE_SIZE, self.buf_dev(id) + (i * PAGE_SIZE) as u64))
             .collect();
-        let r = self.dma.transfer(DMA_CH_H2D, &descs).await;
+        let mut r = self.dma.transfer(DMA_CH_H2D, &descs).await;
+        if r.is_ok() && xms > 0 {
+            // extended LBAs: the metadata after each block's data, gathered into the scratch page (a chain of its own)
+            let md: DescChain = (0..n).flat_map(|i| pages.descs_in(i * stride + PAGE_SIZE, xms, Self::scratch_dev(id) + (i * xms) as u64)).collect();
+            r = self.dma.transfer(DMA_CH_H2D, &md).await;
+        }
 
         // DMA complete: the data is in controller DRAM.  Buffer it and program.
         let now = now_ns();
@@ -836,7 +876,6 @@ impl Ssd {
             // stored in one step without yielding: atomic for every other command and for power loss.
             let fua = Self::fua(sqe);
             let tearing = self.nvme.features.borrow().write_atomicity_dn && n > 1;
-            let fmt = self.ns_fmt(sqe.nsid);
             if fmt.ms() > 0 {
                 match self.pi_write_prepare(id, sqe, fmt) {
                     Ok(()) => md_out = true,
@@ -871,6 +910,12 @@ impl Ssd {
                             &mut owned
                         }
                     };
+                    if md_out {
+                        // the block's metadata (left in the scratch page by `pi_write_prepare`) goes into the same program
+                        let ms = fmt.ms();
+                        let o = scratch_off(id) + i * ms;
+                        ftl.md_next_write(&self.mem.borrow().dev[o..o + ms]);
+                    }
                     #[cfg(feature = "fdp")]
                     let w = match &place {
                         Some(p) => ftl.write_ruh(lba, &page, p.ruh, p.first_die, p.ndies).await,
@@ -894,9 +939,6 @@ impl Ssd {
         }
         if status == Status::Success {
             self.fw.unpoison(sqe.lba, n as u64);
-            if md_out {
-                self.md_commit(id, sqe.lba, n, self.ns_fmt(sqe.nsid));
-            }
         }
         self.fw.writes_in_flight.set(self.fw.writes_in_flight.get() - 1);
         (status, t_ok)

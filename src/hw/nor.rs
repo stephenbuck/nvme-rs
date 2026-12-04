@@ -138,6 +138,8 @@ pub const KEY_BOOT: u16 = 0x0020;
 /// Namespace table (see `ns.rs`).
 pub const KEY_NS: u16 = 0x0030;
 pub const KEY_ANA: u16 = 0x0031; // ANA groups, states and change counts
+/// The LBA format of each namespace slot (metadata size, PI type and location, extended LBAs): two bytes per slot (`pi::NsFmt::to_bytes`).
+pub const KEY_LBAF: u16 = 0x0032;
 /// The TCG Opal TPer's durable state: passwords (hashed), users, locking ranges and their locks, ACEs, activation (`cmdset/tcg/opal.rs`).
 pub const KEY_OPAL: u16 = 0x0040;
 /// The media key store (feature `encryption`): wrapped keys only.
@@ -1140,6 +1142,8 @@ impl Ssd {
         }
         let n = self.sub.ana.persist().write_to(&mut b);
         put!(KEY_ANA, n);
+        let n = self.lbaf_record(&mut b);
+        put!(KEY_LBAF, n);
         #[cfg(feature = "tcg")]
         {
             // last, and on its own: a record too large for the log leaves everything else saved and is reported, not retried forever
@@ -1206,6 +1210,11 @@ impl Ssd {
         if let Some(p) = st.get(KEY_ANA).and_then(crate::ana::AnaPersist::from_bytes) {
             self.sub.ana.restore(p);
         }
+        if let Some(v) = st.get(KEY_LBAF) {
+            self.lbaf_restore(v);
+        }
+        let ms = self.md_size_needed();
+        self.ftl.lock().await.set_md_size(ms); // the media keeps the metadata the formats need (stored with each page; it was there all along)
         #[cfg(feature = "tcg")]
         {
             // the record is the TPer's state: passwords, ranges and locks as they were (LockOnReset ranges lock again); the log holds

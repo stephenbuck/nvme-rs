@@ -141,6 +141,8 @@ pub struct Ftl<N: NandDriver = Nand, G: GcPolicy = DefaultGc> {
     page_valid: BitSet, // set = this PPN is the live copy of its LBA (one bit per page)
     /// One page of scratch for relocation (allocated once; GC / wear leveling / refresh never allocate).
     bounce: Box<[u8]>,
+    /// Metadata for the next host write (`md_next_write`), taken by the write before any foreground GC can program a page.
+    md_host: Option<([u8; crate::nand::PAGE_MD_MAX], u8)>,
     /// Test hook (`Media::fail_writes_after`): writes still allowed before every write answers `NoSpace`; `None`: no limit.
     write_budget: Option<u32>,
     blk: Vec<Blk>,
@@ -194,6 +196,7 @@ impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
             l2p: L2p::new(FTL_LBAS),
             page_valid: BitSet::new(TOTAL_PAGES),
             bounce: vec![0u8; PAGE_SIZE].into_boxed_slice(),
+            md_host: None,
             write_budget: None,
             blk: vec![Blk { state: BlkState::Free, reloc: false, retire: false, valid: 0, ruh: NO_RUH, meta: false, last_seq: 0 }; TOTAL_BLOCKS],
             free_blocks: 0,
@@ -415,6 +418,7 @@ impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
         s: Stream,
         die_hint: Option<usize>,
         worn: bool,
+        md: &[u8],
     ) -> Result<(), FtlError> {
         for _ in 0..4 {
             let ppn = self.wp_get(s, die_hint, worn).ok_or(FtlError::NoSpace)?;
@@ -424,6 +428,9 @@ impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
             let tagged = matches!(s, Stream::Host(_) | Stream::Ruh(..));
             if let (true, Some((id, idx, n))) = (tagged, self.grp) {
                 self.nand.tag_next_program(id, idx, n);
+            }
+            if !md.is_empty() {
+                self.nand.md_next_program(md); // programmed with the page (again on a retry)
             }
             let st = self.nand.program(ppn, data, lba, seq).await;
             if st == NandStatus::Ok {
@@ -471,6 +478,9 @@ impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
             }
             let lba = self.nand.oob(ppn).lba;
             let r = self.nand.read(ppn, buf).await;
+            // the page's metadata moves with it
+            let mut md = [0u8; crate::nand::PAGE_MD_MAX];
+            let md_n = if r.status == NandStatus::Ok { self.nand.page_md(ppn, &mut md) } else { 0 };
             if r.status != NandStatus::Ok {
                 // Data lost: unmap it so the host sees zeros, not stale data.
                 self.invalidate(ppn);
@@ -491,7 +501,7 @@ impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
                 }
                 RelocDst::Wl => (Stream::Wl, None, true),
             };
-            match self.program_lba(lba, buf, stream, hint, worn).await {
+            match self.program_lba(lba, buf, stream, hint, worn, &md[..md_n]).await {
                 Ok(()) => moved += 1,
                 Err(_) => return (false, moved),
             }
@@ -630,6 +640,7 @@ impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
     /// `first_die` (the reclaim group), round robin.
     pub async fn write_ruh(&mut self, lba: u32, data: &[u8], ruh: usize, first_die: usize, ndies: usize) -> Result<(), FtlError> {
         assert!((lba as usize) < FTL_LBAS && ruh < MAX_RUH && ndies > 0 && first_die + ndies <= NUM_DIES);
+        let (md, md_n) = self.md_host.take().unwrap_or(([0; crate::nand::PAGE_MD_MAX], 0));
         self.spend_write()?;
         self.foreground_gc().await;
         self.maybe_checkpoint().await;
@@ -637,18 +648,19 @@ impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
         self.ruh_pages[ruh] += 1;
         let die = first_die + self.rr_die % ndies;
         self.rr_die += 1;
-        self.program_lba(lba, data, Stream::Ruh(ruh, die), Some(die), false).await
+        self.program_lba(lba, data, Stream::Ruh(ruh, die), Some(die), false, &md[..usize::from(md_n)]).await
     }
 
     /// Write one LBA to die `die` (zone-to-die mapping: the zoned namespace keeps a zone's blocks on one die).  Garbage collection may
     /// later move survivors to other dies.
     pub async fn write_die(&mut self, lba: u32, data: &[u8], die: usize) -> Result<(), FtlError> {
         assert!((lba as usize) < FTL_LBAS && die < NUM_DIES);
+        let (md, md_n) = self.md_host.take().unwrap_or(([0; crate::nand::PAGE_MD_MAX], 0));
         self.spend_write()?;
         self.foreground_gc().await;
         self.maybe_checkpoint().await;
         self.stats.host_writes += 1;
-        self.program_lba(lba, data, Stream::Zone(die), Some(die), false).await
+        self.program_lba(lba, data, Stream::Zone(die), Some(die), false, &md[..usize::from(md_n)]).await
     }
 
     async fn foreground_gc(&mut self) {
@@ -676,12 +688,13 @@ impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
 
     async fn write_plain(&mut self, lba: u32, data: &[u8]) -> Result<(), FtlError> {
         assert!((lba as usize) < FTL_LBAS);
+        let (md, md_n) = self.md_host.take().unwrap_or(([0; crate::nand::PAGE_MD_MAX], 0));
         self.foreground_gc().await;
         self.maybe_checkpoint().await;
         self.stats.host_writes += 1;
         let lane = self.rr_die % NUM_LANES; // consecutive writes go to different dies first, then to the other plane of each
         self.rr_die += 1;
-        self.program_lba(lba, data, Stream::Host(lane), Some(lane_die(lane)), false).await
+        self.program_lba(lba, data, Stream::Host(lane), Some(lane_die(lane)), false, &md[..usize::from(md_n)]).await
     }
 
     /// Read one LBA into `buf`.  Unmapped LBAs read as zeros.
@@ -721,6 +734,36 @@ impl<N: NandDriver, G: GcPolicy> Ftl<N, G> {
 
     pub fn is_mapped(&self, lba: u32) -> bool {
         self.l2p.get(lba as usize).is_some()
+    }
+
+    // ---- per-page metadata ----
+
+    /// The next host write (`write`, `write_ruh`, `write_die`) programs `md` with its page.
+    pub fn md_next_write(&mut self, md: &[u8]) {
+        let n = md.len().min(crate::nand::PAGE_MD_MAX);
+        let mut b = [0u8; crate::nand::PAGE_MD_MAX];
+        b[..n].copy_from_slice(&md[..n]);
+        self.md_host = Some((b, n as u8));
+    }
+
+    /// The metadata of `lba` into `out`, right after a `read` of it; its length (0: unmapped, or stored without metadata).
+    pub fn read_md(&mut self, lba: u32, out: &mut [u8]) -> usize {
+        match self.l2p.get(lba as usize) {
+            Some(ppn) => self.nand.page_md(ppn, out),
+            None => 0,
+        }
+    }
+
+    #[must_use]
+    pub fn md_capacity(&self) -> usize {
+        self.nand.md_capacity()
+    }
+    pub fn set_md_size(&mut self, ms: usize) {
+        self.nand.set_md_size(ms.min(self.nand.md_capacity()));
+    }
+    #[must_use]
+    pub fn md_size(&self) -> usize {
+        self.nand.md_size()
     }
 
     /// Physical page currently holding `lba`.

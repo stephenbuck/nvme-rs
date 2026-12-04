@@ -235,3 +235,98 @@ fn the_whole_firmware_runs_on_a_file_and_survives_a_power_cycle() {
         }
     });
 }
+
+#[test]
+fn the_metadata_is_in_the_page_slot_and_covered_by_its_check() {
+    let t = Tmp::new("md");
+    let md: Vec<u8> = (1..=8).collect();
+    {
+        let mut f = FileNand::create(&t.0).unwrap();
+        assert_eq!(f.md_capacity(), nvme_rs::nand::PAGE_MD_MAX);
+        f.set_md_size(8);
+        f.md_next_program(&md);
+        assert_eq!(bo(f.program(10, &page(1), oob(77, 5))), NandStatus::Ok);
+        assert_eq!(bo(f.program(11, &page(2), oob(78, 6))), NandStatus::Ok); // no metadata given: none stored
+        f.sync().unwrap();
+    }
+    let mut f = FileNand::open(&t.0).unwrap();
+    f.set_md_size(8);
+    let mut b = vec![0u8; PAGE_SIZE];
+    let mut out = [0u8; 64];
+    assert_eq!(bo(f.read(10, &mut b)).status, NandStatus::Ok);
+    assert_eq!(f.page_md(10, &mut out), 8, "after a reopen");
+    assert_eq!(out[..8], md[..]);
+    assert_eq!(f.page_md(11, &mut out), 0, "valid only for the page just read");
+    assert_eq!(bo(f.read(11, &mut b)).status, NandStatus::Ok);
+    assert_eq!(f.page_md(11, &mut out), 0, "programmed without metadata");
+    // the record's check covers the metadata: a damaged metadata byte makes the page torn, like damaged data
+    f.poke(FileNand::slot_offset(10) + PAGE_SIZE as u64 + 32 + 3, &[0xEE]).unwrap();
+    assert_eq!(bo(f.read(10, &mut b)).status, NandStatus::Uncorrectable);
+    assert_eq!(f.page_md(10, &mut out), 0);
+}
+
+#[test]
+fn protection_information_on_a_file_drive_survives_a_power_cycle() {
+    use nvme_rs::nvme::{NvmeStatus, NSID};
+    use nvme_rs::pi::{host_pi, PiParams};
+    let t = Tmp::new("pi");
+    let nand = bo(Cached::attach(FileNand::create(&t.0).unwrap()));
+    let mut ssd = Ssd::with_media(Ftl::new(nand), NvmeVersion::default());
+    let mut mv = vec![0u8; 32];
+    for i in 0..4 {
+        mv[i * 8..i * 8 + 8].copy_from_slice(&host_pi(&page(i as u32), 0x4321, 50 + i as u32));
+    }
+    common::run(&ssd, async {
+        assert_eq!(ssd.format_nvm_pi(NSID, 1, 1, false, 0).await, NvmeStatus::SUCCESS);
+        let d = ssd.host_alloc(4 * PAGE_SIZE);
+        let m = ssd.host_alloc(4 * 8);
+        for i in 0..4 {
+            ssd.host_copy_in(d + (i * PAGE_SIZE) as u64, &page(i as u32));
+        }
+        ssd.host_copy_in(m, &mv);
+        assert_eq!(ssd.write_md(NSID, 50, 4, d, m, PiParams::check_all(50, 0x4321)).await, Status::Success);
+        assert_eq!(ssd.flush().await, Status::Success);
+        ssd.quiesce().await;
+    });
+    ssd = ssd.power_cycle();
+    common::run(&ssd, async {
+        assert_eq!(ssd.verify_md(NSID, 50, 4, PiParams::check_all(50, 0x4321)).await, Status::Success);
+        assert_eq!(ssd.verify_md(NSID, 50, 4, PiParams::check_all(51, 0x4321)).await, Status::Other(NvmeStatus::E2E_REF_TAG_ERROR));
+        let rd = ssd.host_alloc(4 * PAGE_SIZE);
+        let rm = ssd.host_alloc(32);
+        assert_eq!(ssd.read_md(NSID, 50, 4, rd, rm, PiParams::check_all(50, 0x4321)).await, Status::Success);
+        assert_eq!(ssd.host_copy_out(rm, 32), mv);
+    });
+}
+
+
+/// `ssd-dump flash` checks the record with its metadata and decodes the protection information (it needs `rot`, like the binary).
+#[cfg(all(feature = "rot", feature = "pi"))]
+#[test]
+fn ssd_dump_shows_a_pages_metadata_and_its_protection_information() {
+    use nvme_rs::pi::{crc16_update, host_pi};
+    let t = Tmp::new("dump");
+    {
+        let mut f = FileNand::create(&t.0).unwrap();
+        f.set_md_size(8);
+        f.md_next_program(&host_pi(&page(1), 0x1234, 7));
+        assert_eq!(bo(f.program(0, &page(1), oob(5, 1))), NandStatus::Ok);
+        assert_eq!(bo(f.program(1, &page(2), oob(6, 2))), NandStatus::Ok);
+        f.sync().unwrap();
+    }
+    let dump = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_ssd-dump")).arg("flash").arg(&t.0).args(args).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().split_whitespace().collect::<String>()
+    };
+    let guard = format!("\"{:04x}\"", crc16_update(0, &page(1)));
+    let j = dump(&["--page", "0"]);
+    assert!(j.contains("\"state\":\"programmed\""), "{j}");
+    assert_eq!(j.matches(&guard).count(), 2, "the stored guard and the data's: {j}");
+    assert!(j.contains("\"application_tag\":\"1234\"") && j.contains("\"reference_tag\":\"00000007\""), "{j}");
+    let j = dump(&["--lba", "5"]);
+    assert!(j.contains("\"metadata_bytes\":8") && j.contains("\"pi_if_first\""), "{j}");
+    let j = dump(&["--page", "1"]);
+    assert!(j.contains("\"state\":\"programmed\"") && !j.contains("\"metadata\""), "no metadata stored: {j}");
+    assert!(dump(&[]).contains("\"with_metadata\":1"));
+}

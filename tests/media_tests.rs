@@ -220,3 +220,17 @@ fn background_work_and_format_are_media_calls() {
         assert!(n.borrow().format > 0);
     });
 }
+
+#[test]
+fn a_media_that_stores_no_metadata_offers_only_the_format_without() {
+    // `Spy` does not pass the metadata calls on: to the drive it is a media without room for metadata
+    let (ssd, _) = spy();
+    run(&ssd, async {
+        let ns = ssd.identify_namespace(NSID).await.unwrap();
+        assert_eq!(ns.lbafs.len(), 1, "only LBA format 0 (no metadata)");
+        assert_eq!(ns.lbafs[0].0, 0);
+        assert_eq!(ssd.format_nvm_pi(NSID, 1, 1, false, 0).await, nvme_rs::nvme::NvmeStatus::INVALID_FORMAT);
+        assert_eq!(ssd.format_nvm_pi(NSID, 0, 0, false, 0).await, nvme_rs::nvme::NvmeStatus::SUCCESS);
+    });
+}
+
