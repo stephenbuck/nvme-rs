@@ -162,6 +162,30 @@ fn exclusive_access_blocks_readers_too() {
 }
 
 #[test]
+fn a_cross_namespace_copy_needs_read_access_to_its_source_namespace() {
+    let ssd = Ssd::new();
+    let desc = ssd.host_alloc(PAGE_SIZE);
+    run(&ssd, async {
+        // NS 1 shrinks to make room for a second namespace with no reservation
+        ssd.ns_delete(NSID).await.unwrap();
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let n = ssd.ns_create(1000).await.unwrap();
+            ssd.ns_attach(n).await.unwrap();
+            ids.push(n);
+        }
+        let (src, dst) = (ids[0], ids[1]);
+        assert_eq!(src, NSID);
+        three_hosts(&ssd).await;
+        reg(&ssd, 1, KA).await;
+        assert_eq!(ssd.rsv_acquire(1, NSID, 0, RT_EA, false, KA, 0).await, Status::Success);
+        // B may write the second namespace, but not read NS 1, which A holds for exclusive access
+        assert_eq!(ssd.copy_across_on(2, dst, 0, &[(src, 5, 1)], desc).await, CONFLICT);
+        assert_eq!(ssd.copy_across_on(1, dst, 0, &[(src, 5, 1)], desc).await, Status::Success, "the holder may");
+    });
+}
+
+#[test]
 fn registrants_only_types_admit_every_registrant() {
     let ssd = Ssd::new();
     run(&ssd, async {

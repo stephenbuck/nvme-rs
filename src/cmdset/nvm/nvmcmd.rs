@@ -25,6 +25,10 @@ use crate::util::bytes::{get_u16, get_u32, get_u64};
 
 /// Source ranges of one Copy command (descriptor format 0: 32 bytes each, 128 per 4 KiB).
 pub const COPY_MAX_RANGES: usize = 128;
+/// Copy descriptor format (CDW12 bits 11:8, DESFMT) 0: a source range in the destination's namespace.
+pub const COPY_FMT_SAME_NS: u32 = 0;
+/// Copy descriptor format 2 (NVMe 2.1, cross-namespace copy): a source range with its own source namespace (SNSID, bytes 0-3).
+pub const COPY_FMT_CROSS_NS: u32 = 2;
 
 /// One Dataset Management range as it sits in the data buffer (NVMe 1.4 figure "Dataset Management Range Definition"): 16 bytes,
 /// little endian.  `repr(C)` fixes the field order; the offsets are asserted below.
@@ -185,14 +189,17 @@ impl Ssd {
         (status, ready)
     }
 
-    /// Simple Copy.  CDW12 bits 7:0 = number of ranges - 1, 11:8 = descriptor format (0); `sqe.lba` is the
-    /// destination.  The sources are read first (so ranges may overlap the destination), then written.
+    /// Copy.  CDW12 bits 7:0 = number of ranges - 1, 11:8 = descriptor format: [`COPY_FMT_SAME_NS`], or from NVMe 2.1
+    /// [`COPY_FMT_CROSS_NS`], whose ranges each name a source namespace; `sqe.lba` is the destination.  The sources are read first (so
+    /// ranges may overlap the destination), then written.
     pub(crate) async fn do_copy(&self, id: usize, sqe: &mut Sqe, base: u64, size: u64) -> (Status, u64) {
         if self.ns_fmt(sqe.nsid).ms() > 0 {
             return (Status::InvalidField, 0); // Copy does not carry metadata / PI
         }
         let nr = (sqe.cdw[12] & 0xFF) as usize + 1;
-        if (sqe.cdw[12] >> 8) & 0xF != 0 || nr > COPY_MAX_RANGES {
+        let fmt = (sqe.cdw[12] >> 8) & 0xF;
+        let cross = fmt == COPY_FMT_CROSS_NS && self.nvme.version >= NvmeVersion::V2_1;
+        if (fmt != COPY_FMT_SAME_NS && !cross) || nr > COPY_MAX_RANGES {
             return (Status::InvalidField, 0);
         }
         let pages = match self.sqe_pages(sqe, nr * 32).await {
@@ -211,11 +218,19 @@ impl Ssd {
                 let b = &mem.dev[self.buf_off(id) + r * 32..self.buf_off(id) + r * 32 + 32];
                 let slba = get_u64(b, 8);
                 let nlb = u64::from(get_u16(b, 16)) + 1;
-                if slba + nlb > size {
+                let (sbase, ssize) = if cross {
+                    match self.copy_source(sqe, get_u32(b, 0), slba, nlb) {
+                        Ok(e) => e,
+                        Err(s) => return (s, 0),
+                    }
+                } else {
+                    (base, size)
+                };
+                if slba > ssize || nlb > ssize - slba {
                     return (Status::InvalidField, 0);
                 }
                 total += nlb;
-                ranges.push((slba, nlb));
+                ranges.push((sbase + slba, nlb)); // where the range starts in the FTL's LBA space
             }
         }
         if total > COPY_MAX_BLOCKS || sqe.lba + total > size {
@@ -225,6 +240,23 @@ impl Ssd {
         // the staging area is shared by all workers: one copy at a time (the media waits inside `copy_staged` let other tasks run)
         let _gate = self.fw.copy_gate.enter().await;
         self.copy_staged(sqe, base, &ranges, total).await
+    }
+
+    /// A cross-namespace Copy's source: namespace `snsid` must be an attached NVM namespace with the destination's format, and its range
+    /// readable by this host (Opal read lock, reservation).  Its (base, size) in the FTL's LBA space.
+    fn copy_source(&self, sqe: &Sqe, snsid: u32, slba: u64, nlb: u64) -> Result<(u64, u64), Status> {
+        let Some(e) = self.ns_io(snsid) else { return Err(Status::Other(NvmeStatus::INVALID_NAMESPACE)) };
+        if self.ns_fmt(snsid).lbaf != self.ns_fmt(sqe.nsid).lbaf {
+            return Err(Status::Other(NvmeStatus::INCOMPATIBLE_NS_OR_FORMAT));
+        }
+        if self.opal_read_denied(snsid, slba, nlb) {
+            return Err(Status::Other(NvmeStatus::ACCESS_DENIED));
+        }
+        #[cfg(feature = "rsv")]
+        if self.rsv_read_denied(sqe.qid, snsid) {
+            return Err(Status::Other(NvmeStatus::RESERVATION_CONFLICT));
+        }
+        Ok((e.base, e.nsze))
     }
 
     /// Dataset Management (09h): CDW10 NR (0's based, at most 256 ranges of 16 bytes), CDW11 bit 2 AD (deallocate).  The range list
@@ -290,9 +322,9 @@ impl Ssd {
         let now = now_ns();
         let mut ready = now;
         let mut k = 0usize;
-        for &(slba, nlb) in ranges {
+        for &(start, nlb) in ranges {
             for i in 0..nlb {
-                let lba = (base + slba + i) as u32;
+                let lba = (start + i) as u32;
                 let o = COPY_OFF + k * PAGE_SIZE;
                 let r = self.media_block_dev(lba, now, o).await;
                 match r {

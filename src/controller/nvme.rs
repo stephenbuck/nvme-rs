@@ -166,6 +166,9 @@ pub const SANACT_BLOCK_ERASE: u8 = 2;
 pub const SANACT_OVERWRITE: u8 = 3;
 pub const SANACT_CRYPTO_ERASE: u8 = 4;
 /// SANICAP bit 1: Block Erase Sanitize supported (the only action this drive has).
+/// Identify Controller OCFS bits: Copy descriptor formats 0 and 2 (cross-namespace).
+pub const OCFS_FMT0: u16 = 1 << 0;
+pub const OCFS_FMT2: u16 = 1 << 2;
 pub const SANICAP_BES: u32 = 1 << 1;
 /// SANICAP bit 0: Crypto Erase Sanitize supported (feature `crypto-erase`).
 pub const SANICAP_CES: u32 = 1 << 0;
@@ -1006,6 +1009,10 @@ pub fn write_identify_controller_fw(ver: NvmeVersion, fr: &[u8], out: &mut [u8])
     // ONCS: Compare, Write Uncorrectable, Dataset Management, Write Zeroes, Timestamp, Verify, Copy
     let oncs = [(0x0001, cfg!(feature = "compare")), (0x0002, cfg!(feature = "write-uncorrectable")), (0x0004, cfg!(feature = "dsm")), (0x0008, cfg!(feature = "write-zeroes")), (0x0040, cfg!(feature = "timestamp")), (0x0080, cfg!(feature = "verify")), (0x0100, ver >= NvmeVersion::V2_0 && cfg!(feature = "copy")), (0x0020, cfg!(feature = "rsv"))];
     put_u16(b, 520, oncs.iter().filter(|&&(_, on)| on).fold(0u16, |a, &(bit, _)| a | bit));
+    // OCFS (Optional Copy Formats Supported; offset from memory, unverified): descriptor format 0, and from 2.1 format 2 (cross-namespace)
+    if ver >= NvmeVersion::V2_0 && cfg!(feature = "copy") {
+        put_u16(b, 534, if ver >= NvmeVersion::V2_1 { OCFS_FMT0 | OCFS_FMT2 } else { OCFS_FMT0 });
+    }
     b[525] = 1; // VWC: volatile write cache present
     put_u16(b, 526, (AWUN_BLOCKS - 1) as u16); // AWUN (0's based, blocks)
     put_u16(b, 528, (AWUPF_BLOCKS - 1) as u16); // AWUPF
@@ -1123,6 +1130,8 @@ pub struct IdCtrl {
     pub maxcmd: u16,
     pub nn: u32,
     pub oncs: u16,
+    /// Optional Copy Formats Supported: bit `n` = Copy descriptor format `n`.
+    pub ocfs: u16,
     /// Atomic write units (0's based, logical blocks): normal, power fail, compare and write.
     /// Extended Device Self-test Time (minutes) and Device Self-test Options.
     pub edstt: u16,
@@ -1171,6 +1180,7 @@ pub fn parse_identify_controller(b: &[u8]) -> IdCtrl {
         maxcmd: get_u16(b, 514),
         nn: get_u32(b, 516),
         oncs: get_u16(b, 520),
+        ocfs: get_u16(b, 534),
         vwc: b[525],
         cntrltype: b[111],
         lpa: b[261],

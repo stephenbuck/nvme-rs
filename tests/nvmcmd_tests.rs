@@ -267,6 +267,89 @@ fn copy_limits_and_errors() {
     });
 }
 
+/// Replace the default namespace (it takes the whole drive) with attached namespaces of `sizes` blocks; their NSIDs.
+async fn carve(ssd: &Ssd, sizes: &[u64]) -> Vec<u32> {
+    ssd.ns_delete(NSID).await.unwrap();
+    let mut v = Vec::new();
+    for &n in sizes {
+        let id = ssd.ns_create(n).await.unwrap();
+        ssd.ns_attach(id).await.unwrap();
+        v.push(id);
+    }
+    v
+}
+
+/// First byte of block `lba` of namespace `nsid` (the whole block is that byte).
+async fn get_ns(ssd: &Ssd, nsid: u32, lba: u64, hb: u64) -> u8 {
+    ssd.host_fill(hb, PAGE_SIZE, 0xEE);
+    assert_eq!(ssd.read_ns(nsid, lba, 1, hb).await, Status::Success, "read {nsid}:{lba}");
+    let d = ssd.host_copy_out(hb, PAGE_SIZE);
+    assert!(d.iter().all(|&b| b == d[0]));
+    d[0]
+}
+
+async fn put_ns(ssd: &Ssd, nsid: u32, lba: u64, byte: u8, hb: u64) {
+    ssd.host_fill(hb, PAGE_SIZE, byte);
+    assert_eq!(ssd.write_ns(nsid, lba, 1, hb).await, Status::Success);
+}
+
+#[test]
+fn copy_across_namespaces() {
+    let ssd = Ssd::new();
+    let hb = ssd.host_alloc(PAGE_SIZE);
+    let desc = ssd.host_alloc(PAGE_SIZE);
+    run(&ssd, async {
+        assert_ne!(ssd.identify_controller().await.unwrap().ocfs & OCFS_FMT2, 0, "format 2 is advertised");
+        let ids = carve(&ssd, &[2000, 1000]).await;
+        let (p, a) = (ids[0], ids[1]);
+        for i in 0..4u64 {
+            put_ns(&ssd, a, 5 + i, 0xA0 + i as u8, hb).await;
+        }
+        put_ns(&ssd, p, 10, 0x10, hb).await;
+        // into A: one range of P and one of A itself, in descriptor order
+        assert_eq!(ssd.copy_across(a, 100, &[(p, 10, 1), (a, 5, 3)], desc).await, Status::Success);
+        for (lba, want) in [(100, 0x10), (101, 0xA0), (102, 0xA1), (103, 0xA2)] {
+            assert_eq!(get_ns(&ssd, a, lba, hb).await, want, "A:{lba}");
+        }
+        // and the other way: A's blocks into P, the sources unchanged
+        assert_eq!(ssd.copy_across(p, 50, &[(a, 8, 1), (a, 5, 1)], desc).await, Status::Success);
+        assert_eq!((get_ns(&ssd, p, 50, hb).await, get_ns(&ssd, p, 51, hb).await), (0xA3, 0xA0));
+        assert_eq!(get_ns(&ssd, a, 5, hb).await, 0xA0);
+        settle(&ssd).await;
+        assert_eq!(get_ns(&ssd, a, 100, hb).await, 0x10, "the same once the writes reached the flash");
+    });
+}
+
+#[test]
+fn copy_across_namespaces_errors() {
+    let ssd = Ssd::new();
+    let hb = ssd.host_alloc(PAGE_SIZE);
+    let desc = ssd.host_alloc(PAGE_SIZE);
+    run(&ssd, async {
+        let ids = carve(&ssd, &[2000, 1000]).await;
+        let (p, a) = (ids[0], ids[1]);
+        let detached = ssd.ns_create(100).await.unwrap();
+        put_ns(&ssd, p, 300, 0x33, hb).await;
+        let bad_ns = Status::Other(NvmeStatus::INVALID_NAMESPACE);
+        // a source namespace that does not exist or is not attached; nothing is written, even when another range is good
+        assert_eq!(ssd.copy_across(p, 300, &[(a, 0, 1), (999, 0, 1)], desc).await, bad_ns);
+        assert_eq!(ssd.copy_across(p, 300, &[(detached, 0, 1)], desc).await, bad_ns);
+        assert_eq!(get_ns(&ssd, p, 300, hb).await, 0x33);
+        // the range is checked against the source namespace's size, not the destination's
+        assert_eq!(ssd.copy_across(p, 300, &[(a, 999, 2)], desc).await, Status::InvalidField);
+        assert_eq!(ssd.copy_across(p, 300, &[(a, 999, 1)], desc).await, Status::Success);
+        // the destination's limits still hold
+        assert_eq!(ssd.copy_across(a, 999, &[(p, 0, 2)], desc).await, Status::InvalidField);
+    });
+    // before 2.1, format 2 does not exist (and is not advertised)
+    let ssd = Ssd::with_version(NvmeVersion::V2_0);
+    let desc = ssd.host_alloc(PAGE_SIZE);
+    run(&ssd, async {
+        assert_eq!(ssd.identify_controller().await.unwrap().ocfs, OCFS_FMT0);
+        assert_eq!(ssd.copy_across(NSID, 10, &[(NSID, 0, 1)], desc).await, Status::InvalidField);
+    });
+}
+
 #[test]
 fn not_offered_before_2_0_for_copy() {
     let ssd = Ssd::with_version(NvmeVersion::V1_4);

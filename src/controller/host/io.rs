@@ -51,8 +51,13 @@ impl Ssd {
     }
     /// NVM command with command dwords (CDW10-15 at index 10-15), on queue pair 1.
     pub async fn execute_nvm(&self, op: Op, nsid: u32, lba: u64, nblocks: u32, host_addr: u64, cdw: [u32; 16]) -> Status {
+        self.execute_nvm_on(1, op, nsid, lba, nblocks, host_addr, cdw).await
+    }
+    /// [`Ssd::execute_nvm`] on queue pair `qid`.
+    #[allow(clippy::too_many_arguments)] // one per command field, as `submit_raw`
+    pub async fn execute_nvm_on(&self, qid: u16, op: Op, nsid: u32, lba: u64, nblocks: u32, host_addr: u64, cdw: [u32; 16]) -> Status {
         loop {
-            match self.submit_raw(1, op, nsid, lba, nblocks, host_addr, cdw) {
+            match self.submit_raw(qid, op, nsid, lba, nblocks, host_addr, cdw) {
                 Ok(t) => return self.wait(t).await.status,
                 Err(HostError::QueueFull) => sleep_ns(1000).await,
                 Err(_) => return Status::InvalidField,
@@ -98,6 +103,26 @@ impl Ssd {
         let mut c = [0u32; 16];
         c[12] = ranges.len().saturating_sub(1) as u32 & 0xFF;
         self.execute_cdw(Op::Copy, dest, 0, desc_addr, c).await
+    }
+    #[cfg(feature = "host")]
+    /// Cross-namespace Copy (19h, descriptor format 2, NVMe 2.1) into namespace `nsid` at `dest`: `ranges` are (source NSID, start LBA,
+    /// block count); the 32-byte descriptors are built at `desc_addr`.
+    pub async fn copy_across(&self, nsid: u32, dest: u64, ranges: &[(u32, u64, u32)], desc_addr: u64) -> Status {
+        self.copy_across_on(1, nsid, dest, ranges, desc_addr).await
+    }
+    #[cfg(feature = "host")]
+    /// [`Ssd::copy_across`] on queue pair `qid` (the host bound to that queue, for reservations).
+    pub async fn copy_across_on(&self, qid: u16, nsid: u32, dest: u64, ranges: &[(u32, u64, u32)], desc_addr: u64) -> Status {
+        let mut d = alloc::vec![0u8; ranges.len().max(1) * 32];
+        for (i, (sn, s, n)) in ranges.iter().enumerate() {
+            d[i * 32..i * 32 + 4].copy_from_slice(&sn.to_le_bytes());
+            d[i * 32 + 8..i * 32 + 16].copy_from_slice(&s.to_le_bytes());
+            d[i * 32 + 16..i * 32 + 18].copy_from_slice(&((n.saturating_sub(1)) as u16).to_le_bytes());
+        }
+        self.host_copy_in(desc_addr, &d);
+        let mut c = [0u32; 16];
+        c[12] = ranges.len().saturating_sub(1) as u32 & 0xFF | crate::nvmcmd::COPY_FMT_CROSS_NS << 8;
+        self.execute_nvm_on(qid, Op::Copy, nsid, dest, 0, desc_addr, c).await
     }
     #[cfg(feature = "host")]
     /// Dataset Management (09h) on namespace `nsid`: `ranges` are (start LBA, block count); the 16-byte range entries are built at

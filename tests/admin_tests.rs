@@ -180,7 +180,7 @@ fn identify_controller() {
         assert_eq!(id.cctemp, TEMP_CRIT_K);
         assert_eq!((id.sqes, id.cqes), (0x66, 0x44));
         assert_eq!(id.maxcmd as usize, QUEUE_DEPTH - 1);
-        assert_eq!(id.nn, 8);
+        assert_eq!(id.nn, 16);
         assert_eq!(id.oncs & 0x4, 0x4); // Dataset Management
         assert_eq!(id.vwc, 1);
     });
@@ -815,7 +815,7 @@ fn admin_concurrent_with_io() {
                 assert!(ssd.admin_wait(t).await.status.is_success());
             }
             for &b in &bufs {
-                assert_eq!(parse_identify_controller(&ssd.host_copy_out(b, 4096)).nn, 8);
+                assert_eq!(parse_identify_controller(&ssd.host_copy_out(b, 4096)).nn, 16);
             }
             let s = ssd.smart_log(true).await.unwrap(); // mid-stream: some writes counted
             assert!(s.host_write_cmds <= 200);

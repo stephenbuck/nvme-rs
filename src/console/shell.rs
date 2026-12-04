@@ -4394,7 +4394,7 @@ impl Ssd {
         o.push_str("configured sizes (KiB), not live heap:\n");
         w!(o, "  NAND {}  L2P {}  host RAM model {}\n", kib(TOTAL_PAGES * PAGE_SIZE), kib(LOGICAL_BLOCKS * 4), kib(HOST_MEM_SIZE));
         #[cfg(feature = "cs")]
-        w!(o, "  computational storage SLM {}\n", kib(SLM_SIZE));
+        w!(o, "  computational storage SLM {} ({} backend)\n", kib(self.slm_size() as usize), self.slm_backend());
         #[cfg(feature = "zns")]
         w!(o, "  ZNS data {} (hidden flash pages)\n", kib(ZNS_ZONES * ZNS_ZONE_CAP as usize * PAGE_SIZE));
         self.mem_live(o);

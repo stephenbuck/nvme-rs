@@ -434,9 +434,18 @@ impl Ssd {
             Op::Read | Op::Compare | Op::Verify => false,
             _ => return false,
         };
+        self.rsv_conflicts(sqe.qid, sqe.nsid, write)
+    }
+
+    /// Would a reservation refuse a read of namespace `nsid` by the host of queue `qid`?  (A cross-namespace Copy's source.)
+    pub(crate) fn rsv_read_denied(&self, qid: u16, nsid: u32) -> bool {
+        self.rsv_conflicts(qid, nsid, false)
+    }
+
+    fn rsv_conflicts(&self, qid: u16, nsid: u32, write: bool) -> bool {
         let r = &self.nvme.rsv;
-        let host = self.rsv_host_of(sqe.qid);
-        let hit = r.ns.borrow().get(&sqe.nsid).is_some_and(|n| n.conflicts(host, self.cntlid, write));
+        let host = self.rsv_host_of(qid);
+        let hit = r.ns.borrow().get(&nsid).is_some_and(|n| n.conflicts(host, self.cntlid, write));
         if hit {
             r.bump(|s| s.conflicts += 1);
         }

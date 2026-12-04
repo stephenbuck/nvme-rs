@@ -1442,6 +1442,12 @@ impl Ssd {
             })
     }
 
+    /// Is any of `n` blocks from `lba` of namespace `nsid` read locked?  (A cross-namespace Copy's source range.)
+    pub(crate) fn opal_read_denied(&self, nsid: u32, lba: u64, n: u64) -> bool {
+        let o = self.opal.inner.borrow();
+        o.active && range_locked(&o, nsid, lba, n, true)
+    }
+
     /// Does the lock state deny this I/O command on the namespace?  (`None` = allowed.)
     pub(crate) fn opal_io_denied(&self, sqe: &Sqe) -> bool {
         if !cfg!(feature = "tcg") {
