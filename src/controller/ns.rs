@@ -212,21 +212,44 @@ fn gen_idx(nsid: u32) -> usize {
     if nsid == NSID { 0 } else { (nsid - NS_DYN_FIRST + 1) as usize }
 }
 
-/// The namespaces of the pool and NSID 1: the NVM ones in NSID order in a fixed array (their slots), and which NSIDs the key-value and
-/// zoned namespaces hold.  `Copy`: a snapshot is a stack copy.
+/// What one slot of the table (NSID 1 or a pool NSID) holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slot {
+    /// An NVM namespace: an extent of the LBA space.
+    Nvm(NsEntry),
+    /// The key-value namespace: `cap` bytes of keys + values, in the store (no extent).
+    Kv { cap: u64 },
+    /// The zoned namespace (the compiled-in zone area, no extent).
+    Zoned,
+}
+
+impl Slot {
+    const fn kind(self) -> NsKind {
+        match self {
+            Slot::Nvm(_) => NsKind::Nvm,
+            Slot::Kv { .. } => NsKind::Kv,
+            Slot::Zoned => NsKind::Zoned,
+        }
+    }
+}
+
+/// The namespaces of the pool and NSID 1, one slot per NSID in NSID order, each holding an NVM, the key-value or the zoned namespace.
+/// The NVM accessors ([`get`](Self::get), [`iter`](Self::iter), [`len`](Self::len)) see the NVM namespaces only.  `Copy`: a snapshot
+/// is a stack copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct NsTable {
-    s: [Option<NsEntry>; NS_SLOTS],
-    /// The key-value namespace, when allocated.
-    pub kv: Option<KvExt>,
-    /// NSID of the zoned namespace, when allocated.
-    pub zns: Option<u32>,
+    s: [Option<Slot>; NS_SLOTS],
+}
+
+/// The NSID of slot `i`.
+const fn slot_nsid(i: usize) -> u32 {
+    if i == 0 { NSID } else { NS_DYN_FIRST + i as u32 - 1 }
 }
 
 impl NsTable {
     #[must_use]
     pub const fn empty() -> Self {
-        NsTable { s: [None; NS_SLOTS], kv: None, zns: None }
+        NsTable { s: [None; NS_SLOTS] }
     }
     /// A table of `es` (managed NSIDs only; a later entry replaces an earlier one with the same NSID).
     #[must_use]
@@ -237,44 +260,70 @@ impl NsTable {
         }
         t
     }
-    /// Namespaces in ascending NSID order.
+    /// The NVM namespaces in ascending NSID order.
     pub fn iter(&self) -> impl Iterator<Item = NsEntry> + '_ {
-        self.s.iter().flatten().copied()
+        self.s.iter().filter_map(|x| match x {
+            Some(Slot::Nvm(e)) => Some(*e),
+            _ => None,
+        })
     }
+    /// Number of NVM namespaces.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.s.iter().flatten().count()
+        self.iter().count()
     }
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
-    #[must_use]
-    pub fn get(&self, nsid: u32) -> Option<NsEntry> {
+    fn slot(&self, nsid: u32) -> Option<Slot> {
         if ns_managed(nsid) { self.s[gen_idx(nsid)] } else { None }
     }
-    fn put(&mut self, e: NsEntry) {
-        if ns_managed(e.nsid) {
-            self.s[gen_idx(e.nsid)] = Some(e);
+    fn set(&mut self, nsid: u32, x: Option<Slot>) {
+        if ns_managed(nsid) {
+            self.s[gen_idx(nsid)] = x;
         }
     }
-    fn remove(&mut self, nsid: u32) {
-        if ns_managed(nsid) {
-            self.s[gen_idx(nsid)] = None;
+    /// The NVM namespace `nsid`.
+    #[must_use]
+    pub fn get(&self, nsid: u32) -> Option<NsEntry> {
+        match self.slot(nsid) {
+            Some(Slot::Nvm(e)) => Some(e),
+            _ => None,
         }
+    }
+    fn put(&mut self, e: NsEntry) {
+        self.set(e.nsid, Some(Slot::Nvm(e)));
+    }
+    /// Free `nsid`, whatever it holds.
+    fn remove(&mut self, nsid: u32) {
+        self.set(nsid, None);
     }
     /// What `nsid` holds, if it is one of the table's (the NVM, key-value and zoned namespaces).
     #[must_use]
     pub fn kind_of(&self, nsid: u32) -> Option<NsKind> {
-        if self.get(nsid).is_some() {
-            Some(NsKind::Nvm)
-        } else if self.kv.is_some_and(|k| k.nsid == nsid) {
-            Some(NsKind::Kv)
-        } else if self.zns == Some(nsid) {
-            Some(NsKind::Zoned)
-        } else {
-            None
-        }
+        self.slot(nsid).map(Slot::kind)
+    }
+    /// The key-value namespace, when allocated.
+    #[must_use]
+    pub fn kv(&self) -> Option<KvExt> {
+        self.s.iter().enumerate().find_map(|(i, x)| match x {
+            Some(Slot::Kv { cap }) => Some(KvExt { nsid: slot_nsid(i), cap: *cap }),
+            _ => None,
+        })
+    }
+    /// NSID of the zoned namespace, when allocated.
+    #[must_use]
+    pub fn zns(&self) -> Option<u32> {
+        self.s.iter().position(|x| matches!(x, Some(Slot::Zoned))).map(slot_nsid)
+    }
+    /// Put the key-value namespace at `nsid` (a pool NSID).
+    pub fn set_kv(&mut self, nsid: u32, cap: u64) {
+        self.set(nsid, Some(Slot::Kv { cap }));
+    }
+    /// Put the zoned namespace at `nsid` (a pool NSID).
+    pub fn set_zns(&mut self, nsid: u32) {
+        self.set(nsid, Some(Slot::Zoned));
     }
 }
 
@@ -306,17 +355,17 @@ impl NsState {
     }
     /// The key-value namespace's extent, when allocated.
     pub fn kv(&self) -> Option<KvExt> {
-        self.t.borrow().kv
+        self.t.borrow().kv()
     }
     /// NSID of the key-value namespace, when allocated.
     #[must_use]
     pub fn kv_nsid(&self) -> Option<u32> {
-        self.t.borrow().kv.map(|k| k.nsid)
+        self.kv().map(|k| k.nsid)
     }
     /// NSID of the zoned namespace, when allocated.
     #[must_use]
     pub fn zns_nsid(&self) -> Option<u32> {
-        self.t.borrow().zns
+        self.t.borrow().zns()
     }
     /// What `nsid` holds among the NVM, key-value and zoned namespaces.
     #[must_use]
@@ -351,7 +400,10 @@ impl NsState {
         let mut at = 0u64;
         let mut taken = 0u32;
         for _ in 0..=NS_SLOTS {
-            let next = t.s.iter().enumerate().filter_map(|(i, e)| e.map(|e| (i, e))).filter(|(i, _)| taken >> i & 1 == 0).min_by_key(|(_, e)| e.base);
+            let next = t.s.iter().enumerate().filter_map(|(i, x)| match x {
+                Some(Slot::Nvm(e)) => Some((i, *e)),
+                _ => None, // the key-value and zoned namespaces take no blocks
+            }).filter(|(i, _)| taken >> i & 1 == 0).min_by_key(|(_, e)| e.base);
             let e = match next {
                 Some((i, e)) => {
                     taken |= 1 << i;
@@ -449,9 +501,10 @@ impl NsState {
             out[o + 30..o + 34].copy_from_slice(&e.gen.to_le_bytes());
             o += 34;
         }
-        out[o..o + 4].copy_from_slice(&t.kv.map_or(0, |k| k.nsid).to_le_bytes());
-        out[o + 4..o + 12].copy_from_slice(&t.kv.map_or(0, |k| k.cap).to_le_bytes());
-        out[o + 12..o + 16].copy_from_slice(&t.zns.unwrap_or(0).to_le_bytes());
+        let kv = t.kv();
+        out[o..o + 4].copy_from_slice(&kv.map_or(0, |k| k.nsid).to_le_bytes());
+        out[o + 4..o + 12].copy_from_slice(&kv.map_or(0, |k| k.cap).to_le_bytes());
+        out[o + 12..o + 16].copy_from_slice(&t.zns().unwrap_or(0).to_le_bytes());
         o + TAIL_LEN
     }
     /// [`write_bytes`](Self::write_bytes) as a `Vec` (for the NOR record list).
@@ -499,13 +552,13 @@ impl NsState {
             if !cfg!(feature = "kv") || !free(kv, &t) || cap == 0 || cap > KV_CAPACITY_MAX.max(KV_CAPACITY) {
                 return None;
             }
-            t.kv = Some(KvExt { nsid: kv, cap });
+            t.set_kv(kv, cap);
         }
         if zns != 0 {
             if !cfg!(feature = "zns") || !free(zns, &t) {
                 return None;
             }
-            t.zns = Some(zns);
+            t.set_zns(zns);
         }
         Some((t, g))
     }
@@ -964,12 +1017,12 @@ impl Ssd {
             return (NvmeStatus::NS_ID_UNAVAILABLE, 0);
         };
         self.ns.gens.borrow_mut()[gen_idx(nsid)] += 1;
-        self.ns.t.borrow_mut().kv = Some(KvExt { nsid, cap: nsze });
+        self.ns.t.borrow_mut().set_kv(nsid, nsze);
         // an empty store; one that is not connected (kv-stub: Not Ready) leaves a namespace whose commands answer Not Ready
         match self.kv_start().await {
             Ok(()) | Err(NvmeStatus::NAMESPACE_NOT_READY) => {}
             Err(s) => {
-                self.ns.t.borrow_mut().kv = None;
+                self.ns.t.borrow_mut().remove(nsid);
                 return (s, 0);
             }
         }
@@ -998,7 +1051,7 @@ impl Ssd {
             return (s, 0);
         }
         self.ns.gens.borrow_mut()[gen_idx(nsid)] += 1;
-        self.ns.t.borrow_mut().zns = Some(nsid);
+        self.ns.t.borrow_mut().set_zns(nsid);
         self.pool_create_done(nsid).await
     }
 
@@ -1085,13 +1138,8 @@ impl Ssd {
                 #[cfg(feature = "fdp")]
                 self.nvme.fdp.forget_ns(d.nsid);
             }
-            if kv.is_some() {
-                tb.kv = None;
-            }
-            if zns.is_some() {
-                tb.zns = None;
-            }
             for n in others() {
+                tb.remove(n);
                 self.opal_ns_removed(n);
                 self.nvme.dir.forget_ns(n);
                 self.nvme.err.forget_ns(n);

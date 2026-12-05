@@ -923,12 +923,12 @@ fn deleting_every_namespace_takes_the_fixed_ones_too_and_survives_a_power_cycle(
 fn the_table_record_keeps_the_kv_and_zoned_namespaces() {
     let st = NsState::new();
     let mut t = NsTable::from_slice(&[NsEntry { nsid: 1, base: 0, nsze: 100, ncap: 100, attached: true, gen: 0, extra: 0, shared: false }]);
-    t.kv = Some(KvExt { nsid: 9, cap: 4096 });
-    t.zns = Some(12);
+    t.set_kv(9, 4096);
+    t.set_zns(12);
     st.restore((t, [0; NS_SLOTS]));
     let b = st.to_bytes();
     let (back, _) = NsState::from_bytes(&b).unwrap();
-    assert_eq!((back.kv.map(|k| (k.nsid, k.cap)), back.zns), (Some((9, 4096)), Some(12)));
+    assert_eq!((back.kv().map(|k| (k.nsid, k.cap)), back.zns()), (Some((9, 4096)), Some(12)));
     // a record of another format: the factory table
     assert!(NsState::from_bytes(&b[..b.len() - 3]).is_none());
     let mut old = b.clone();
