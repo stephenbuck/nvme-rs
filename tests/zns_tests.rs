@@ -47,7 +47,7 @@ fn wire_formats() {
     assert_eq!(parse_zns_identify_controller(&c), (3, 0x0001_0200));
 
     let mut n = [0u8; 4096];
-    write_zns_nvm_identify(NvmeVersion::V2_0, b"SSDEMU-NS5", 7, &mut n);
+    write_zns_nvm_identify(NvmeVersion::V2_0, b"SSDEMU-NS5", 7, ZNS_ZONES as u32, &mut n);
     assert_eq!(&n[0..8], &NSZE_BLOCKS.to_le_bytes());
     assert_eq!(&n[8..16], &(ZNS_ZONES as u64 * ZNS_ZONE_CAP).to_le_bytes());
     assert_eq!(&n[16..24], &7u64.to_le_bytes());
@@ -841,11 +841,6 @@ fn zrwa_a_zone_can_be_filled_through_the_window() {
 }
 
 
-fn changed_list(log: &[u8]) -> Vec<u64> {
-    let n = u16::from_le_bytes([log[0], log[1]]) as usize;
-    (0..n).map(|i| u64::from_le_bytes(log[8 + i * 8..16 + i * 8].try_into().unwrap())).collect()
-}
-
 #[test]
 fn zone_descriptor_changed_notice_and_changed_zone_list() {
     let ssd = common::with_kv_zns(Ssd::new());
@@ -855,21 +850,21 @@ fn zone_descriptor_changed_notice_and_changed_zone_list() {
         let p = ssd.admin_submit(AdminCmd { opcode: OP_ASYNC_EVENT_REQUEST, ..Default::default() }).unwrap();
         // the host's own zone commands are not news to it
         ssd.zns_open(z(2)).await.unwrap();
-        assert_eq!(changed_list(&ssd.get_log_page(LID_CHANGED_ZONE_LIST, 4096, true).await.unwrap()), Vec::<u64>::new());
+        assert_eq!(ssd.zns_changed_zones(true).await.unwrap(), Vec::<u64>::new());
         // the device decides a zone is Read Only: event, and the zone is listed
         ssd.zns_inject_read_only(3).await;
         let c = ssd.admin_wait(p).await;
         assert_eq!((c.dw0 & 0xFF, c.dw0 >> 8 & 0xFF, c.dw0 >> 16 & 0xFF), (AET_NOTICE as u32, AEI_NOTICE_ZONE_CHANGED as u32, LID_CHANGED_ZONE_LIST as u32));
-        assert_eq!(changed_list(&ssd.get_log_page(LID_CHANGED_ZONE_LIST, 4096, true).await.unwrap()), vec![z(3)], "RAE set: not cleared");
+        assert_eq!(ssd.zns_changed_zones(true).await.unwrap(), vec![z(3)], "RAE set: not cleared");
         // reading without RAE empties it and re-arms the event
-        assert_eq!(changed_list(&ssd.get_log_page(LID_CHANGED_ZONE_LIST, 4096, false).await.unwrap()), vec![z(3)]);
-        assert_eq!(changed_list(&ssd.get_log_page(LID_CHANGED_ZONE_LIST, 4096, false).await.unwrap()), Vec::<u64>::new());
+        assert_eq!(ssd.zns_changed_zones(false).await.unwrap(), vec![z(3)]);
+        assert_eq!(ssd.zns_changed_zones(false).await.unwrap(), Vec::<u64>::new());
         let p = ssd.admin_submit(AdminCmd { opcode: OP_ASYNC_EVENT_REQUEST, ..Default::default() }).unwrap();
         ssd.zns_inject_offline(1).await;
         ssd.zns_inject_offline(0).await;
         let c = ssd.admin_wait(p).await;
         assert_eq!(c.dw0 >> 16 & 0xFF, LID_CHANGED_ZONE_LIST as u32);
-        assert_eq!(changed_list(&ssd.get_log_page(LID_CHANGED_ZONE_LIST, 4096, false).await.unwrap()), vec![z(0), z(1)], "lowest zone first");
+        assert_eq!(ssd.zns_changed_zones(false).await.unwrap(), vec![z(0), z(1)], "lowest zone first");
     });
 }
 
@@ -881,7 +876,7 @@ fn no_zone_notice_unless_enabled_and_the_log_is_listed() {
         ssd.zns_inject_read_only(4).await;
         let waited = embassy_futures::select::select(ssd.admin_wait(p), embassy_time::Timer::after_millis(5)).await;
         assert!(matches!(waited, embassy_futures::select::Either::Second(_)), "Zone Descriptor Changed Notices are off by default");
-        assert_eq!(changed_list(&ssd.get_log_page(LID_CHANGED_ZONE_LIST, 4096, true).await.unwrap()), vec![z(4)], "but the list is kept");
+        assert_eq!(ssd.zns_changed_zones(true).await.unwrap(), vec![z(4)], "but the list is kept");
         let ids = ssd.supported_log_pages().await.unwrap();
         assert!(ids.contains(&LID_CHANGED_ZONE_LIST));
     });
@@ -905,5 +900,65 @@ fn zones_stay_on_their_die() {
                 .collect();
             assert_eq!(dies, [zns_zone_die(zone)].into_iter().collect(), "zone {zone}");
         }
+    });
+}
+
+/// Two zoned namespaces split the zones: each has its own zone numbers and LBAs from 0, its own open-zone limit, its own Select All
+/// and Changed Zone List, and deleting one leaves the other's data.
+#[test]
+fn two_zoned_namespaces_have_their_own_zones() {
+    if ZNS_ZONES < 2 * ZNS_MAX_OPEN + 2 {
+        return; // too few zones for the limits to show
+    }
+    let half = (ZNS_ZONES / 2) as u64 * ZNS_ZONE_SIZE;
+    let ssd = Ssd::new();
+    let a = run(&ssd, async {
+        let a = ssd.ns_create_raw(&nvme_rs::ns::build_ns_create_data(half, half), CSI_ZNS).await.unwrap();
+        let b = ssd.ns_create_raw(&nvme_rs::ns::build_ns_create_data(half, half), CSI_ZNS).await.unwrap();
+        ssd.zns_select(Some(a));
+        ssd.zns_write(0, &[1; PAGE_SIZE]).await.unwrap();
+        ssd.zns_select(Some(b));
+        // b's zone 0 is not a's
+        assert_eq!(ssd.zns_zone(0).await.unwrap().wp, 0);
+        assert_eq!(ssd.zns_read(0, 1).await.unwrap(), vec![0; PAGE_SIZE]);
+        ssd.zns_write(0, &[2; PAGE_SIZE]).await.unwrap();
+        assert_eq!(ssd.zns_report(0, ZRAS_ALL, false).await.unwrap().0, (ZNS_ZONES / 2) as u64, "b reports its own zones");
+        assert_eq!(ssd.zns_read(half, 1).await.unwrap_err(), NvmeStatus::LBA_OUT_OF_RANGE, "b ends at its NSZE");
+        assert_eq!(ssd.zns_identify_namespace().await.map(|_| ()), Ok(()));
+        // the open limit is b's own: a's open zones do not count
+        ssd.zns_select(Some(a));
+        for i in 1..=ZNS_MAX_OPEN as u64 - 1 {
+            ssd.zns_open(z(i)).await.unwrap();
+        }
+        ssd.zns_select(Some(b));
+        for i in 1..=ZNS_MAX_OPEN as u64 {
+            ssd.zns_open(z(i)).await.unwrap(); // the last one closes the implicitly open zone 0 to make room
+        }
+        assert_eq!(ssd.zns_open(z(ZNS_MAX_OPEN as u64 + 1)).await, Err(NvmeStatus::TOO_MANY_OPEN_ZONES), "b's own limit");
+        // Select All acts on b's zones only
+        ssd.zns_send_all(ZSA_RESET).await.unwrap();
+        assert_eq!(ssd.zns_read(0, 1).await.unwrap(), vec![0; PAGE_SIZE]);
+        ssd.zns_select(Some(a));
+        assert_eq!(ssd.zns_read(0, 1).await.unwrap(), vec![1; PAGE_SIZE], "a's data stays");
+        assert_eq!(ssd.zns_zone(z(1)).await.unwrap().state, ZoneState::ExpOpen, "a's zones stay open");
+        // a zone of a's that the device changes is on a's Changed Zone List, at a's own ZSLBA, and not on b's
+        ssd.zns_inject_read_only(ZNS_ZONES / 2 + 2).await; // b's zone 2 in the zone table
+        assert_eq!(ssd.zns_changed_zones(true).await.unwrap(), Vec::<u64>::new());
+        ssd.zns_select(Some(b));
+        assert_eq!(ssd.zns_changed_zones(false).await.unwrap(), vec![z(2)]);
+        ssd.ns_delete(b).await.unwrap();
+        ssd.zns_select(Some(a));
+        assert_eq!(ssd.zns_read(0, 1).await.unwrap(), vec![1; PAGE_SIZE], "deleting b leaves a");
+        a
+    });
+    let ssd = ssd.power_cycle();
+    run(&ssd, async {
+        ssd.zns_select(Some(a));
+        assert_eq!(ssd.zns_read(0, 1).await.unwrap(), vec![1; PAGE_SIZE], "a after a power cycle");
+        // b's zones are free again: a namespace made in them starts empty
+        let c = ssd.ns_create_raw(&nvme_rs::ns::build_ns_create_data(half, half), CSI_ZNS).await.unwrap();
+        ssd.zns_select(Some(c));
+        assert_eq!(ssd.zns_zone(z(2)).await.unwrap().state, ZoneState::Empty);
+        assert_eq!(ssd.zns_read(0, 1).await.unwrap(), vec![0; PAGE_SIZE]);
     });
 }

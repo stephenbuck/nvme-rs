@@ -47,8 +47,9 @@ creates one.  On real hardware, give `shell_run` a UART implementing `ShellIo`.
 | `rsv` | (feature `rsv`) `[nsid]` reservation counters and, per namespace, type, holder, generation, PTPL, registrant count |
 | `gc [run]` | the GC policy, free blocks and thresholds and whether background GC is wanted; free / open / full / bad blocks per die (and the lanes with planes); the cheapest victim block; GC / wear levelling / retirement counters and write amplification. `gc run` does one background pass first |
 | `aer` | async event requests waiting, events queued, masked event types |
-| `zones` | (feature `zns`) zone state totals; `zones [n]` lists used zones or zone n; `zones changed` shows each controller's Changed Zone List (not cleared); `zones die` shows the die each zone is meant for, where its pages really are, and how many GC moved off the die |
-| `kv` | (feature `kv`) the store backend, key count, bytes used and log state |
+| `zones` | (feature `zns`) which zones each zoned namespace holds, and zone state totals (zone numbers are the zone table's); `zones [n]` lists used zones or zone n; `zones changed` shows each controller's Changed Zone List (not cleared); `zones die` shows the die each zone is meant for, where its pages really are, and how many GC moved off the die |
+| `kv` | (feature `kv`) the store backend, and per key-value namespace its key count and bytes used; the log state |
+| `kv use <nsid>` | (features `kv`, `host`) the key-value namespace the `kv` commands below address (default: the lowest-numbered) |
 | `kv put [-n\|-e] <key> <text...>` | (features `kv`, `host`) store text; `-n` only if the key is new, `-e` only if it exists |
 | `kv putx [-n\|-e] <key> <hex>` | store bytes given in hex |
 | `kv putp <key> <byte\|inc\|rand> <len>` | store a patterned value of `len` bytes |
@@ -56,7 +57,7 @@ creates one.  On real hardware, give `shell_run` a UART implementing `ShellIo`.
 | `kv del <key>`, `kv exists <key>` | delete a key; test for it |
 | `kv list [-k] [prefix] [from <n>]` | keys in order (40 per page) with each value's size and first 16 bytes, and the count; `-k` lists keys only; `from <n>` shows the next page |
 | `kv fill <n> [len]` | store keys `k0000`.. with an incrementing pattern |
-| `kv clear confirm` | delete every key |
+| `kv clear confirm` | delete every key of the namespace |
 
 A key is up to 16 bytes of text, or `0x` and hex digits for binary keys.  Words after the key in `kv put` are rejoined with single spaces, and a text value is limited by the 128-byte command line; use `putp` for large values.
 | `dma` | the DMA copy backend (`cpu (memcpy)` in the simulator, the board's DMA channel on hardware), engine transfers, bytes, errors |
@@ -113,7 +114,7 @@ One table (`COMMANDS`) and one dispatcher in `src/console/shell.rs` hold every b
 | `selftest short\|ext\|abort`, `flr` | device self-test; function level reset |
 | `ratelimit show [nsid]\|set <nsid> <iops> <kib_s> <burst_us>` | the vendor rate limiter (feature `ratelimit`) |
 | `topology` | the NVM subsystem: controllers (id, slot, kind), what they share, per-controller namespace attachment matrix, free space |
-| `ns wp`, `ns create <blocks> [shared] [group N]\|create <bytes> kv\|create zns\|delete <n> confirm\|attach <n>\|detach <n>` | `wp`: each namespace's write protection and the commands refused (feature `nswp`); namespace management (feature `nsmgmt`); `shared` creates a shareable namespace, `group` sets its ANA group; `kv` creates the key-value namespace (NSID 4, after `ns delete 4`) holding `<bytes>` of keys + values |
+| `ns wp`, `ns create <blocks> [shared] [group N]\|create <bytes> kv\|create zns [blocks]\|delete <n> confirm\|attach <n>\|detach <n>` | `wp`: each namespace's write protection and the commands refused (feature `nswp`); namespace management (feature `nsmgmt`); `shared` creates a shareable namespace, `group` sets its ANA group; `kv` creates a key-value namespace (at the lowest free pool NSID) holding `<bytes>` of keys + values; `zns` creates a zoned namespace of `[blocks]` (whole zones; default every zone) from the free zones |
 | `lba <nsid> <lba>` | where one logical block lives: the FTL lba, then die (and channel), block within the die, page within the block (plane with multi-plane), global block and physical page; then that flash block's valid pages, state and erase count; or "not mapped", and the uncorrectable mark |
 | `blocks [die]`, `blocks bad` | `bad`: the bad block list and spare; otherwise one line per die: `.` free, `O` open, `B` bad, a digit for a full block (valid pages in tenths: low digits are garbage-collection candidates) |
 | `crypto otp`, `crypto rot` | fuse array (lifecycle, config bits, region locks, ROTPK hash prefixes, security version) and the root-of-trust boot record and counters (features `otp`, `rot`) |

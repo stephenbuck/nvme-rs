@@ -202,8 +202,8 @@ fn create_validation() {
         } else {
             assert_eq!(kv, Err(NvmeStatus::INVALID_IO_COMMAND_SET));
         }
-        let zns_there = if cfg!(feature = "zns") { NvmeStatus::NS_ID_UNAVAILABLE } else { NvmeStatus::INVALID_IO_COMMAND_SET };
-        assert_eq!(e(ssd.ns_create_raw(&mk(&|_| {}), CSI_ZNS).await), zns_there, "there is one zoned namespace, and it exists");
+        let zns_there = if cfg!(feature = "zns") { NvmeStatus::INVALID_FIELD } else { NvmeStatus::INVALID_IO_COMMAND_SET };
+        assert_eq!(e(ssd.ns_create_raw(&mk(&|_| {}), CSI_ZNS).await), zns_there, "a zoned namespace is whole zones");
         assert_eq!(e(ssd.ns_create_raw(&build_ns_create_data(LOGICAL_BLOCKS as u64 + 1, LOGICAL_BLOCKS as u64 + 1), 0).await), NvmeStatus::NS_INSUFFICIENT_CAPACITY);
         // a specific NSID in a Create is not accepted
         let buf = ssd.admin_host_buf();
@@ -908,14 +908,22 @@ fn the_zoned_compute_and_memory_namespaces_can_be_deleted_and_created_again() {
         assert_eq!(ssd.ns_delete(NSID_SLM).await, Err(NvmeStatus::INVALID_FIELD));
         assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![1, 2, 3, 4]);
         assert_eq!(ssd.changed_ns_list(false).await.unwrap(), Vec::<u32>::new());
-        // created again with their command sets: whole size only, one of each
-        assert_eq!(ssd.ns_create_raw(&create_data(NSZE_BLOCKS / 2), CSI_ZNS).await, Err(NvmeStatus::INVALID_FIELD), "part of the zones");
+        // created again with their command sets: zoned ones of whole zones, as many as the zones hold
+        assert_eq!(ssd.ns_create_raw(&create_data(ZNS_ZONE_SIZE + 1), CSI_ZNS).await, Err(NvmeStatus::INVALID_FIELD), "part of a zone");
+        if ZNS_ZONES >= 2 {
+            let half = (ZNS_ZONES as u64 / 2) * ZNS_ZONE_SIZE;
+            let a = ssd.ns_create_raw(&create_data(half), CSI_ZNS).await.unwrap();
+            let b = ssd.ns_create_raw(&create_data(NSZE_BLOCKS - half), CSI_ZNS).await.unwrap();
+            assert_eq!(ssd.ns_create_raw(&create_data(ZNS_ZONE_SIZE), CSI_ZNS).await, Err(NvmeStatus::NS_INSUFFICIENT_CAPACITY), "every zone is taken");
+            ssd.ns_delete(b).await.unwrap();
+            ssd.ns_delete(a).await.unwrap();
+        }
         assert_eq!(ssd.ns_create_raw(&create_data(NSZE_BLOCKS + 1), CSI_ZNS).await, Err(NvmeStatus::NS_INSUFFICIENT_CAPACITY));
         let mut f = create_data(NSZE_BLOCKS);
         f[26] = 1;
         assert_eq!(ssd.ns_create_raw(&f, CSI_ZNS).await, Err(NvmeStatus::INVALID_FORMAT));
         assert_eq!(ssd.ns_create_raw(&create_data(NSZE_BLOCKS), CSI_ZNS).await, Ok(common::ZNS_NSID));
-        assert_eq!(ssd.ns_create_raw(&create_data(NSZE_BLOCKS), CSI_ZNS).await, Err(NvmeStatus::NS_ID_UNAVAILABLE), "one zoned namespace");
+        assert_eq!(ssd.ns_create_raw(&create_data(NSZE_BLOCKS), CSI_ZNS).await, Err(NvmeStatus::NS_INSUFFICIENT_CAPACITY), "every zone is taken");
         assert_eq!(ssd.ns_create_raw(&create_data(ssd.slm_size()), CSI_SLM).await, Err(NvmeStatus::INVALID_FIELD));
         assert_eq!(ssd.ns_create_raw(&create_data(1), CSI_COMPUTE).await, Err(NvmeStatus::INVALID_FIELD));
         assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![1, 2, 3, 4, 5]);
@@ -1006,7 +1014,7 @@ fn the_factory_has_no_key_value_or_zoned_namespace() {
         {
             let s = ssd.shell_exec("ns create zns").await;
             assert!(s.contains(&format!("created zoned namespace {NS_DYN_FIRST} ({} blocks)\n", nvme_rs::zns::NSZE_BLOCKS)), "{s}");
-            assert!(ssd.shell_exec("ns create zns").await.contains("create failed: Namespace Identifier Unavailable"), "one zoned namespace");
+            assert!(ssd.shell_exec("ns create zns").await.contains("create failed: Namespace Insufficient Capacity"), "every zone is taken");
             ssd.ns_delete(NS_DYN_FIRST).await.unwrap();
         }
         // NSID 1 and every pool NSID
@@ -1034,5 +1042,33 @@ fn the_key_value_and_zoned_namespaces_never_take_nsid_1() {
         assert!(ssd.ns_create_zns().await.is_ok_and(|n| n >= NS_DYN_FIRST));
         assert_eq!(ssd.ns_create(8).await, Ok(1));
         assert_eq!(ssd.ns_kind(1), Some(NsKind::Nvm));
+    });
+}
+
+/// The shell with several zoned and key-value namespaces: `ns create zns <blocks>` takes part of the zones, `zones` says which
+/// namespace holds which, and `kv use` picks the namespace the `kv` commands address.
+#[cfg(all(feature = "shell", feature = "zns", feature = "kv"))]
+#[test]
+fn the_shell_handles_several_zoned_and_key_value_namespaces() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        let two = 2 * ZNS_ZONE_SIZE;
+        let s = ssd.shell_exec(&format!("ns create zns {two}")).await;
+        assert!(s.contains(&format!("created zoned namespace {NS_DYN_FIRST} ({two} blocks)")), "{s}");
+        let s = ssd.shell_exec(&format!("ns create zns {two}")).await;
+        assert!(s.contains(&format!("created zoned namespace {} ({two} blocks)", NS_DYN_FIRST + 1)), "{s}");
+        assert!(ssd.shell_exec("ns create zns 1").await.contains("create failed: Invalid Field"), "whole zones");
+        let s = ssd.shell_exec("zones").await;
+        assert!(s.contains(&format!("nsid {NS_DYN_FIRST}: zones 0..2")) && s.contains(&format!("nsid {}: zones 2..4", NS_DYN_FIRST + 1)), "{s}");
+        let s = ssd.shell_exec("ns").await;
+        assert!(s.contains(&format!("nsid {}  zoned  gen 1  zones 2..4", NS_DYN_FIRST + 1)), "{s}");
+        // two key-value namespaces (small enough for a store they share)
+        let a = ssd.ns_create_kv(1000).await.unwrap();
+        let b = ssd.ns_create_kv(1000).await.unwrap();
+        assert!(ssd.shell_exec(&format!("kv use {b}")).await.contains(&format!("kv commands address namespace {b}")));
+        assert!(ssd.shell_exec("kv put k in-b").await.contains("stored"));
+        assert!(ssd.shell_exec(&format!("kv use {a}")).await.contains(&format!("namespace {a}")));
+        assert!(!ssd.shell_exec("kv get k").await.contains("in-b"), "a has none of b's keys");
+        assert!(ssd.shell_exec("kv use 1").await.contains("1 is no key-value namespace"));
     });
 }

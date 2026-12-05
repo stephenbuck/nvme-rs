@@ -183,13 +183,27 @@ impl Ssd {
         }
     }
 
-    /// Format NVM of the zoned namespace / Sanitize: every zone that is not Offline becomes Empty and its data is trimmed.
-    pub(crate) async fn zns_clear(&self) -> Result<(), NvmeStatus> {
+    /// Format NVM of zoned namespace `nsid` (FFFFFFFFh: every zone, Sanitize): each of its zones that is not Offline becomes Empty
+    /// and its data is trimmed.  An NSID with no zones has nothing to clear.
+    pub(crate) async fn zns_clear(&self, nsid: u32) -> Result<(), NvmeStatus> {
+        let zones = if nsid == NSID_ALL {
+            0..ZNS_ZONES
+        } else {
+            match self.ns.zones_of(nsid) {
+                Some(r) => r.range(),
+                None => return Ok(()),
+            }
+        };
+        self.zns_clear_zones(zones).await
+    }
+
+    /// [`zns_clear`](Self::zns_clear) of the zone-table indices `zones` (a namespace being deleted is no longer in the table).
+    pub(crate) async fn zns_clear_zones(&self, zones: core::ops::Range<usize>) -> Result<(), NvmeStatus> {
         self.zns_mount().await;
         let zns = &self.nvme.zns;
         let _g = zns.store.lock.lock().await;
         let mut m = self.ftl.lock().await;
-        for z in 0..ZNS_ZONES {
+        for z in zones {
             let st = zns.zones.borrow()[z].state;
             if st != ZoneState::Offline {
                 self.zns_trim_zone(&mut m, z);

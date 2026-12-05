@@ -33,6 +33,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use crate::config::*;
+use crate::ns::ZoneRun;
 use crate::nvme::*;
 use crate::subsystem::MAX_CONTROLLERS;
 use crate::system::Ssd;
@@ -135,6 +136,8 @@ pub struct ZnsState {
     zrwa: RefCell<[Option<Zrwa>; ZNS_ZONES]>,
     /// Per controller: the zones whose descriptor changed without that controller's command causing it (Changed Zone List, log page BFh).
     zcl: [Cell<u64>; MAX_CONTROLLERS],
+    /// The zoned namespace the host helpers address (`zns_select`); `None` = the lowest-numbered one.
+    host_ns: Cell<Option<u32>>,
 }
 
 impl core::fmt::Debug for ZnsState {
@@ -180,6 +183,7 @@ impl ZnsState {
             host_buf: Cell::new(None),
             zrwa: RefCell::new(core::array::from_fn(|_| None)),
             zcl: core::array::from_fn(|_| Cell::new(0)),
+            host_ns: Cell::new(None),
         }
     }
 
@@ -218,23 +222,27 @@ impl ZnsState {
         data_lba(z, p)
     }
 
-    pub(crate) fn zcl_clear(&self, ix: usize) {
-        self.zcl[ix].set(0);
+    /// Forget the changed zones of the namespace with zones `r` for controller `ix`.
+    pub(crate) fn zcl_clear(&self, ix: usize, r: Option<ZoneRun>) {
+        let m = r.map_or(0, run_mask);
+        self.zcl[ix].set(self.zcl[ix].get() & !m);
     }
 
     /// The Changed Zone List log page for controller `ix`: bytes 1:0 the number of zone identifiers (FFFFh = more than fit, no list), bytes 7:2
     /// reserved, then the ZSLBAs (8 bytes each, at most 511), lowest zone first.  Reading does not clear it (`zcl_clear` does).
-    pub(crate) fn zcl_into(&self, ix: usize, out: &mut [u8]) -> usize {
+    /// Only the zones of the namespace with zones `r`, at their namespace-relative ZSLBAs.
+    pub(crate) fn zcl_into(&self, ix: usize, r: Option<ZoneRun>, out: &mut [u8]) -> usize {
         out[..4096].fill(0);
-        let m = self.zcl[ix].get();
+        let Some(r) = r else { return 4096 };
+        let m = self.zcl[ix].get() & run_mask(r);
         let n = m.count_ones() as usize;
         if n > 511 {
             out[..2].copy_from_slice(&0xFFFFu16.to_le_bytes());
             return 4096;
         }
         out[..2].copy_from_slice(&(n as u16).to_le_bytes());
-        for (k, z) in (0..ZNS_ZONES).filter(|z| m >> z & 1 != 0).enumerate() {
-            put_u64(out, 8 + k * 8, z as u64 * ZNS_ZONE_SIZE);
+        for (k, z) in r.range().filter(|z| m >> z & 1 != 0).enumerate() {
+            put_u64(out, 8 + k * 8, (z - r.first as usize) as u64 * ZNS_ZONE_SIZE);
         }
         4096
     }
@@ -249,10 +257,15 @@ impl ZnsState {
         self.store.mounted.get()
     }
 
-    /// Blocks written in all zones (NUSE).
-    pub fn blocks_written(&self) -> u64 {
-        self.zones.borrow().iter().map(|z| z.wp).sum()
+    /// Blocks written in the zones `r` (a namespace's NUSE).
+    pub fn blocks_written(&self, r: ZoneRun) -> u64 {
+        self.zones.borrow()[r.range()].iter().map(|z| z.wp).sum()
     }
+}
+
+/// The Changed Zone List bits of the zones `r`.
+fn run_mask(r: ZoneRun) -> u64 {
+    r.range().fold(0, |m, z| m | 1 << z)
 }
 
 /// Write block `p` of zone `z`: to the zone's die with the zone-to-die mapping, anywhere (striped) without it.
@@ -410,10 +423,10 @@ pub fn parse_zns_identify_controller(b: &[u8]) -> (u8, u32) {
 
 /// Identify Namespace (CNS 00h) of the zoned namespace: the NVM command set structure with the zoned size, capacity and
 /// usage, written into the zeroed page `b`.
-pub fn write_zns_nvm_identify(ver: NvmeVersion, nguid: &[u8], nuse: u64, b: &mut [u8]) {
+pub fn write_zns_nvm_identify(ver: NvmeVersion, nguid: &[u8], nuse: u64, zones: u32, b: &mut [u8]) {
     write_identify_ns(ver, LOGICAL_BLOCKS as u64, LOGICAL_BLOCKS as u64, nuse, nguid, true, b);
-    put_u64(b, 0, NSZE_BLOCKS);
-    put_u64(b, 8, ZNS_ZONES as u64 * ZNS_ZONE_CAP);
+    put_u64(b, 0, u64::from(zones) * ZNS_ZONE_SIZE);
+    put_u64(b, 8, u64::from(zones) * ZNS_ZONE_CAP);
     put_str(b, 104, 16, b"SSDEMU-NS5");
 }
 
@@ -573,18 +586,18 @@ use crate::controller::fw::{fail, IoRes};
 
 
 impl Ssd {
-    pub(crate) fn zns_identify_ns(&self, b: &mut [u8]) {
-        // its own NGUID; called for the zoned namespace only, so there is one
-        let Some(nsid) = self.ns.zns_nsid() else { return };
+    pub(crate) fn zns_identify_ns(&self, nsid: u32, b: &mut [u8]) {
+        let Some(r) = self.ns.zones_of(nsid) else { return };
         let name = crate::ns::ns_name(nsid, self.ns.gen_of(nsid));
-        write_zns_nvm_identify(self.nvme.version, &name, self.nvme.zns.blocks_written(), b);
+        write_zns_nvm_identify(self.nvme.version, &name, self.nvme.zns.blocks_written(r), r.count, b);
     }
 
-    /// Entry point for every command addressed to the zoned namespace.
+    /// Entry point for every command addressed to a zoned namespace: its LBAs and zone numbers are relative to its own zones.
     pub(crate) async fn do_zns(&self, id: usize, sqe: &Sqe) -> IoRes {
+        let Some(zr) = self.ns.zones_of(sqe.nsid) else { return fail(NvmeStatus::INVALID_NAMESPACE) };
         self.zns_mount().await; // normally done at start-up; a no-op then
         let before = self.nvme.zns.states();
-        let r = self.do_zns_cmd(id, sqe).await;
+        let r = self.do_zns_cmd(id, sqe, zr).await;
         self.zns_note(&before, Some(self.cix)); // the other controllers hear of the zones this command changed
         r
     }
@@ -608,31 +621,32 @@ impl Ssd {
         }
     }
 
-    async fn do_zns_cmd(&self, id: usize, sqe: &Sqe) -> IoRes {
+    async fn do_zns_cmd(&self, id: usize, sqe: &Sqe, r: ZoneRun) -> IoRes {
         match sqe.op {
             Op::Flush => (Status::Success, 0, 0),
-            Op::Read => self.fw_zns_read(id, sqe).await,
-            Op::Write => self.fw_zns_write(id, sqe, false).await,
-            Op::ZoneAppend => self.fw_zns_write(id, sqe, true).await,
-            Op::ZoneSend => self.fw_zns_send(sqe).await,
-            Op::ZoneRecv => self.fw_zns_recv(id, sqe).await,
+            Op::Read => self.fw_zns_read(id, sqe, r).await,
+            Op::Write => self.fw_zns_write(id, sqe, false, r).await,
+            Op::ZoneAppend => self.fw_zns_write(id, sqe, true, r).await,
+            Op::ZoneSend => self.fw_zns_send(sqe, r).await,
+            Op::ZoneRecv => self.fw_zns_recv(id, sqe, r).await,
             _ => fail(NvmeStatus::INVALID_OPCODE), // Dataset Management etc.
         }
     }
 
     #[allow(clippy::await_holding_refcell_ref)] // bounce page / zone table borrowed across flash awaits: the caller or this function holds `Store::lock`
-    async fn fw_zns_read(&self, id: usize, sqe: &Sqe) -> IoRes {
+    async fn fw_zns_read(&self, id: usize, sqe: &Sqe, r: ZoneRun) -> IoRes {
         let (slba, n) = (sqe.lba, u64::from(sqe.nblocks));
         if n == 0 || n > MAX_XFER_BLOCKS as u64 {
             return fail(NvmeStatus::INVALID_FIELD);
         }
-        if slba + n > NSZE_BLOCKS {
+        if slba + n > r.blocks() {
             return fail(NvmeStatus::LBA_OUT_OF_RANGE);
         }
         let (z0, z1) = ((slba / ZNS_ZONE_SIZE) as usize, ((slba + n - 1) / ZNS_ZONE_SIZE) as usize);
         if z0 != z1 {
             return fail(NvmeStatus::ZONE_BOUNDARY_ERROR); // OZCS.RAZB = 0
         }
+        let (z0, zslba) = (r.first as usize + z0, z0 as u64 * ZNS_ZONE_SIZE); // its index in the zone table, its first LBA
         {
             let zs = self.nvme.zns.zones.borrow();
             if zs[z0].state == ZoneState::Offline {
@@ -648,7 +662,7 @@ impl Ssd {
             let mut g = self.ftl.lock().await;
             let o = self.buf_off(id);
             for i in 0..n {
-                let p = slba + i - z0 as u64 * ZNS_ZONE_SIZE;
+                let p = slba + i - zslba;
                 let dst = o + i as usize * PAGE_SIZE;
                 if p < written {
                     let mut b = zns.store.bounce.borrow_mut();
@@ -682,7 +696,7 @@ impl Ssd {
     /// Write (at the write pointer) or Zone Append (anywhere in the zone: the
     /// controller picks the address and returns it in DW0-1).
     #[allow(clippy::await_holding_refcell_ref)] // bounce page / zone table borrowed across flash awaits: the caller or this function holds `Store::lock`
-    async fn fw_zns_write(&self, id: usize, sqe: &Sqe, append: bool) -> IoRes {
+    async fn fw_zns_write(&self, id: usize, sqe: &Sqe, append: bool, r: ZoneRun) -> IoRes {
         let c = &sqe.cdw;
         let (slba, n) = if append {
             (u64::from(c[10]) | (u64::from(c[11]) << 32), u64::from(c[12] & 0xFFFF) + 1)
@@ -693,7 +707,7 @@ impl Ssd {
         if n == 0 || n > max {
             return fail(NvmeStatus::INVALID_FIELD); // includes exceeding ZASL
         }
-        if slba >= NSZE_BLOCKS {
+        if slba >= r.blocks() {
             return fail(NvmeStatus::LBA_OUT_OF_RANGE);
         }
         let len = n as usize * PAGE_SIZE;
@@ -706,6 +720,7 @@ impl Ssd {
         let mut zs = zns.zones.borrow_mut();
         let z = (slba / ZNS_ZONE_SIZE) as usize;
         let zslba = z as u64 * ZNS_ZONE_SIZE;
+        let z = r.first as usize + z; // its index in the zone table
         if let Some(e) = state_error(zs[z].state) {
             return fail(e);
         }
@@ -715,7 +730,7 @@ impl Ssd {
             if append {
                 return fail(NvmeStatus::INVALID_FIELD); // Zone Append is not allowed in a zone with a ZRWA
             }
-            return self.zrwa_write(id, z, slba, n).await;
+            return self.zrwa_write(id, z, zslba, slba, n).await;
         }
         let at = if append {
             if slba != zslba {
@@ -735,7 +750,7 @@ impl Ssd {
             return fail(NvmeStatus::ZONE_BOUNDARY_ERROR);
         }
         if matches!(zs[z].state, ZoneState::Empty | ZoneState::Closed) {
-            if let Err(e) = acquire_open(&mut zs[..], z) {
+            if let Err(e) = acquire_open(&mut zs[r.range()], z - r.first as usize) {
                 return fail(e);
             }
             zs[z].state = ZoneState::ImpOpen;
@@ -782,9 +797,8 @@ impl Ssd {
 
     /// Write into the ZRWA of zone `z` (the store lock is held by the caller): blocks land in the RAM window; a write past the window flushes the oldest
     /// blocks to the flash first (implicit flush, in units of `ZNS_ZRWAFG`).
-    async fn zrwa_write(&self, id: usize, z: usize, slba: u64, n: u64) -> IoRes {
+    async fn zrwa_write(&self, id: usize, z: usize, zslba: u64, slba: u64, n: u64) -> IoRes {
         let zns = &self.nvme.zns;
-        let zslba = z as u64 * ZNS_ZONE_SIZE;
         let off = slba - zslba;
         if slba + n > zslba + ZNS_ZONE_SIZE || off + n > ZNS_ZONE_CAP {
             return fail(NvmeStatus::ZONE_BOUNDARY_ERROR);
@@ -863,7 +877,7 @@ impl Ssd {
     }
 
     /// Zone Management Send.
-    async fn fw_zns_send(&self, sqe: &Sqe) -> IoRes {
+    async fn fw_zns_send(&self, sqe: &Sqe, r: ZoneRun) -> IoRes {
         let c = &sqe.cdw;
         let slba = u64::from(c[10]) | (u64::from(c[11]) << 32);
         let zsa = (c[13] & 0xFF) as u8;
@@ -879,14 +893,14 @@ impl Ssd {
         let zns = &self.nvme.zns;
         let _w = zns.store.lock.lock().await;
         if !all {
-            if slba >= NSZE_BLOCKS {
+            if slba >= r.blocks() {
                 return fail(NvmeStatus::LBA_OUT_OF_RANGE);
             }
             if zsa != ZSA_FLUSH_ZRWA && slba % ZNS_ZONE_SIZE != 0 {
                 return fail(NvmeStatus::INVALID_FIELD);
             }
         }
-        let zone0 = (slba / ZNS_ZONE_SIZE) as usize;
+        let zone0 = r.first as usize + (slba.min(r.blocks()) / ZNS_ZONE_SIZE) as usize; // in the zone table (used without Select All only)
         // ---- ZRWA: explicit flush, allocate, and what happens to the window when its zone changes state
         if zsa == ZSA_FLUSH_ZRWA {
             // SLBA = the zone block that becomes the write pointer (assumed encoding)
@@ -897,7 +911,7 @@ impl Ssd {
             if !ok {
                 return fail(NvmeStatus::INVALID_ZONE_STATE_TRANSITION);
             }
-            let to = slba - zone0 as u64 * ZNS_ZONE_SIZE;
+            let to = slba % ZNS_ZONE_SIZE;
             if to <= wp || to - wp > ZNS_ZRWAS || to > ZNS_ZONE_CAP || (!(to - wp).is_multiple_of(ZNS_ZRWAFG) && to != ZNS_ZONE_CAP) {
                 return fail(NvmeStatus::INVALID_FIELD);
             }
@@ -910,7 +924,7 @@ impl Ssd {
             let (st, have, n) = {
                 let zs = zns.zones.borrow();
                 let zr = zns.zrwa.borrow();
-                (zs[zone0].state, zr[zone0].is_some(), zr.iter().filter(|x| x.is_some()).count())
+                (zs[zone0].state, zr[zone0].is_some(), zr[r.range()].iter().filter(|x| x.is_some()).count())
             };
             if !matches!(st, ZoneState::Empty | ZoneState::Closed | ZoneState::ExpOpen) {
                 return fail(state_error(st).unwrap_or(NvmeStatus::INVALID_ZONE_STATE_TRANSITION));
@@ -923,7 +937,7 @@ impl Ssd {
             }
         }
         if matches!(zsa, ZSA_CLOSE | ZSA_FINISH | ZSA_RESET | ZSA_OFFLINE) {
-            for zz in 0..ZNS_ZONES {
+            for zz in r.range() {
                 if (!all && zz != zone0) || zns.zrwa.borrow()[zz].is_none() {
                     continue;
                 }
@@ -944,28 +958,29 @@ impl Ssd {
                 }
             }
         }
-        let mut erase = 0u32; // zones to trim (bit per zone)
+        let mut erase = 0u64; // zones to trim (bit per zone)
         {
             let mut zs = zns.zones.borrow_mut();
+            let first = r.first as usize;
             if all {
-                for z in 0..ZNS_ZONES {
+                for z in r.range() {
                     if select_all_eligible(zsa, zs[z].state) {
-                        match zone_action(&mut zs[..], z, zsa) {
-                            Ok(e) => erase |= u32::from(e) << z,
+                        match zone_action(&mut zs[r.range()], z - first, zsa) {
+                            Ok(e) => erase |= u64::from(e) << z,
                             Err(e) => return fail(e),
                         }
                     }
                 }
             } else {
-                if slba >= NSZE_BLOCKS {
+                if slba >= r.blocks() {
                     return fail(NvmeStatus::LBA_OUT_OF_RANGE);
                 }
                 if slba % ZNS_ZONE_SIZE != 0 {
                     return fail(NvmeStatus::INVALID_FIELD); // SLBA must be a zone start
                 }
-                let z = (slba / ZNS_ZONE_SIZE) as usize;
-                match zone_action(&mut zs[..], z, zsa) {
-                    Ok(e) => erase |= u32::from(e) << z,
+                let z = first + (slba / ZNS_ZONE_SIZE) as usize;
+                match zone_action(&mut zs[r.range()], z - first, zsa) {
+                    Ok(e) => erase |= u64::from(e) << z,
                     Err(e) => return fail(e),
                 }
                 if zrwaa && zsa == ZSA_OPEN {
@@ -996,7 +1011,7 @@ impl Ssd {
     }
 
     /// Zone Management Receive: Report Zones.
-    async fn fw_zns_recv(&self, id: usize, sqe: &Sqe) -> IoRes {
+    async fn fw_zns_recv(&self, id: usize, sqe: &Sqe, r: ZoneRun) -> IoRes {
         let c = &sqe.cdw;
         let slba = u64::from(c[10]) | (u64::from(c[11]) << 32);
         let bytes = ((u64::from(c[12]) + 1) * 4).min(SLM_MAX_XFER as u64) as usize;
@@ -1009,13 +1024,14 @@ impl Ssd {
         if zras > ZRAS_OFFLINE && zras != ZRAS_ATTRIBUTES {
             return fail(NvmeStatus::INVALID_FIELD);
         }
-        if slba >= NSZE_BLOCKS {
+        if slba >= r.blocks() {
             return fail(NvmeStatus::LBA_OUT_OF_RANGE);
         }
-        let first = (slba / ZNS_ZONE_SIZE) as usize;
+        let first = (slba / ZNS_ZONE_SIZE) as usize; // the namespace's own zone numbers from here on
         // the report is built in place in the worker's staging buffer: header, then one 64 byte descriptor per zone
         let dlen = {
-            let zs = self.nvme.zns.zones.borrow();
+            let all_zones = self.nvme.zns.zones.borrow();
+            let zs = &all_zones[r.range()];
             let matching = |(_, z): &(usize, &Zone)| filter_matches(zras, z.state);
             let total = zs.iter().enumerate().skip(first).filter(matching).count();
             let fit = bytes.saturating_sub(64) / 64;
@@ -1032,7 +1048,7 @@ impl Ssd {
             out[..hn].copy_from_slice(&head[..hn]);
             let zr = self.nvme.zns.zrwa.borrow();
             for (k, (i, z)) in zs.iter().enumerate().skip(first).filter(matching).take(n).enumerate() {
-                let v = z.state == ZoneState::ExpOpen && zr[i].is_some();
+                let v = z.state == ZoneState::ExpOpen && zr[r.first as usize + i].is_some();
                 out[64 + 64 * k..128 + 64 * k].copy_from_slice(&desc_bytes(&zone_desc(z, i, v)));
             }
             len
@@ -1060,9 +1076,35 @@ impl Ssd {
         }
     }
 
-    /// NSID of the zoned namespace, or Invalid Namespace when there is none (the host helpers send nothing then).
+    /// The zoned namespace the host helpers address: the one `zns_select` chose, else the lowest-numbered one; Invalid Namespace
+    /// when there is none (the host helpers send nothing then).
     fn zns_ns(&self) -> Result<u32, NvmeStatus> {
-        self.zns_nsid().ok_or(NvmeStatus::INVALID_NAMESPACE)
+        self.nvme.zns.host_ns.get().or_else(|| self.zns_nsid()).ok_or(NvmeStatus::INVALID_NAMESPACE)
+    }
+
+    /// The Changed Zone List (log page BFh) of the zoned namespace the helpers address: its ZSLBAs, lowest first.  Without `rae`
+    /// reading it empties it.
+    ///
+    /// # Errors
+    ///
+    /// Invalid Namespace when there is no zoned namespace; the command's status.
+    #[cfg(feature = "host")]
+    pub async fn zns_changed_zones(&self, rae: bool) -> Result<Vec<u64>, NvmeStatus> {
+        let nsid = self.zns_ns()?;
+        let buf = self.admin_buf();
+        self.host_fill(buf, 4096, 0);
+        let c = self.admin(AdminCmd::get_log_page(LID_CHANGED_ZONE_LIST, nsid, buf, 4096, rae, 0)).await;
+        if !c.status.is_success() {
+            return Err(c.status);
+        }
+        let log = self.host_copy_out(buf, 4096);
+        let n = usize::from(get_u16(&log, 0));
+        Ok((0..n).map(|i| get_u64(&log, 8 + 8 * i)).collect())
+    }
+
+    /// Address the host helpers (`zns_write`, `zns_report`, ...) to zoned namespace `nsid`; `None` = the lowest-numbered one.
+    pub fn zns_select(&self, nsid: Option<u32>) {
+        self.nvme.zns.host_ns.set(nsid);
     }
 
     /// Raw command to the zoned namespace with LBA / block count (Read, Write) or dwords (zone commands).

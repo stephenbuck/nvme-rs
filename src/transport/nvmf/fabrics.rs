@@ -236,7 +236,7 @@ impl Ssd {
                     return (NvmeStatus::SGL_DATA_LENGTH_INVALID, 0, 0);
                 }
                 // the zoned namespace is served by the zoned command set, one Trim per range; everything else is one Dsm command
-                if cfg!(feature = "zns") && self.zns_nsid() == Some(nsid) {
+                if cfg!(feature = "zns") && self.zns_active(nsid) {
                     if cdw[11] & 4 != 0 {
                         let d = self.host_copy_out(bounce, dlen);
                         for r in d.as_chunks::<16>().0.iter() {

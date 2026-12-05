@@ -1444,7 +1444,7 @@ impl Ssd {
                         let _ = self.kv_clear(nsid).await;
                     }
                     Some(NsKind::Zoned) => {
-                        let _ = self.zns_clear().await;
+                        let _ = self.zns_clear(nsid).await;
                     }
                     _ => {}
                 }

@@ -10,10 +10,21 @@ offsets were cross-checked against my memory of the Linux kernel's layout rather
 `build_zone_report` / `build_zns_identify_*` against the spec before relying on them.
 
 ## Namespace
-One zoned namespace at most, CSI 02h.  A new drive has none: Namespace Management creates it (CSI 02h in CDW11, NSZE = the whole
-zoned area, `zns::NSZE_BLOCKS`, NCAP 0 or equal, FLBAS / DPS / NMIC 0) at the lowest free pool NSID (4..=16), active at once, and deletes it;
-host `ns_create_zns()`, shell `ns create zns`.  16 zones x 64 blocks, zone capacity 56 (so the capacity is smaller than the size), all zones
-"sequential write required". Max active 6, max open 4 (reported 0's based in MAR / MOR). ZASL = 3 (Zone Append
+Zoned namespaces, CSI 02h, as many as the zones hold.  A new drive has none: Namespace Management creates one (CSI 02h in CDW11, NSZE =
+a whole number of zones, at most the whole zoned area `zns::NSZE_BLOCKS`, NCAP 0 or equal, FLBAS / DPS / NMIC 0) at the lowest free pool
+NSID (4..=16), active at once, and deletes it.  It takes one contiguous run of the zones no other zoned namespace holds (NSZE not whole
+zones: Invalid Field; no free run that long: Namespace Insufficient Capacity); host `ns_create_zns()` (every zone) /
+`ns_create_zns_blocks(n)`, shell `ns create zns [blocks]`.
+
+Each zoned namespace sees only its own zones, numbered from 0, with LBAs from 0 up to its NSZE: Read / Write / Zone Append, Report
+Zones, Identify (NSZE, NCAP, NUSE) and the Changed Zone List (log BFh, read with the namespace's NSID; another NSID reads an empty
+list) are relative to it.  The open, active and ZRWA limits count its own zones only, Select All acts on its own zones, Format NVM of
+its NSID resets its own zones (Sanitize and Format of FFFFFFFFh: every zone), and deleting it empties its zones for the next
+namespace that takes them.  The zone table on the flash is one for all of them.  Host helpers address the namespace `zns_select`
+chose (default: the lowest-numbered); `zns_changed_zones` reads its Changed Zone List.
+
+The zone area: 16 zones x 64 blocks, zone capacity 56 (so the capacity is smaller than the size), all zones
+"sequential write required". Max active 6, max open 4 per namespace (reported 0's based in MAR / MOR). ZASL = 3 (Zone Append
 at most 8 blocks); normal Write at most 16 blocks. Data is RAM-backed (4 MiB); no time is modelled.
 
 | Command | Opcode | Notes |

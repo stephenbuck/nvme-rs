@@ -7,7 +7,8 @@ Code: `src/cmdset/kv/real.rs` (the commands), `backend.rs` (the backend trait an
 with `NvmeVersion::V1_4` there is no key-value namespace and KV opcodes are Invalid Opcode.
 
 ## What exists
-One key-value namespace at most, CSI 01h, at the NSID Namespace Management gave it (none on a new drive); Identify Namespace (CNS 05h/CSI 01h) with one KV format
+Key-value namespaces, CSI 01h, each at the NSID Namespace Management gave it (none on a new drive), each with its own keys,
+capacity and EDNEK; Identify Namespace (CNS 05h/CSI 01h) with one KV format
 (max key length, max value length and max keys = the backend's `KV_LIMITS`, see below), NSZE = the capacity in bytes of keys + values
 as created (`KV_CAPACITY`, 1 MiB, is what the tests and `nvmf-server` use), NUSE = bytes in use, NOVG = 4 KiB, NGUID
 `SSDEMU-<nsid>.<gen>` (a new one for each create).
@@ -40,15 +41,19 @@ cannot have.
 
 **The log on the drive's NAND (`kv-nand`).**  The keys live where a real drive would keep them: on its flash, in `KV_LOG_PAGES` hidden
 LBAs of the FTL (`KV_LBA_BASE..`, after the host-visible blocks and before the zoned namespace's; no host command reaches them, and Format
-NVM of the block namespace leaves them alone).  RAM holds only an index (key, value length, where the value is), `KV_NAND_MAX_KEYS` slots
-(1024; 256 / 64 for `size-psram` / `size-tiny`).  Every Store, Delete and EDNEK change appends a record (`tag, klen, vlen, key, value`)
+NVM of the block namespace leaves them alone).  Every key-value namespace keeps its keys in this one log: each record carries the
+namespace's tag (its NSID and generation).  RAM holds only an index (namespace, key, value length, where the value is),
+`KV_NAND_MAX_KEYS` slots for all of them (1024; 256 / 64 for `size-psram` / `size-tiny`).  Every Store, Delete and EDNEK change appends a
+record (`type, klen, vlen, namespace tag, key, value`)
 and completes when the page holding its end is programmed; a Retrieve reads the value from the log pages.  The pages are a ring, each
-with a header (magic, CRC-32C, sequence, the oldest page to replay, the snapshot being written, bytes used, the namespace generation).
-When the ring is nearly full the live keys are written again as a snapshot on fresh pages, committed by its last page, and the old pages
-are trimmed; Format / Sanitize write an empty one.  At power-up the newest valid page of the namespace's generation is found and the log
-replayed from its snapshot: a record cut short by a power loss is dropped, a snapshot never committed is ignored, and pages of a deleted
-namespace's generation are never read back.  Limits: keys of 1-16 bytes, values to `KV_MAX_VALUE`, and a namespace of at most
-`KV_CAPACITY` bytes (the ring is sized for a snapshot of that much, so `KV_CAPACITY_MAX` = `KV_CAPACITY` with this backend).  The
+with a header (magic, CRC-32C, sequence, the oldest page to replay, the snapshot being written, bytes used).  Creating a namespace
+appends a DROP of its tag (whatever an earlier namespace of that tag left) and its settings.
+When the ring is nearly full each namespace's settings and live keys are written again as a snapshot on fresh pages, committed by its last page, and the old pages
+are trimmed; Format / Sanitize / Delete of a namespace write one without its keys.  At power-up the newest valid page is found and
+the log replayed from its snapshot: a record cut short by a power loss is dropped, a snapshot never committed is ignored, and the
+records of a namespace the table no longer holds (deleted, or created anew) are not served and are left out of the next snapshot.
+Limits: keys of 1-16 bytes, values to `KV_MAX_VALUE`, and all the namespaces together at most `KV_CAPACITY` bytes (the ring is sized
+for a snapshot of that much, so `KV_CAPACITY_MAX` = `KV_CAPACITY` with this backend, and a create past the total is refused).  The
 shell's `kv` shows the ring and what the last mount found.  Tests: `tests/kv_persist_tests.rs` (the cut sweeps count flash operations).
 
 ## Standalone key-value server
@@ -66,11 +71,13 @@ shell's `kv` shows the ring and what the last mount found.  Tests: `tests/kv_per
 The server prints its backend at start.  The console has no authentication: keep it on loopback.
 
 ## Namespace Management
-A new drive has no key-value namespace.  Namespace Management creates one (at most one) at the lowest free pool NSID (4..=16;
+A new drive has no key-value namespace.  Namespace Management creates one (or more) at the lowest free pool NSID (4..=16;
 NSID 1 is only ever an NVM namespace) and deletes it (on its own, or with NSID FFFFFFFFh): Create with CSI 01h in CDW11, NSZE of the create data = the capacity in bytes of keys + values (NCAP 0 or equal, FLBAS / DPS /
 NMIC 0), at most `KV_CAPACITY_MAX` (64 MiB; else NS Insufficient Capacity).  It takes no LBAs (the backend holds the data) and is
-active as soon as it exists (no Namespace Attachment).  Create while it exists is NS ID Unavailable.  A new namespace starts empty with
-EDNEK 0 (each creation is a new generation: a new redb database).  Its NSID, capacity and generation are in the namespace table, which
+active as soon as it exists (no Namespace Attachment).  With the NAND log, which every key-value namespace shares, a
+create that would take their capacities together past `KV_CAPACITY` is NS Insufficient Capacity.  A new namespace starts empty with
+EDNEK 0 (each creation is a new generation: a new redb database, or a new record tag in the NAND log).  Host helpers address the
+namespace `kv_select` chose (default: the lowest-numbered); shell `kv use <nsid>`.  Its NSID, capacity and generation are in the namespace table, which
 NOR keeps; a table record of an older format is not read (the drive starts from the factory table).  Shell: `ns create <bytes> kv`.
 With the `kv-stub` backend the create succeeds and the namespace answers Namespace Not Ready.
 
@@ -110,7 +117,7 @@ List), RESCAP in Identify byte 27.  The KV Identify Controller (CNS 06h, CSI 01h
 
 ## Not implemented
 Format In Progress as a visible status (Format holds
-off I/O instead), more than one key-value namespace, attaching / detaching it,
+off I/O instead), attaching / detaching it,
 multiple KV formats, SGL/PRP lists, fused operations, ANA / endurance groups.
 
 ## Limits

@@ -411,10 +411,7 @@ fn zone_changes_made_through_one_controller_are_noticed_by_the_other() {
         a.zns_open(2 * ZNS_ZONE_SIZE).await.unwrap();
         let c = b.admin_wait(pb).await;
         assert_eq!((c.dw0 & 0xFF, c.dw0 >> 8 & 0xFF, c.dw0 >> 16 & 0xFF), (AET_NOTICE as u32, AEI_NOTICE_ZONE_CHANGED as u32, LID_CHANGED_ZONE_LIST as u32));
-        let lb = b.get_log_page(LID_CHANGED_ZONE_LIST, 4096, false).await.unwrap();
-        assert_eq!(u16::from_le_bytes([lb[0], lb[1]]), 1);
-        assert_eq!(u64::from_le_bytes(lb[8..16].try_into().unwrap()), 2 * ZNS_ZONE_SIZE);
-        let la = a.get_log_page(LID_CHANGED_ZONE_LIST, 4096, false).await.unwrap();
-        assert_eq!(u16::from_le_bytes([la[0], la[1]]), 0, "the controller that did it is not told");
+        assert_eq!(b.zns_changed_zones(false).await.unwrap(), vec![2 * ZNS_ZONE_SIZE]);
+        assert_eq!(a.zns_changed_zones(false).await.unwrap(), Vec::<u64>::new(), "the controller that did it is not told");
     });
 }

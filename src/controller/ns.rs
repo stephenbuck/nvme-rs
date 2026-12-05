@@ -230,6 +230,19 @@ pub struct ZoneRun {
     pub count: u32,
 }
 
+impl ZoneRun {
+    /// Its zones' indices in the zone table.
+    #[must_use]
+    pub fn range(&self) -> core::ops::Range<usize> {
+        self.first as usize..(self.first + self.count) as usize
+    }
+    /// Its size in logical blocks (NSZE).
+    #[must_use]
+    pub fn blocks(&self) -> u64 {
+        u64::from(self.count) * crate::config::ZNS_ZONE_SIZE
+    }
+}
+
 impl Slot {
     const fn kind(self) -> NsKind {
         match self {
@@ -856,7 +869,7 @@ impl Ssd {
                         self.ns_identify_nvm(&e, b);
                         Ok(())
                     }
-                    (None, Some(k)) => self.other_ns_identify(k, b),
+                    (None, Some(k)) => self.other_ns_identify(cmd.nsid, k, b),
                     (None, None) if ns_managed(cmd.nsid) => Ok(()), // not allocated: zero filled
                     (None, None) => Err(NvmeStatus::INVALID_NAMESPACE),
                 }
@@ -899,9 +912,9 @@ impl Ssd {
     }
 
     /// Identify (CNS 11h) of an allocated namespace that is not NVM.
-    fn other_ns_identify(&self, k: NsKind, b: &mut [u8]) -> Result<(), NvmeStatus> {
+    fn other_ns_identify(&self, nsid: u32, k: NsKind, b: &mut [u8]) -> Result<(), NvmeStatus> {
         if k == NsKind::Zoned {
-            self.zns_identify_ns(b);
+            self.zns_identify_ns(nsid, b);
         }
         Ok(()) // the others have no NVM structure to show
     }
@@ -1111,29 +1124,31 @@ impl Ssd {
         self.pool_create_done(nsid).await
     }
 
-    /// Create the zoned namespace (there is one: the zone area is compiled in) at the lowest free pool NSID, empty, active at once (no
-    /// attachment).  NSZE must be the whole zoned area.
+    /// Create a zoned namespace at the lowest free pool NSID, empty, active at once (no attachment).  NSZE is a whole number of zones,
+    /// taken as one contiguous run from the zones no other zoned namespace holds.
     async fn ns_create_zns_cmd(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {
-        let nsze = match self.pool_create_nsze(cmd, self.ns.zns_nsid().is_some()).await {
+        let nsze = match self.pool_create_nsze(cmd, false).await {
             Ok(n) => n,
             Err(s) => return (s, 0),
         };
-        let want = crate::zns::NSZE_BLOCKS;
-        if nsze > want {
+        if nsze > crate::zns::NSZE_BLOCKS {
             return (NvmeStatus::NS_INSUFFICIENT_CAPACITY, 0);
         }
-        if nsze != want {
-            return (NvmeStatus::INVALID_FIELD, 0); // the whole of it (no smaller ones)
+        if !nsze.is_multiple_of(ZNS_ZONE_SIZE) {
+            return (NvmeStatus::INVALID_FIELD, 0); // whole zones only
         }
+        let Some(run) = self.ns.t.borrow().free_zones((nsze / ZNS_ZONE_SIZE) as u32, ZNS_ZONES as u32) else {
+            return (NvmeStatus::NS_INSUFFICIENT_CAPACITY, 0); // no free run that long
+        };
         let Some(nsid) = self.ns.free_pool_nsid() else {
             return (NvmeStatus::NS_ID_UNAVAILABLE, 0);
         };
-        // it starts empty (deleting it emptied it already; a power cut in between may not have)
-        if let Err(s) = self.zns_clear().await {
+        // it starts empty (deleting the namespace that held these zones emptied them already; a power cut in between may not have)
+        if let Err(s) = self.zns_clear_zones(run.range()).await {
             return (s, 0);
         }
         self.ns.gens.borrow_mut()[gen_idx(nsid)] += 1;
-        self.ns.t.borrow_mut().set_zns(nsid, ZoneRun { first: 0, count: ZNS_ZONES as u32 });
+        self.ns.t.borrow_mut().set_zns(nsid, run);
         self.pool_create_done(nsid).await
     }
 
@@ -1148,8 +1163,8 @@ impl Ssd {
         let snap = self.ns.list();
         // (the ones this build serves: a namespace of a compiled-out command set is not active, as for I/O)
         let kv: Vec<u32> = snap.kvs().map(|k| k.nsid).filter(|&n| (all || n == cmd.nsid) && self.kv_active(n)).collect();
-        let zns: Vec<u32> = snap.zoned().map(|(n, _)| n).filter(|&n| (all || n == cmd.nsid) && self.zns_active(n)).collect();
-        let others = || kv.iter().chain(zns.iter()).copied();
+        let zns: Vec<(u32, ZoneRun)> = snap.zoned().filter(|&(n, _)| (all || n == cmd.nsid) && self.zns_active(n)).collect();
+        let others = || kv.iter().copied().chain(zns.iter().map(|z| z.0));
         let targets: NsTable = if all {
             snap
         } else if !kv.is_empty() || !zns.is_empty() {
@@ -1193,9 +1208,10 @@ impl Ssd {
             self.kv_stop(n).await; // its store forgets every key
         }
         let mut ext_status = NvmeStatus::SUCCESS;
-        if !zns.is_empty() {
-            if let Err(s) = self.zns_clear().await {
-                ext_status = s; // still deleted: it is created empty again in any case
+        for &(_, r) in &zns {
+            // its zones, by index: the namespace is no longer in the table
+            if let Err(s) = self.zns_clear_zones(r.range()).await {
+                ext_status = s; // still deleted: its zones are emptied again when a namespace takes them
             }
         }
         for (base, n) in removed() {
@@ -1360,8 +1376,17 @@ impl Ssd {
     /// The command's status: Namespace Identifier Unavailable when there is one already or no NSID is free, Invalid I/O Command Set
     /// when the zoned command set is not built in or not enabled.
     pub async fn ns_create_zns(&self) -> Result<u32, NvmeStatus> {
-        let n = crate::zns::NSZE_BLOCKS;
-        self.ns_create_raw(&build_ns_create_data(n, n), CSI_ZNS).await
+        self.ns_create_zns_blocks(crate::zns::NSZE_BLOCKS).await
+    }
+
+    /// Create a zoned namespace of `blocks` blocks (whole zones, from the zones no other zoned namespace holds).  Returns its NSID.
+    ///
+    /// # Errors
+    ///
+    /// The command's status: Invalid Field when `blocks` is not whole zones, Namespace Insufficient Capacity when no free run of zones
+    /// is that long, Namespace Identifier Unavailable when no NSID is free.
+    pub async fn ns_create_zns_blocks(&self, blocks: u64) -> Result<u32, NvmeStatus> {
+        self.ns_create_raw(&build_ns_create_data(blocks, blocks), CSI_ZNS).await
     }
 
     /// Create the key-value namespace with a capacity of `bytes` bytes of keys + values (its NSZE).  Returns its NSID.
@@ -1492,8 +1517,8 @@ impl Ssd {
         if let Some(k) = self.ns.kv() {
             let _ = writeln!(w, "nsid {}  key-value, {} bytes ({})  gen {}", k.nsid, k.cap, crate::kv::KV_BACKEND, self.ns.gen_of(k.nsid));
         }
-        if let Some(z) = self.ns.zns_nsid() {
-            let _ = writeln!(w, "nsid {z}  zoned  gen {}", self.ns.gen_of(z));
+        for (z, r) in self.ns.t.borrow().zoned() {
+            let _ = writeln!(w, "nsid {z}  zoned  gen {}  zones {}..{}", self.ns.gen_of(z), r.first, r.first + r.count);
         }
         let (free, hole) = self.ns.free();
         let _ = writeln!(w, "free {free} blocks, largest hole {hole}");

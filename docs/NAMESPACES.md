@@ -19,16 +19,18 @@ namespaces**, one of each at most, which take an NSID from the same pool.  The c
 and from the namespace table having to be one NOR record (`VAL_MAX`, 640 bytes).
 
 The key-value and zoned namespaces take a pool NSID like an NVM namespace, but their resources (the KV store, the zones) are compiled
-in, so there is at most one of each:
+in; there may be several of each, as long as those resources hold them:
 - **Create** with CSI 01h (KV) or 02h (zoned) takes the lowest free pool NSID (never NSID 1, which is only ever an NVM namespace), starts it empty with a new NGUID (its
   generation counter goes up) and makes it active at once: these namespaces are not attached (Attach / Detach return Invalid Field).
-  Create while one exists returns Namespace Identifier Unavailable.  KV: NSZE = the capacity in bytes of keys + values, up to
-  `KV_CAPACITY_MAX`.  Zoned: NSZE must be the whole zoned area (`zns::NSZE_BLOCKS`); larger is Namespace Insufficient Capacity,
-  smaller is Invalid Field.  FLBAS must be 0, DPS and NMIC 0.
-- **Delete** empties it (KV: every key; zoned: every zone Empty), frees its NSID and reports it in the Changed Namespace List.
-- The table record holds their NSIDs (and the KV capacity).  A record of an older format is not read: the drive starts from the
-  factory table (NSID 1 only).  Host: `ns_create_kv`, `ns_create_zns`, `kv_nsid`, `zns_nsid`, `ns_kind`; shell: `ns create <bytes> kv`,
-  `ns create zns`.
+  KV: NSZE = the capacity in bytes of keys + values, up to `KV_CAPACITY_MAX`; on a backend whose store the namespaces share (the
+  NAND log) all of them together at most its total, else Namespace Insufficient Capacity.  Zoned: NSZE = a whole number of zones
+  (else Invalid Field), taken as one free contiguous run of zones (none that long, or more than the zoned area: Namespace
+  Insufficient Capacity).  FLBAS must be 0, DPS and NMIC 0.
+- **Delete** empties it (KV: its keys; zoned: its zones Empty), frees its NSID and reports it in the Changed Namespace List.  The
+  others keep their keys and zones.
+- The table record holds their NSIDs, the KV capacities and the zoned runs.  A record of an older format is not read: the drive starts from the
+  factory table (NSID 1 only).  Host: `ns_create_kv`, `ns_create_zns`, `ns_create_zns_blocks`, `kv_nsid` / `zns_nsid` (the
+  lowest-numbered), `kv_select` / `zns_select`, `ns_kind`; shell: `ns create <bytes> kv`, `ns create zns [blocks]`, `kv use <nsid>`.
 
 Creating with a CSI whose command set is not compiled in, or not enabled (CC.CSS, FID 19h), returns Invalid I/O Command Set.
 

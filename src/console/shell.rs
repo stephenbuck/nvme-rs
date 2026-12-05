@@ -2134,7 +2134,7 @@ impl Ssd {
     #[cfg(all(feature = "kv", feature = "host"))]
     async fn sh_kv_cmd(&self, a: &[&str], o: &mut ShellOut) {
         use crate::kv::{SO_ONLY_IF_EXISTS, SO_ONLY_IF_NEW};
-        const USAGE: &str = "usage: kv                              counters\n       kv put [-n|-e] <key> <text...>   store text (-n only if new, -e only if it exists)\n       kv putx [-n|-e] <key> <hex>      store bytes given in hex\n       kv putp <key> <byte|inc|rand> <len>  store a patterned value of len bytes\n       kv get <key>                     show a value\n       kv del <key>                     delete a key\n       kv exists <key>\n       kv list [-k] [prefix] [from <n>] keys and values (first 16 B) in order, -k keys only; from <n> pages\n       kv fill <n> [len]                keys k0000.. with an incrementing pattern\n       kv clear confirm                 delete every key\n       kv bench put|get|mix <secs> [len] [keys] [confirm]  timed Store / Retrieve of keys kvb00000.. (len 64, 256 keys;\n                                        mix: 70% get; put and mix change the store and need confirm)\nkey: up to 16 bytes of text, or 0x and hex digits\n";
+        const USAGE: &str = "usage: kv                              counters\n       kv put [-n|-e] <key> <text...>   store text (-n only if new, -e only if it exists)\n       kv putx [-n|-e] <key> <hex>      store bytes given in hex\n       kv putp <key> <byte|inc|rand> <len>  store a patterned value of len bytes\n       kv get <key>                     show a value\n       kv del <key>                     delete a key\n       kv exists <key>\n       kv list [-k] [prefix] [from <n>] keys and values (first 16 B) in order, -k keys only; from <n> pages\n       kv fill <n> [len]                keys k0000.. with an incrementing pattern\n       kv clear confirm                 delete every key\n       kv use <nsid>                    the key-value namespace these commands address\n       kv bench put|get|mix <secs> [len] [keys] [confirm]  timed Store / Retrieve of keys kvb00000.. (len 64, 256 keys;\n                                        mix: 70% get; put and mix change the store and need confirm)\nkey: up to 16 bytes of text, or 0x and hex digits\n";
         let mut kb = [0u8; KV_MAX_KEY_LEN];
         let (sub, mut rest) = (a[0], &a[1..]);
         let mut so = 0u32;
@@ -2146,6 +2146,13 @@ impl Ssd {
             }
         }
         match (sub, rest) {
+            ("use", [n]) => match num(n).map(|n| n as u32).filter(|&n| self.kv_ns_of(n).is_some()) {
+                Some(n) => {
+                    self.kv_select(Some(n));
+                    w!(o, "kv commands address namespace {n}\n");
+                }
+                None => w!(o, "{n} is no key-value namespace\n"),
+            },
             ("put", [k, text @ ..]) if !text.is_empty() => {
                 let Some(key) = Self::kv_key(k, &mut kb) else { return w!(o, "bad key (1..{} bytes)\n", crate::kv::KV_LIMITS.max_key_len) };
                 // the words rejoined with single spaces
@@ -2780,14 +2787,17 @@ impl Ssd {
     // ---- namespaces ----
 
     async fn sh_ns_manage(&self, a: &[&str], o: &mut ShellOut) {
-        let usage = "usage: ns | ns wp | ns create <blocks> [shared] [group N] | ns create <bytes> kv | ns create zns | ns delete <nsid> confirm | ns attach <nsid> | ns detach <nsid>\n";
+        let usage = "usage: ns | ns wp | ns create <blocks> [shared] [group N] | ns create <bytes> kv | ns create zns [blocks] | ns delete <nsid> confirm | ns attach <nsid> | ns detach <nsid>\n";
         let id = a.get(1).and_then(|s| num(s));
         match (a[0], id) {
-            // the zoned namespace: always the whole zoned area
-            ("create", None) if a.get(1) == Some(&"zns") => match self.ns_create_zns().await {
-                Ok(n) => w!(o, "created zoned namespace {n} ({} blocks)\n", crate::zns::NSZE_BLOCKS),
-                Err(s) => w!(o, "create failed: {s}\n"),
-            },
+            // a zoned namespace: whole zones (every zone when no size is given)
+            ("create", None) if a.get(1) == Some(&"zns") => {
+                let blocks = a.get(2).and_then(|s| num(s)).unwrap_or(crate::zns::NSZE_BLOCKS);
+                match self.ns_create_zns_blocks(blocks).await {
+                    Ok(n) => w!(o, "created zoned namespace {n} ({blocks} blocks)\n"),
+                    Err(s) => w!(o, "create failed: {s}\n"),
+                }
+            }
             ("create", Some(blocks)) if blocks > 0 => self.sh_ns_create_opts(blocks, &a[2..], o).await,
             ("delete", Some(n)) if a.get(2) == Some(&"confirm") => match self.ns_delete(n as u32).await {
                 Ok(()) => w!(o, "deleted namespace {n}\n"),
@@ -4837,6 +4847,9 @@ impl Ssd {
                 ZoneState::Full => 5,
                 ZoneState::Offline => 6,
             }] += 1;
+        }
+        for (nsid, r) in self.ns.list().zoned() {
+            w!(o, "nsid {nsid}: zones {}..{}\n", r.first, r.first + r.count);
         }
         w!(o, "{} zones of {} blocks: empty {}  open {} (implicit {} explicit {})  closed {}  full {}  read only {}  offline {}\n", z.len(), ZNS_ZONE_CAP, n[0], n[1] + n[2], n[1], n[2], n[3], n[5], n[4], n[6]);
         match a.first().copied() {

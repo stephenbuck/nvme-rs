@@ -1040,7 +1040,7 @@ impl Ssd {
                     },
                     // inactive but valid NSID: zero filled
                     None if ver >= NvmeVersion::V2_0 && ns_managed(cmd.nsid) && self.nsid_in_range(cmd.nsid) => {}
-                    Some(CSI_ZNS) => self.zns_identify_ns(b),
+                    Some(CSI_ZNS) => self.zns_identify_ns(cmd.nsid, b),
                     _ => return Err(NvmeStatus::INVALID_NAMESPACE),
                 }
             }
@@ -1118,7 +1118,7 @@ impl Ssd {
         if r.is_err() {
             return (NvmeStatus::DATA_TRANSFER_ERROR, 0);
         }
-        self.log_page_done(lid, rae);
+        self.log_page_done(lid, rae, cmd.nsid);
         (NvmeStatus::SUCCESS, 0)
     }
 
@@ -1175,7 +1175,7 @@ impl Ssd {
                     20
                 })
             }
-            LID_CHANGED_ZONE_LIST if cfg!(feature = "zns") && ver >= NvmeVersion::V2_0 => out(&mut |o| self.nvme.zns.zcl_into(self.cix, o)),
+            LID_CHANGED_ZONE_LIST if cfg!(feature = "zns") && ver >= NvmeVersion::V2_0 => out(&mut |o| self.nvme.zns.zcl_into(self.cix, self.ns.zones_of(cmd.nsid), o)),
             LID_FEATURE_EFFECTS if ver >= NvmeVersion::V2_0 => out(&mut |o| {
                 let n = write_feature_effects(ver, o);
                 self.vendor_overlay_features(&mut o[..n]);
@@ -1237,7 +1237,7 @@ impl Ssd {
     }
 
     /// What follows a successful Get Log Page: telemetry bookkeeping, emptying lists that are cleared by reading, re-arming events.
-    fn log_page_done(&self, lid: u8, rae: bool) {
+    fn log_page_done(&self, lid: u8, rae: bool, nsid: u32) {
         self.telemetry_read_done(lid, rae);
         if !rae && lid == LID_CHANGED_NS {
             self.sub.clear_changed(self.cix); // reading it empties the list
@@ -1246,7 +1246,7 @@ impl Ssd {
             self.sub.clear_alloc_changed(self.cix);
         }
         if !rae && lid == LID_CHANGED_ZONE_LIST {
-            self.nvme.zns.zcl_clear(self.cix);
+            self.nvme.zns.zcl_clear(self.cix, self.ns.zones_of(nsid));
         }
         if !rae {
             // Reading the log re-arms the associated event type.
@@ -1386,7 +1386,7 @@ impl Ssd {
                 Ok(())
             }
             (None, Some(NsKind::Kv)) => self.kv_clear(nsid).await,
-            (None, Some(NsKind::Zoned)) => self.zns_clear().await,
+            (None, Some(NsKind::Zoned)) => self.zns_clear(nsid).await,
             #[cfg(feature = "cs")]
             (None, Some(NsKind::Compute)) => {
                 self.nvme.cs.erase_programs();
@@ -2014,7 +2014,7 @@ impl Ssd {
                     self.nvme.format_busy_clear();
                     return (e, 0);
                 }
-            } else if let Err(e) = self.zns_clear().await {
+            } else if let Err(e) = self.zns_clear(cmd.nsid).await {
                 self.nvme.format_busy_clear();
                 return (e, 0);
             }
@@ -2040,7 +2040,7 @@ impl Ssd {
                 self.nvme.format_busy_clear();
                 return (e, 0);
             }
-            if let Err(e) = self.zns_clear().await {
+            if let Err(e) = self.zns_clear(NSID_ALL).await {
                 self.nvme.format_busy_clear();
                 return (e, 0);
             }
@@ -2085,7 +2085,7 @@ impl Ssd {
         let t = now_ns();
         self.fw.poison_clear();
         let _ = self.kv_clear(NSID_ALL).await; // the keys and zones go first, so the erase below takes their old pages with it
-        let _ = self.zns_clear().await;
+        let _ = self.zns_clear(NSID_ALL).await;
         #[cfg(feature = "crypto-erase")]
         if crypto {
             self.crypt_erase(|_| true); // every media key replaced: nothing written before can be decrypted
