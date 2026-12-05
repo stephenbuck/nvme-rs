@@ -847,10 +847,8 @@ impl KvBackend for NandKv {
 
     async fn mount(&self, ssd: &Ssd) {
         // ready when the namespaces the log serves are the ones the table holds
-        let same = |c: &Cfgs| {
-            let live: alloc::vec::Vec<u32> = ssd.kv_namespaces().map(KvNs::tag).collect();
-            c.n == live.len() && c.iter().all(|(t, _)| live.contains(&t))
-        };
+        // (no allocation: this runs before every command)
+        let same = |c: &Cfgs| c.n == ssd.kv_namespaces().count() && ssd.kv_namespaces().all(|n| c.get(n.tag()).is_some());
         if self.mounted.get() && same(&self.cfgs.borrow()) {
             return;
         }

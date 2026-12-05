@@ -329,7 +329,12 @@ impl Ssd {
 
     /// Every key-value namespace, in NSID order.
     pub fn kv_namespaces(&self) -> impl Iterator<Item = KvNs> + '_ {
-        self.ns.list().kvs().map(|k| KvNs { nsid: k.nsid, gen: self.ns.gen_of(k.nsid), cap: k.cap }).collect::<alloc::vec::Vec<_>>().into_iter()
+        // a fixed array, not a Vec: the NAND backend checks this before every command, which stays off the heap
+        let mut a = [None; crate::nvme::NS_DYN_COUNT as usize];
+        for (slot, k) in a.iter_mut().zip(self.ns.list().kvs()) {
+            *slot = Some(KvNs { nsid: k.nsid, gen: self.ns.gen_of(k.nsid), cap: k.cap });
+        }
+        a.into_iter().flatten()
     }
 
     /// Format NVM / Sanitize / cryptographic erase of key-value namespace `nsid` (every one, with `NSID_ALL`): delete every key.  An NSID
