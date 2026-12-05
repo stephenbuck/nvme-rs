@@ -28,6 +28,7 @@ pub mod nand;
 pub mod redb;
 
 use backend::{Backend, KvBackend, Stage};
+pub use backend::KvNs;
 
 #[cfg(feature = "host")]
 use alloc::vec::Vec;
@@ -40,6 +41,9 @@ use crate::types::*;
 
 /// The store behind the namespace (the shell's `kv`): the backend this build was made with.
 pub const KV_BACKEND: &str = <Backend as KvBackend>::NAME;
+/// Bytes of keys + values every key-value namespace together may hold, when the backend's store is shared (the NAND log); `None`: each
+/// namespace's store is its own.
+pub const KV_SHARED_CAP: Option<u64> = <Backend as KvBackend>::SHARED_CAP;
 pub use backend::KvLimits;
 
 /// The limits the namespace has: the backend's, within what a command can carry (`KV_MAX_KEY_LEN`, `KV_MAX_VALUE`).
@@ -64,10 +68,13 @@ pub struct KvPersist(<Backend as KvBackend>::Persist);
 pub struct KvState {
     /// The store.
     be: Backend,
-    /// Feature 20h bit 0: Error on Delete of Non-Existent Key.
-    ednek: Cell<bool>,
+    /// Feature 20h bit 0, per key-value namespace (`nsid - NS_DYN_FIRST`): Error on Delete of Non-Existent Key.
+    ednek: [Cell<bool>; NS_DYN_COUNT as usize],
     #[cfg_attr(not(feature = "host"), allow(dead_code))]
     host_buf: Cell<Option<u64>>,
+    /// The namespace the host helpers send to (`kv_select`; `None`: the lowest-numbered key-value namespace).
+    #[cfg_attr(not(feature = "host"), allow(dead_code))]
+    host_ns: Cell<Option<u32>>,
 }
 
 impl Default for KvState {
@@ -79,7 +86,7 @@ impl Default for KvState {
 impl KvState {
     #[must_use]
     pub fn new() -> Self {
-        KvState { be: Backend::new(), ednek: Cell::new(false), host_buf: Cell::new(None) }
+        KvState { be: Backend::new(), ednek: core::array::from_fn(|_| Cell::new(false)), host_buf: Cell::new(None), host_ns: Cell::new(None) }
     }
     // `Persist` is `()` for the backends that keep nothing outside the flash (nand, the stub): clippy's unit_arg then fires on generic code.
     #[allow(clippy::unit_arg)] // `Persist` is `()` for some backends: the call is the same for all
@@ -103,20 +110,28 @@ impl KvState {
     pub fn failed(&self) -> bool {
         self.be.failed()
     }
-    pub fn len(&self) -> usize {
-        self.be.len()
+    /// Keys namespace `nsid` holds.
+    pub fn len(&self, nsid: u32) -> usize {
+        self.be.len(nsid)
     }
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
+    pub fn is_empty(&self, nsid: u32) -> bool {
+        self.len(nsid) == 0
     }
-    pub fn bytes_used(&self) -> u64 {
-        self.be.bytes_used()
+    /// Bytes of keys + values namespace `nsid` holds (NUSE).
+    pub fn bytes_used(&self, nsid: u32) -> u64 {
+        self.be.bytes_used(nsid)
     }
-    pub fn ednek(&self) -> bool {
-        self.ednek.get()
+    /// EDNEK of key-value namespace `nsid` (false for any other NSID).
+    pub fn ednek(&self, nsid: u32) -> bool {
+        self.ednek_cell(nsid).is_some_and(Cell::get)
     }
-    pub fn set_ednek(&self, v: bool) {
-        self.ednek.set(v);
+    pub fn set_ednek(&self, nsid: u32, v: bool) {
+        if let Some(c) = self.ednek_cell(nsid) {
+            c.set(v);
+        }
+    }
+    fn ednek_cell(&self, nsid: u32) -> Option<&Cell<bool>> {
+        self.ednek.get(nsid.checked_sub(NS_DYN_FIRST)? as usize)
     }
 }
 
@@ -301,28 +316,55 @@ impl Ssd {
         self.nvme.kv.be.remount();
     }
 
-    /// Format NVM of the KV namespace / Sanitize: delete every key.
-    pub(crate) async fn kv_clear(&self) -> Result<(), NvmeStatus> {
+    /// Key-value namespace `nsid` as the stores know it (`None`: `nsid` is not one).
+    #[must_use]
+    pub fn kv_ns_of(&self, nsid: u32) -> Option<KvNs> {
+        self.ns.kv_of(nsid).map(|k| KvNs { nsid, gen: self.ns.gen_of(nsid), cap: k.cap })
+    }
+    /// Does a new key-value namespace of `cap` bytes fit the store, beside the ones there are?  (Only a store the namespaces share has a
+    /// total.)
+    pub(crate) fn kv_fits(&self, cap: u64) -> bool {
+        Backend::SHARED_CAP.is_none_or(|total| self.kv_namespaces().map(|n| n.cap).sum::<u64>() + cap <= total)
+    }
+
+    /// Every key-value namespace, in NSID order.
+    pub fn kv_namespaces(&self) -> impl Iterator<Item = KvNs> + '_ {
+        self.ns.list().kvs().map(|k| KvNs { nsid: k.nsid, gen: self.ns.gen_of(k.nsid), cap: k.cap }).collect::<alloc::vec::Vec<_>>().into_iter()
+    }
+
+    /// Format NVM / Sanitize / cryptographic erase of key-value namespace `nsid` (every one, with `NSID_ALL`): delete every key.  An NSID
+    /// that is no key-value namespace has nothing to delete.
+    pub(crate) async fn kv_clear(&self, nsid: u32) -> Result<(), NvmeStatus> {
         self.kv_mount().await;
-        self.nvme.kv.be.clear(self).await
+        let mut r = Ok(());
+        for ns in self.kv_namespaces().filter(|n| nsid == NSID_ALL || n.nsid == nsid) {
+            if let Err(e) = self.nvme.kv.be.clear(self, ns).await {
+                r = Err(e); // the others are still cleared
+            }
+        }
+        r
     }
 
-    /// The namespace was created: an empty store, EDNEK 0.
-    pub(crate) async fn kv_start(&self) -> Result<(), NvmeStatus> {
-        self.nvme.kv.ednek.set(false);
-        self.nvme.kv.be.start(self).await
+    /// Key-value namespace `nsid` was created (it is in the table): an empty store, EDNEK 0.
+    pub(crate) async fn kv_start(&self, nsid: u32) -> Result<(), NvmeStatus> {
+        let Some(ns) = self.kv_ns_of(nsid) else { return Err(NvmeStatus::INVALID_NAMESPACE) };
+        self.nvme.kv.set_ednek(nsid, false);
+        self.nvme.kv.be.start(self, ns).await
     }
 
-    /// The namespace is being deleted.
-    pub(crate) async fn kv_stop(&self) {
-        self.nvme.kv.ednek.set(false);
-        self.nvme.kv.be.stop(self).await;
+    /// Key-value namespace `ns` is being deleted (call while it is still in the table).
+    pub(crate) async fn kv_stop(&self, nsid: u32) {
+        if let Some(ns) = self.kv_ns_of(nsid) {
+            self.nvme.kv.set_ednek(nsid, false);
+            self.nvme.kv.be.stop(self, ns).await;
+        }
     }
 
-    /// Persist the EDNEK setting (after Set Features); the command completes when it is durable.
-    pub(crate) async fn kv_persist_cfg(&self) -> Result<(), NvmeStatus> {
+    /// Persist namespace `nsid`'s EDNEK setting (after Set Features); the command completes when it is durable.
+    pub(crate) async fn kv_persist_cfg(&self, nsid: u32) -> Result<(), NvmeStatus> {
         self.kv_mount().await;
-        self.nvme.kv.be.save_config(self).await
+        let Some(ns) = self.kv_ns_of(nsid) else { return Err(NvmeStatus::INVALID_NAMESPACE) };
+        self.nvme.kv.be.save_config(self, ns, u8::from(self.nvme.kv.ednek(nsid))).await
     }
 
     /// Firmware task: get the store ready when the controller starts, so the namespace is ready before the host looks.
@@ -347,46 +389,47 @@ impl Ssd {
             return fail(NvmeStatus::KV_INVALID_KEY_SIZE); // more than the backend takes
         }
         self.kv_mount().await; // normally done at start-up; a no-op then
+        let Some(ns) = self.kv_ns_of(sqe.nsid) else { return fail(NvmeStatus::INVALID_NAMESPACE) };
         let key: &[u8] = &key[..kl]; // on the stack; only a Store that inserts makes an owned copy
         match sqe.op {
             Op::KvStore => {
                 if c[11] >> 11 != 0 {
                     return fail(NvmeStatus::INVALID_FIELD); // reserved bits
                 }
-                self.fw_kv_store(id, sqe, key).await
+                self.fw_kv_store(id, sqe, ns, key).await
             }
             Op::KvRetrieve => {
                 if c[11] >> 8 & !1 != 0 {
                     return fail(NvmeStatus::INVALID_FIELD);
                 }
-                self.fw_kv_retrieve(id, sqe, key).await
+                self.fw_kv_retrieve(id, sqe, ns, key).await
             }
             Op::KvDelete | Op::KvExist => {
                 if c[11] >> 8 != 0 || kl == 0 {
                     return fail(NvmeStatus::INVALID_FIELD);
                 }
-                self.kv_delete_exist(sqe.op, key).await
+                self.kv_delete_exist(sqe.op, ns, key).await
             }
             _ => {
                 if c[11] >> 8 != 0 {
                     return fail(NvmeStatus::INVALID_FIELD);
                 }
-                self.fw_kv_list(id, sqe, key).await
+                self.fw_kv_list(id, sqe, ns, key).await
             }
         }
     }
 
     /// Flush (KV 1.3 Figure 5): a Store or Delete is durable when it completes, so there is nothing left to write; the namespace must
     /// exist and its store be up.
-    pub(crate) async fn kv_flush(&self) -> IoRes {
-        if self.ns.kv().is_none() {
+    pub(crate) async fn kv_flush(&self, nsid: u32) -> IoRes {
+        if self.ns.kv_of(nsid).is_none() {
             return fail(NvmeStatus::INVALID_NAMESPACE);
         }
         self.kv_mount().await;
         (Status::Success, 0, 0)
     }
 
-    async fn fw_kv_store(&self, id: usize, sqe: &Sqe, key: &[u8]) -> IoRes {
+    async fn fw_kv_store(&self, id: usize, sqe: &Sqe, ns: KvNs, key: &[u8]) -> IoRes {
         let c = &sqe.cdw;
         let vs = c[10] as usize;
         let so = c[11];
@@ -402,20 +445,18 @@ impl Ssd {
         if let Err(s) = self.dma_in(id, sqe, vs).await {
             return (s, 0, 0);
         }
-        let kv = &self.nvme.kv;
-        let cap = self.ns.kv().map_or(0, |g| g.cap);
-        if let Err(s) = kv.be.put(self, key, Stage { off: self.buf_off(id), len: vs }, so, cap).await {
+        if let Err(s) = self.nvme.kv.be.put(self, ns, key, Stage { off: self.buf_off(id), len: vs }, so).await {
             return fail(s);
         }
         (Status::Success, 0, 0)
     }
 
-    async fn fw_kv_retrieve(&self, id: usize, sqe: &Sqe, key: &[u8]) -> IoRes {
+    async fn fw_kv_retrieve(&self, id: usize, sqe: &Sqe, ns: KvNs, key: &[u8]) -> IoRes {
         let hbs = sqe.cdw[10] as usize;
         if key.is_empty() {
             return fail(NvmeStatus::KV_INVALID_KEY_SIZE);
         }
-        let vlen = match self.nvme.kv.be.get(self, key, Stage { off: self.buf_off(id), len: hbs }).await {
+        let vlen = match self.nvme.kv.be.get(self, ns, key, Stage { off: self.buf_off(id), len: hbs }).await {
             Ok(v) => v,
             Err(s) => return fail(s),
         };
@@ -427,19 +468,19 @@ impl Ssd {
         (Status::Success, 0, vlen as u64)
     }
 
-    async fn kv_delete_exist(&self, op: Op, key: &[u8]) -> IoRes {
+    async fn kv_delete_exist(&self, op: Op, ns: KvNs, key: &[u8]) -> IoRes {
         let kv = &self.nvme.kv;
         if op == Op::KvExist {
-            return match kv.be.exists(self, key).await {
+            return match kv.be.exists(self, ns, key).await {
                 Ok(true) => (Status::Success, 0, 0),
                 Ok(false) => fail(NvmeStatus::KV_KEY_DOES_NOT_EXIST),
                 Err(s) => fail(s),
             };
         }
-        match kv.be.delete(self, key).await {
+        match kv.be.delete(self, ns, key).await {
             Ok(true) => (Status::Success, 0, 0),
             // EDNEK = 0: deleting a missing key succeeds as if it had been there
-            Ok(false) if kv.ednek.get() => fail(NvmeStatus::KV_KEY_DOES_NOT_EXIST),
+            Ok(false) if kv.ednek(ns.nsid) => fail(NvmeStatus::KV_KEY_DOES_NOT_EXIST),
             Ok(false) => (Status::Success, 0, 0),
             Err(s) => fail(s),
         }
@@ -448,7 +489,7 @@ impl Ssd {
     /// List: the keys *after* `start` (all keys when `start` is empty) in the
     /// controller's (ascending byte-string) order, as many complete keys as fit
     /// in the host buffer.
-    async fn fw_kv_list(&self, id: usize, sqe: &Sqe, start: &[u8]) -> IoRes {
+    async fn fw_kv_list(&self, id: usize, sqe: &Sqe, ns: KvNs, start: &[u8]) -> IoRes {
         let hbs = (sqe.cdw[10] as usize).min(KV_MAX_VALUE);
         if hbs < 4 {
             return fail(NvmeStatus::INVALID_FIELD);
@@ -460,7 +501,7 @@ impl Ssd {
             .nvme
             .kv
             .be
-            .list(self, start, &mut |k| {
+            .list(self, ns, start, &mut |k| {
                 let e = (2 + k.len() + 3) & !3;
                 if size + e > hbs {
                     return false;
@@ -487,9 +528,9 @@ impl Ssd {
 
     // ---- admin ------------------------------------------------------------------------
 
-    pub(crate) fn kv_identify_ns(&self, b: &mut [u8]) {
-        if let Some(g) = self.ns.kv() {
-            write_kv_identify_namespace_of(g.nsid, g.cap, self.ns.gen_of(g.nsid), self.nvme.kv.bytes_used(), b);
+    pub(crate) fn kv_identify_ns(&self, nsid: u32, b: &mut [u8]) {
+        if let Some(g) = self.kv_ns_of(nsid) {
+            write_kv_identify_namespace_of(g.nsid, g.cap, g.gen, self.nvme.kv.bytes_used(nsid), b);
         }
     }
 
@@ -498,13 +539,13 @@ impl Ssd {
         if self.nvme.version < NvmeVersion::V2_0 {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
-        if self.kv_nsid() != Some(cmd.nsid) {
+        if !self.kv_active(cmd.nsid) {
             return (NvmeStatus::INVALID_NAMESPACE, 0);
         }
         if cmd.cdw11 >> 1 != 0 {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
-        self.nvme.kv.set_ednek(cmd.cdw11 & 1 != 0);
+        self.nvme.kv.set_ednek(cmd.nsid, cmd.cdw11 & 1 != 0);
         (NvmeStatus::SUCCESS, 0)
     }
 
@@ -513,11 +554,11 @@ impl Ssd {
         if self.nvme.version < NvmeVersion::V2_0 {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
-        if self.kv_nsid() != Some(cmd.nsid) {
+        if !self.kv_active(cmd.nsid) {
             return (NvmeStatus::INVALID_NAMESPACE, 0);
         }
         match (cmd.cdw10 >> 8) & 7 {
-            0 => (NvmeStatus::SUCCESS, u32::from(self.nvme.kv.ednek())),
+            0 => (NvmeStatus::SUCCESS, u32::from(self.nvme.kv.ednek(cmd.nsid))),
             1 => (NvmeStatus::SUCCESS, 0),
             _ => (NvmeStatus::INVALID_FIELD, 0),
         }
@@ -542,9 +583,20 @@ impl Ssd {
     }
 
     #[cfg(feature = "host")]
-    /// NSID of the key-value namespace, or Invalid Namespace when there is none (the host helpers send nothing then).
+    /// Send the host helpers (`kv_store`, `kv_retrieve`, ...) to key-value namespace `nsid` (`None`: the lowest-numbered one).
+    pub fn kv_select(&self, nsid: Option<u32>) {
+        self.nvme.kv.host_ns.set(nsid);
+    }
+
+    #[cfg(feature = "host")]
+    /// NSID the host helpers send to ([`kv_select`](Self::kv_select)), or Invalid Namespace when there is no such key-value namespace
+    /// (the helpers send nothing then).
     fn kv_ns(&self) -> Result<u32, NvmeStatus> {
-        self.kv_nsid().ok_or(NvmeStatus::INVALID_NAMESPACE)
+        match self.nvme.kv.host_ns.get() {
+            Some(n) => self.kv_active(n).then_some(n),
+            None => self.kv_nsid(),
+        }
+        .ok_or(NvmeStatus::INVALID_NAMESPACE)
     }
 
     #[cfg(feature = "host")]

@@ -14,7 +14,9 @@ use core::cell::Cell;
 use crate::nvme::NvmeStatus;
 use crate::system::Ssd;
 
-use super::backend::{KvBackend, KvLimits, Stage};
+use crate::nvme::{NS_DYN_COUNT, NS_DYN_FIRST};
+
+use super::backend::{KvBackend, KvLimits, KvNs, Stage};
 use super::KV_LIMITS;
 use super::{SO_ONLY_IF_EXISTS, SO_ONLY_IF_NEW};
 
@@ -97,26 +99,64 @@ pub trait KvClient {
     fn set_config(&self, v: u8) -> Result<(), ClientError>;
 }
 
-/// The backend: NVMe bookkeeping over a [`KvClient`].
+/// What the backend knows of one key-value namespace's store.
+#[derive(Clone, Copy, Debug, Default)]
+struct PerNs {
+    /// The generation whose store a mount reached and counted (`None`: not yet, or it did not answer: the next use tries again).
+    gen: Option<u32>,
+    /// Created while its store did not answer: it is emptied at the first mount that reaches it.
+    fresh: bool,
+    used: u64,
+    n: usize,
+}
+
+/// The backend: NVMe bookkeeping over a [`KvClient`], one store per key-value namespace.
 #[derive(Debug)]
 pub struct ClientKv<C: KvClient> {
     c: C,
-    /// `mount` has run for `gen` (`None`: there is no namespace).
-    /// The namespace mounted: `Some(None)` none, `Some(Some((nsid, generation)))` that one.
-    mounted: Cell<Option<Option<(u32, u32)>>>,
-    /// The store answered at the last mount.
-    ready: Cell<bool>,
-    used: Cell<u64>,
-    n: Cell<usize>,
+    /// Per pool NSID (`nsid - NS_DYN_FIRST`).
+    ns: [Cell<PerNs>; NS_DYN_COUNT as usize],
+    /// A mount has run since power-up.
+    mounted: Cell<bool>,
+}
+
+fn ix(nsid: u32) -> usize {
+    (nsid - NS_DYN_FIRST) as usize // a key-value namespace is at a pool NSID
 }
 
 impl<C: KvClient> ClientKv<C> {
-    fn ready(&self) -> Result<(), NvmeStatus> {
-        if self.ready.get() { Ok(()) } else { Err(NvmeStatus::NAMESPACE_NOT_READY) }
+    fn per(&self, nsid: u32) -> PerNs {
+        self.ns[ix(nsid)].get()
     }
-    fn forget(&self) {
-        self.used.set(0);
-        self.n.set(0);
+    fn set_per(&self, nsid: u32, p: PerNs) {
+        self.ns[ix(nsid)].set(p);
+    }
+
+    /// Reach `ns`'s store and count what it holds (emptying it first if it was created while the store was away).
+    fn mount_one(&self, ssd: &Ssd, ns: KvNs) -> Result<(), ClientError> {
+        self.c.open(NsId { nsid: ns.nsid, gen: ns.gen })?;
+        if self.per(ns.nsid).fresh {
+            self.c.clear()?;
+            self.c.set_config(0)?;
+        }
+        let (mut used, mut n) = (0u64, 0usize);
+        self.c.scan(&[], &mut |k, vl| {
+            used += (k.len() + vl) as u64;
+            n += 1;
+            true
+        })?;
+        ssd.nvme.kv.set_ednek(ns.nsid, self.c.config().unwrap_or(0) & 1 != 0);
+        self.set_per(ns.nsid, PerNs { gen: Some(ns.gen), fresh: false, used, n });
+        Ok(())
+    }
+
+    /// Make `ns`'s store the open one, mounting it if no mount has reached it yet: Not Ready while it does not answer.
+    fn use_ns(&self, ssd: &Ssd, ns: KvNs) -> Result<(), NvmeStatus> {
+        if self.per(ns.nsid).gen == Some(ns.gen) {
+            self.c.open(NsId { nsid: ns.nsid, gen: ns.gen }).map_err(|_| NvmeStatus::NAMESPACE_NOT_READY)
+        } else {
+            self.mount_one(ssd, ns).map_err(|_| NvmeStatus::NAMESPACE_NOT_READY)
+        }
     }
 }
 
@@ -126,7 +166,7 @@ impl<C: KvClient> KvBackend for ClientKv<C> {
     type Persist = C::Persist;
 
     fn new() -> Self {
-        ClientKv { c: C::new(), mounted: Cell::new(None), ready: Cell::new(false), used: Cell::new(0), n: Cell::new(0) }
+        ClientKv { c: C::new(), ns: core::array::from_fn(|_| Cell::new(PerNs::default())), mounted: Cell::new(false) }
     }
     fn into_persist(self) -> C::Persist {
         self.c.into_persist()
@@ -136,132 +176,116 @@ impl<C: KvClient> KvBackend for ClientKv<C> {
     }
 
     async fn mount(&self, ssd: &Ssd) {
-        let gen = ssd.ns.kv().map(|k| (k.nsid, ssd.ns.gen_of(k.nsid)));
-        if self.mounted.get() == Some(gen) {
-            return;
-        }
-        self.forget();
-        self.ready.set(false);
-        ssd.nvme.kv.ednek.set(false);
-        if let Some((nsid, g)) = gen {
-            // the counts come from the store itself
-            let (mut used, mut n) = (0u64, 0usize);
-            let r = self.c.open(NsId { nsid, gen: g }).and_then(|()| {
-                self.c.scan(&[], &mut |k, vl| {
-                    used += (k.len() + vl) as u64;
-                    n += 1;
-                    true
-                })
-            });
-            if r.is_ok() {
-                self.used.set(used);
-                self.n.set(n);
-                ssd.nvme.kv.ednek.set(self.c.config().unwrap_or(0) & 1 != 0);
-                self.ready.set(true);
+        // forget the namespaces the table no longer holds (or holds again, created anew)
+        for (k, cell) in self.ns.iter().enumerate() {
+            let nsid = NS_DYN_FIRST + k as u32;
+            let p = cell.get();
+            if p.gen.is_some() && ssd.kv_ns_of(nsid).is_none_or(|n| Some(n.gen) != p.gen) {
+                cell.set(PerNs { fresh: p.fresh, ..PerNs::default() });
             }
         }
-        self.mounted.set(Some(gen));
+        for ns in ssd.kv_namespaces() {
+            if self.per(ns.nsid).gen != Some(ns.gen) {
+                ssd.nvme.kv.set_ednek(ns.nsid, false);
+                let _ = self.mount_one(ssd, ns); // one that does not answer is tried again at its next use
+            }
+        }
+        self.mounted.set(true);
     }
 
-    async fn start(&self, ssd: &Ssd) -> Result<(), NvmeStatus> {
-        self.mounted.set(None);
-        self.mount(ssd).await;
-        self.ready()?;
-        self.c.clear()?;
-        self.c.set_config(0)?;
-        self.forget();
+    async fn start(&self, ssd: &Ssd, ns: KvNs) -> Result<(), NvmeStatus> {
+        // the namespace exists from now on, whether or not the store answers: it is emptied by the first mount that reaches it (now, if it
+        // is there), and its commands answer Not Ready until then
+        self.set_per(ns.nsid, PerNs { fresh: true, ..PerNs::default() });
+        let _ = self.mount_one(ssd, ns);
         Ok(())
     }
 
-    async fn stop(&self, ssd: &Ssd) {
-        if let Some(Some((nsid, g))) = self.mounted.get() {
-            let _ = self.c.destroy(NsId { nsid, gen: g });
-        }
-        let _ = ssd;
-        self.forget();
-        self.ready.set(false);
-        self.mounted.set(Some(None));
+    async fn stop(&self, _ssd: &Ssd, ns: KvNs) {
+        let _ = self.c.destroy(NsId { nsid: ns.nsid, gen: ns.gen });
+        self.set_per(ns.nsid, PerNs::default());
     }
 
-    async fn clear(&self, _ssd: &Ssd) -> Result<(), NvmeStatus> {
-        if self.mounted.get() == Some(None) || !C::STORES {
-            return Ok(()); // no namespace, or nothing stored to erase
+    async fn clear(&self, ssd: &Ssd, ns: KvNs) -> Result<(), NvmeStatus> {
+        if !C::STORES {
+            return Ok(()); // nothing stored to erase
         }
-        self.ready()?;
+        self.use_ns(ssd, ns)?;
         self.c.clear()?;
-        self.forget();
+        self.set_per(ns.nsid, PerNs { used: 0, n: 0, ..self.per(ns.nsid) });
         Ok(())
     }
 
-    async fn save_config(&self, ssd: &Ssd) -> Result<(), NvmeStatus> {
-        self.ready()?;
-        Ok(self.c.set_config(u8::from(ssd.nvme.kv.ednek.get()))?)
+    async fn save_config(&self, ssd: &Ssd, ns: KvNs, cfg: u8) -> Result<(), NvmeStatus> {
+        self.use_ns(ssd, ns)?;
+        Ok(self.c.set_config(cfg)?)
     }
 
-    async fn put(&self, ssd: &Ssd, key: &[u8], val: Stage, so: u32, cap: u64) -> Result<(), NvmeStatus> {
-        self.ready()?;
+    async fn put(&self, ssd: &Ssd, ns: KvNs, key: &[u8], val: Stage, so: u32) -> Result<(), NvmeStatus> {
+        self.use_ns(ssd, ns)?;
         let old = self.c.value_len(key)?;
         match old {
             None if so & SO_ONLY_IF_EXISTS != 0 => return Err(NvmeStatus::KV_KEY_DOES_NOT_EXIST),
             Some(_) if so & SO_ONLY_IF_NEW != 0 => return Err(NvmeStatus::KV_KEY_EXISTS),
             _ => {}
         }
+        let mut p = self.per(ns.nsid);
         let old_bytes = old.map_or(0, |v| (key.len() + v) as u64);
-        let nu = self.used.get() - old_bytes + (key.len() + val.len) as u64;
-        let too_many = old.is_none() && KV_LIMITS.max_keys.is_some_and(|m| self.n.get() >= m.get());
-        if nu > cap || too_many {
+        let nu = p.used - old_bytes + (key.len() + val.len) as u64;
+        let too_many = old.is_none() && KV_LIMITS.max_keys.is_some_and(|m| p.n >= m.get());
+        if nu > ns.cap || too_many {
             return Err(NvmeStatus::CAPACITY_EXCEEDED);
         }
         {
             let m = ssd.mem.borrow();
             self.c.put(key, &m.dev[val.off..val.off + val.len])?;
         }
-        self.used.set(nu);
+        p.used = nu;
         if old.is_none() {
-            self.n.set(self.n.get() + 1);
+            p.n += 1;
         }
+        self.set_per(ns.nsid, p);
         Ok(())
     }
 
-    async fn get(&self, ssd: &Ssd, key: &[u8], dst: Stage) -> Result<usize, NvmeStatus> {
-        self.ready()?;
+    async fn get(&self, ssd: &Ssd, ns: KvNs, key: &[u8], dst: Stage) -> Result<usize, NvmeStatus> {
+        self.use_ns(ssd, ns)?;
         let r = {
             let mut m = ssd.mem.borrow_mut();
             self.c.get(key, &mut m.dev[dst.off..dst.off + dst.len])?
         };
-        match r {
-            Some(vlen) => Ok(vlen),
-            None => Err(NvmeStatus::KV_KEY_DOES_NOT_EXIST),
-        }
+        r.ok_or(NvmeStatus::KV_KEY_DOES_NOT_EXIST)
     }
 
-    async fn delete(&self, _ssd: &Ssd, key: &[u8]) -> Result<bool, NvmeStatus> {
-        self.ready()?;
+    async fn delete(&self, ssd: &Ssd, ns: KvNs, key: &[u8]) -> Result<bool, NvmeStatus> {
+        self.use_ns(ssd, ns)?;
         let Some(vl) = self.c.value_len(key)? else { return Ok(false) };
         self.c.delete(key)?;
-        self.used.set(self.used.get() - (key.len() + vl) as u64);
-        self.n.set(self.n.get() - 1);
+        let mut p = self.per(ns.nsid);
+        p.used -= (key.len() + vl) as u64;
+        p.n -= 1;
+        self.set_per(ns.nsid, p);
         Ok(true)
     }
 
-    async fn exists(&self, _ssd: &Ssd, key: &[u8]) -> Result<bool, NvmeStatus> {
-        self.ready()?;
+    async fn exists(&self, ssd: &Ssd, ns: KvNs, key: &[u8]) -> Result<bool, NvmeStatus> {
+        self.use_ns(ssd, ns)?;
         Ok(self.c.value_len(key)?.is_some())
     }
 
-    async fn list(&self, _ssd: &Ssd, from: &[u8], each: &mut dyn FnMut(&[u8]) -> bool) -> Result<(), NvmeStatus> {
-        self.ready()?;
+    async fn list(&self, ssd: &Ssd, ns: KvNs, from: &[u8], each: &mut dyn FnMut(&[u8]) -> bool) -> Result<(), NvmeStatus> {
+        self.use_ns(ssd, ns)?;
         Ok(self.c.scan(from, &mut |k, _| each(k))?)
     }
 
-    fn len(&self) -> usize {
-        self.n.get()
+    fn len(&self, nsid: u32) -> usize {
+        self.per(nsid).n
     }
-    fn bytes_used(&self) -> u64 {
-        self.used.get()
+    fn bytes_used(&self, nsid: u32) -> u64 {
+        self.per(nsid).used
     }
     fn mounted(&self) -> bool {
-        self.mounted.get().is_some()
+        self.mounted.get()
     }
 }
 

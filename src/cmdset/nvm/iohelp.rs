@@ -39,7 +39,7 @@ impl Ssd {
             #[cfg(feature = "cs")]
             Op::MemRead | Op::MemWrite | Op::MemFill | Op::MemCopy if kind == Some(NsKind::Memory) => self.do_slm(id, sqe).await,
             Op::KvStore | Op::KvRetrieve | Op::KvDelete | Op::KvExist | Op::KvList if kind == Some(NsKind::Kv) => self.do_kv(id, sqe).await,
-            Op::Flush if kind == Some(NsKind::Kv) => self.kv_flush().await,
+            Op::Flush if kind == Some(NsKind::Kv) => self.kv_flush(sqe.nsid).await,
             Op::Flush if matches!(kind, Some(NsKind::Memory | NsKind::Compute)) => (Status::Success, 0, 0), // no effect (SLM 2.1.3, CP 2.2)
             Op::Read | Op::Write | Op::Flush | Op::Trim | Op::ZoneAppend | Op::ZoneSend | Op::ZoneRecv if kind == Some(NsKind::Zoned) => self.do_zns(id, sqe).await,
             _ => fail(NvmeStatus::INVALID_NAMESPACE),

@@ -1,4 +1,4 @@
-//! The key-value store on the drive's own flash (Cargo feature `kv-nand`).
+//! The key-value stores on the drive's own flash (Cargo feature `kv-nand`): one log that every key-value namespace shares.
 //!
 //! The index (keys, value lengths, where each value is) is in RAM; the values, and everything that makes the store persistent, are a
 //! **record log** in `KV_LOG_PAGES` hidden LBAs of the FTL (`KV_LBA_BASE..`, never reachable by a host command).  Every Store, Delete and
@@ -6,27 +6,30 @@
 //! reads the value from the log pages.  At power-up the log is replayed to rebuild the index (keys, lengths and positions only).
 //!
 //! **Pages.** The log is a ring: page number (sequence) `s` lives at LBA `KV_LBA_BASE + s % KV_LOG_PAGES`.  A page is `KV_LOG_HDR` header
-//! bytes (magic, CRC-32C over the rest, `seq`, `start`, `snap_from`, `used`, `ns_gen`) and `KV_LOG_PAYLOAD` bytes of the record stream; records
+//! bytes (magic, CRC-32C over the rest, `seq`, `start`, `snap_from`, `used`) and `KV_LOG_PAYLOAD` bytes of the record stream; records
 //! straddle pages.  The page being filled is written again (same LBA, a new physical page in the FTL) each time a record is appended, with
-//! a larger `used`: the FTL's page write is atomic, so a power cut leaves the previous version.  `ns_gen` is the namespace generation the page
-//! belongs to: a mount ignores pages of any other, so a namespace created again never sees the keys of the one deleted before it.
+//! a larger `used`: the FTL's page write is atomic, so a power cut leaves the previous version.
 //!
-//! **Records:** `tag u8, klen u8, vlen u32 (LE), key, value`: PUT (1), DEL (2, no value), CFG (3, one value byte: bit 0 EDNEK).
+//! **Records:** `tag u8, klen u8, vlen u32 (LE), ns u32 (LE), key, value`, where `ns` is the namespace's tag (`KvNs::tag`: its NSID and
+//! generation, so a namespace created again never sees the keys of the one deleted before it): PUT (1), DEL (2, no value), CFG (3, one
+//! value byte: bit 0 EDNEK), DROP (4, no key or value: the namespace's keys are gone).  A mount keeps the records of the namespaces the
+//! table holds and drops the others'.
 //!
-//! **Compaction.** `start` is the oldest page a mount must replay.  When the ring is nearly full the live store is written again as a
-//! *snapshot* (CFG, then every key in order, each value copied from its old pages) beginning on a fresh page `K`.  The snapshot's pages carry
+//! **Compaction.** `start` is the oldest page a mount must replay.  When the ring is nearly full the live stores are written again as a
+//! *snapshot* (for each namespace in tag order its CFG, then its keys in order, each value copied from its old pages) beginning on a fresh
+//! page `K`.  The snapshot's pages carry
 //! `snap_from = K` and the old `start`; the page that completes it carries `start = K` and no `snap_from`, and so commits it in one page write.
 //! A mount whose newest page is marked `snap_from = K` knows the snapshot was cut short and replays only the pages before `K`.  Afterwards
-//! the old pages are trimmed.  Format NVM of the KV namespace and Sanitize write an empty snapshot.
+//! the old pages are trimmed.  Format NVM, Sanitize and deleting a namespace drop its keys and compact, so its old pages are trimmed.
 //!
-//! **Mount.** Scan the ring for the valid page of this generation with the highest sequence; take `start` (and `snap_from`) from it; replay
+//! **Mount.** Scan the ring for the valid page with the highest sequence; take `start` (and `snap_from`) from it; replay
 //! pages `start..` while they are valid and in sequence; stop at the first incomplete or malformed record.  That is where appending resumes;
 //! every other page of the ring is trimmed so that a later mount cannot mistake it for newer.
 //!
 //! A write error marks the store failed: later writes answer Unrecovered Error until a Format or the next power cycle.
 //!
-//! Limits: keys of 1..=16 bytes, values up to `KV_MAX_VALUE`, `KV_NAND_MAX_KEYS` keys, and a namespace of at most `KV_CAPACITY` bytes (the
-//! ring is sized for a snapshot of that much; `KV_CAPACITY_MAX` follows).
+//! Limits: keys of 1..=16 bytes, values up to `KV_MAX_VALUE`, `KV_NAND_MAX_KEYS` keys in all, and namespaces of at most `KV_CAPACITY` bytes
+//! together (the ring is sized for a snapshot of that much: a create that would pass it is refused).
 
 use alloc::boxed::Box;
 use core::cell::{Cell, RefCell};
@@ -39,10 +42,12 @@ use crate::system::Ssd;
 use crate::util::bytes::{get_u32, get_u64, put_u32, put_u64};
 use crate::util::crc::crc32c;
 
-use super::backend::{KvBackend, KvLimits, Stage};
+use crate::nvme::{NS_DYN_COUNT, NS_DYN_FIRST};
+
+use super::backend::{KvBackend, KvLimits, KvNs, Stage};
 use super::{SO_ONLY_IF_EXISTS, SO_ONLY_IF_NEW};
 
-const MAGIC: u32 = 0x4B56_4C47; // "KVLG"
+const MAGIC: u32 = 0x4B56_4C32; // "KVL2": the shared log (pages of the one-namespace log, "KVLG", are not read)
 /// `snap_from` of a page written outside a snapshot.
 const NO_SNAPSHOT: u64 = u64::MAX;
 const N: u64 = KV_LOG_PAGES as u64;
@@ -51,7 +56,8 @@ const PAY: u64 = KV_LOG_PAYLOAD as u64;
 const R_PUT: u8 = 1;
 const R_DEL: u8 = 2;
 const R_CFG: u8 = 3;
-const REC_HDR: usize = 6;
+const R_DROP: u8 = 4;
+const REC_HDR: usize = 10;
 
 // The page header: byte offsets of its fields (all little endian); the CRC-32C covers everything from `H_SEQ` to the end of the page.
 const H_MAGIC: usize = 0;
@@ -60,8 +66,7 @@ const H_SEQ: usize = 8;
 const H_START: usize = 16;
 const H_SNAP: usize = 24;
 const H_USED: usize = 32;
-const H_GEN: usize = 36;
-const H_END: usize = 40;
+const H_END: usize = 36;
 const _: () = assert!(KV_LOG_HDR >= H_END);
 
 /// What the last mount found (the shell's `kv` and the tests).
@@ -83,6 +88,8 @@ pub struct KvMountStats {
 
 #[derive(Clone, Copy)]
 struct Slot {
+    /// The namespace's tag.
+    ns: u32,
     key: [u8; KV_MAX_KEY_LEN],
     klen: u8,
     vlen: u32,
@@ -91,13 +98,14 @@ struct Slot {
 }
 
 impl Slot {
-    const EMPTY: Slot = Slot { key: [0; KV_MAX_KEY_LEN], klen: 0, vlen: 0, pos: 0 };
+    const EMPTY: Slot = Slot { ns: 0, key: [0; KV_MAX_KEY_LEN], klen: 0, vlen: 0, pos: 0 };
     fn key(&self) -> &[u8] {
         &self.key[..self.klen as usize]
     }
 }
 
-/// The keys in ascending byte-string order, allocated once.
+/// The keys of every namespace, by namespace tag and then in ascending byte-string order (each namespace's keys are contiguous), allocated
+/// once.
 struct Index {
     slots: Box<[Slot]>,
     n: usize,
@@ -107,25 +115,32 @@ impl Index {
     fn new() -> Self {
         Index { slots: alloc::vec![Slot::EMPTY; KV_NAND_MAX_KEYS].into_boxed_slice(), n: 0 }
     }
-    /// `key`'s slot.
-    fn get(&self, key: &[u8]) -> Option<&Slot> {
-        self.find(key).ok().map(|i| &self.slots[i])
+    /// `key`'s slot in namespace `ns`.
+    fn get(&self, ns: u32, key: &[u8]) -> Option<&Slot> {
+        self.find(ns, key).ok().map(|i| &self.slots[i])
     }
     fn live(&self) -> &[Slot] {
         &self.slots[..self.n]
     }
-    /// `Ok(index)` of `key`, or `Err(index)` where it would go.
-    fn find(&self, key: &[u8]) -> Result<usize, usize> {
-        self.live().binary_search_by(|s| s.key().cmp(key))
+    /// The keys of namespace `ns`.
+    fn of(&self, ns: u32) -> &[Slot] {
+        let a = self.live().partition_point(|s| s.ns < ns);
+        let b = self.live().partition_point(|s| s.ns <= ns);
+        &self.live()[a..b]
     }
-    /// Bind `key` to the `len`-byte value at stream position `pos`.  The caller has checked there is room for a new key.
-    fn commit(&mut self, key: &[u8], pos: u64, len: usize) {
-        let i = match self.find(key) {
+    /// `Ok(index)` of `key` in `ns`, or `Err(index)` where it would go.
+    fn find(&self, ns: u32, key: &[u8]) -> Result<usize, usize> {
+        self.live().binary_search_by(|s| s.ns.cmp(&ns).then_with(|| s.key().cmp(key)))
+    }
+    /// Bind `key` of `ns` to the `len`-byte value at stream position `pos`.  The caller has checked there is room for a new key.
+    fn commit(&mut self, ns: u32, key: &[u8], pos: u64, len: usize) {
+        let i = match self.find(ns, key) {
             Ok(i) => i,
             Err(i) => {
                 self.slots.copy_within(i..self.n, i + 1);
                 self.n += 1;
                 let mut sl = Slot::EMPTY;
+                sl.ns = ns;
                 sl.key[..key.len()].copy_from_slice(key);
                 sl.klen = key.len() as u8; // at most KV_MAX_KEY_LEN (16)
                 self.slots[i] = sl;
@@ -139,7 +154,27 @@ impl Index {
         self.slots.copy_within(i + 1..self.n, i);
         self.n -= 1;
     }
-    fn used(&self) -> u64 {
+    /// Forget every key of `ns`.
+    fn drop_ns(&mut self, ns: u32) {
+        self.keep(|t| t != ns);
+    }
+    /// Keep only the keys of the namespaces `keep` accepts.
+    fn keep(&mut self, keep: impl Fn(u32) -> bool) {
+        let mut w = 0;
+        for r in 0..self.n {
+            if keep(self.slots[r].ns) {
+                self.slots[w] = self.slots[r];
+                w += 1;
+            }
+        }
+        self.n = w;
+    }
+    /// Bytes of keys + values of `ns`.
+    fn used(&self, ns: u32) -> u64 {
+        self.of(ns).iter().map(|s| u64::from(s.klen) + u64::from(s.vlen)).sum()
+    }
+    /// Bytes of keys + values of every namespace.
+    fn used_all(&self) -> u64 {
         self.live().iter().map(|s| u64::from(s.klen) + u64::from(s.vlen)).sum()
     }
 }
@@ -153,8 +188,6 @@ struct LogState {
     fill: usize,
     /// First page of the snapshot being written.
     snap_from: Option<u64>,
-    /// Namespace generation written into the headers.
-    ns_gen: u32,
     /// The head page (header + payload).
     page: Box<[u8]>,
     /// For reading.
@@ -168,7 +201,6 @@ impl LogState {
             head: 0,
             fill: 0,
             snap_from: None,
-            ns_gen: 0,
             page: alloc::vec![0u8; PAGE_SIZE].into_boxed_slice(),
             rd: alloc::vec![0u8; PAGE_SIZE].into_boxed_slice(),
         }
@@ -177,12 +209,11 @@ impl LogState {
         self.head - self.start + 1
     }
     /// An empty log at sequence 0.
-    fn reset(&mut self, ns_gen: u32) {
+    fn reset(&mut self) {
         self.start = 0;
         self.head = 0;
         self.fill = 0;
         self.snap_from = None;
-        self.ns_gen = ns_gen;
         self.page.fill(0);
     }
 }
@@ -203,7 +234,6 @@ struct Hdr {
     start: u64,
     snap_from: Option<u64>,
     used: usize,
-    ns_gen: u32,
 }
 
 fn parse_hdr(p: &[u8]) -> Option<Hdr> {
@@ -216,14 +246,14 @@ fn parse_hdr(p: &[u8]) -> Option<Hdr> {
         start: get_u64(p, H_START),
         snap_from: Some(get_u64(p, H_SNAP)).filter(|&s| s != NO_SNAPSHOT),
         used,
-        ns_gen: get_u32(p, H_GEN),
     })
 }
 
-fn rec_hdr(tag: u8, klen: usize, vlen: usize) -> [u8; REC_HDR] {
+fn rec_hdr(tag: u8, ns: u32, klen: usize, vlen: usize) -> [u8; REC_HDR] {
     // klen is at most KV_MAX_KEY_LEN and vlen at most KV_MAX_VALUE: neither cast truncates
     let v = (vlen as u32).to_le_bytes();
-    [tag, klen as u8, v[0], v[1], v[2], v[3]]
+    let n = ns.to_le_bytes();
+    [tag, klen as u8, v[0], v[1], v[2], v[3], n[0], n[1], n[2], n[3]]
 }
 
 /// Pages a record of `bytes` can touch.
@@ -239,13 +269,58 @@ fn status(e: FtlError) -> NvmeStatus {
     }
 }
 
-/// Read page `seq` of generation `ns_gen` into `buf`: `None` if it is not there (unmapped, unreadable, another page or generation).
-async fn read_page(m: &mut crate::media::SealedMedia, seq: u64, ns_gen: u32, buf: &mut [u8]) -> Option<Hdr> {
+/// Read page `seq` into `buf`: `None` if it is not there (unmapped, unreadable, another page).
+async fn read_page(m: &mut crate::media::SealedMedia, seq: u64, buf: &mut [u8]) -> Option<Hdr> {
     let l = lba(seq);
     if !m.is_mapped(l) || m.read(l, buf).await.is_err() {
         return None;
     }
-    parse_hdr(buf).filter(|h| h.seq == seq && h.ns_gen == ns_gen)
+    parse_hdr(buf).filter(|h| h.seq == seq)
+}
+
+/// The namespaces whose records the log holds, by tag, with their configuration bytes: at most one per pool NSID.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Cfgs {
+    e: [(u32, u8); NS_DYN_COUNT as usize],
+    n: usize,
+}
+
+impl Cfgs {
+    fn iter(&self) -> impl Iterator<Item = (u32, u8)> + '_ {
+        self.e[..self.n].iter().copied()
+    }
+    fn get(&self, ns: u32) -> Option<u8> {
+        self.iter().find(|e| e.0 == ns).map(|e| e.1)
+    }
+    /// Set `ns`'s byte (adding it, in tag order); `false` = no room.
+    fn set(&mut self, ns: u32, v: u8) -> bool {
+        if let Some(e) = self.e[..self.n].iter_mut().find(|e| e.0 == ns) {
+            e.1 = v;
+            return true;
+        }
+        if self.n == self.e.len() {
+            return false;
+        }
+        let i = self.e[..self.n].partition_point(|e| e.0 < ns);
+        self.e.copy_within(i..self.n, i + 1);
+        self.e[i] = (ns, v);
+        self.n += 1;
+        true
+    }
+    fn remove(&mut self, ns: u32) {
+        if let Some(i) = self.e[..self.n].iter().position(|e| e.0 == ns) {
+            self.e.copy_within(i + 1..self.n, i);
+            self.n -= 1;
+        }
+    }
+    fn retain(&mut self, keep: impl Fn(u32) -> bool) {
+        let all = *self;
+        self.n = 0;
+        for (t, v) in all.iter().filter(|e| keep(e.0)) {
+            self.e[self.n] = (t, v);
+            self.n += 1;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------
@@ -263,11 +338,13 @@ enum Field {
 /// Streaming parser of the record stream; applies each complete record to the index.
 struct Replay<'a> {
     idx: &'a mut Index,
-    cfg: u8,
+    /// The namespaces the log has (a CFG or a key since their last DROP) and their configuration bytes.
+    cfgs: &'a mut Cfgs,
     field: Field,
     hdr: [u8; REC_HDR],
     hn: usize,
     tag: u8,
+    ns: u32,
     klen: usize,
     vlen: usize,
     key: [u8; KV_MAX_KEY_LEN],
@@ -281,8 +358,8 @@ struct Replay<'a> {
 }
 
 impl<'a> Replay<'a> {
-    fn new(idx: &'a mut Index) -> Self {
-        Replay { idx, cfg: 0, field: Field::Header, hdr: [0; REC_HDR], hn: 0, tag: 0, klen: 0, vlen: 0, key: [0; KV_MAX_KEY_LEN], kn: 0, vn: 0, vpos: 0, seq: 0, records: 0, bad: false }
+    fn new(idx: &'a mut Index, cfgs: &'a mut Cfgs) -> Self {
+        Replay { idx, cfgs, field: Field::Header, hdr: [0; REC_HDR], hn: 0, tag: 0, ns: 0, klen: 0, vlen: 0, key: [0; KV_MAX_KEY_LEN], kn: 0, vn: 0, vpos: 0, seq: 0, records: 0, bad: false }
     }
 
     /// The header is complete: check it.  `false` = malformed.
@@ -290,11 +367,13 @@ impl<'a> Replay<'a> {
         self.tag = self.hdr[0];
         self.klen = self.hdr[1] as usize;
         self.vlen = u32::from_le_bytes([self.hdr[2], self.hdr[3], self.hdr[4], self.hdr[5]]) as usize;
+        self.ns = u32::from_le_bytes([self.hdr[6], self.hdr[7], self.hdr[8], self.hdr[9]]);
         let key_ok = (1..=KV_MAX_KEY_LEN).contains(&self.klen);
         let ok = match self.tag {
             R_PUT => key_ok && self.vlen <= KV_MAX_VALUE,
             R_DEL => key_ok && self.vlen == 0,
             R_CFG => self.klen == 0 && self.vlen == 1,
+            R_DROP => self.klen == 0 && self.vlen == 0,
             _ => false,
         };
         (self.kn, self.vn, self.field) = (0, 0, Field::Key);
@@ -304,17 +383,22 @@ impl<'a> Replay<'a> {
     /// Apply the finished record.  `false` = it cannot be (the log is damaged).
     fn finish(&mut self) -> bool {
         let key = &self.key[..self.klen];
+        let ns = self.ns;
         match self.tag {
             R_PUT => {
-                if self.idx.find(key).is_err() && self.idx.n >= KV_NAND_MAX_KEYS {
+                if self.idx.find(ns, key).is_err() && self.idx.n >= KV_NAND_MAX_KEYS {
                     return false;
                 }
-                self.idx.commit(key, self.vpos, self.vlen);
+                self.idx.commit(ns, key, self.vpos, self.vlen);
             }
             R_DEL => {
-                if let Ok(i) = self.idx.find(key) {
+                if let Ok(i) = self.idx.find(ns, key) {
                     self.idx.remove(i);
                 }
+            }
+            R_DROP => {
+                self.idx.drop_ns(ns);
+                self.cfgs.remove(ns);
             }
             _ => {}
         }
@@ -363,8 +447,9 @@ impl<'a> Replay<'a> {
                 Field::Value => {
                     // a value stays on the flash: only its position matters (the CFG byte is read)
                     let n = (self.vlen - self.vn).min(b.len() - pos);
-                    if self.tag == R_CFG {
-                        self.cfg = b[pos];
+                    if self.tag == R_CFG && !self.cfgs.set(self.ns, b[pos]) {
+                        self.bad = true; // more namespaces than the pool has NSIDs
+                        return last;
                     }
                     self.vn += n;
                     pos += n;
@@ -383,23 +468,6 @@ impl<'a> Replay<'a> {
 // The backend
 // ---------------------------------------------------------------------------------------------------------------------------------------
 
-/// Which store `mount` has made ready.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mounted {
-    /// Not since power-up.
-    No,
-    /// There is no key-value namespace.
-    NoNamespace,
-    /// The namespace of this generation.
-    Gen(u32),
-}
-
-impl Mounted {
-    fn of(ns_gen: Option<u32>) -> Self {
-        ns_gen.map_or(Mounted::NoNamespace, Mounted::Gen)
-    }
-}
-
 /// What the ring holds (the shell's `kv` and the tests).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KvLogStats {
@@ -411,22 +479,30 @@ pub struct KvLogStats {
     pub ring_pages: usize,
 }
 
-/// The key-value backend kept in a record log on the drive's flash (feature `kv-nand`).
+/// The key-value backend kept in a record log on the drive's flash (feature `kv-nand`), shared by every key-value namespace.
 ///
-/// `idx` and `st` are borrowed across flash awaits by the paths that hold `lock`; whatever reads the store without the lock (the shell,
-/// Identify's NUSE, `Debug`) reads the `Cell`s, which are brought up to date when each locked operation ends.
+/// `idx`, `cfgs` and `st` are borrowed across flash awaits by the paths that hold `lock`; whatever reads the store without the lock (the
+/// shell, Identify's NUSE, `Debug`) reads the `Cell`s, which are brought up to date when each locked operation ends.
 pub struct NandKv {
     idx: RefCell<Index>,
+    /// The namespaces the log holds and their configuration bytes.
+    cfgs: RefCell<Cfgs>,
     st: RefCell<LogState>,
     /// Held by every path that writes the log or reads values from it.
     lock: FifoLock,
-    mounted: Cell<Mounted>,
+    /// A mount has run since power-up (or since the media keys changed).
+    mounted: Cell<bool>,
     failed: Cell<bool>,
-    used: Cell<u64>,
-    /// Keys stored and ring pages in use, as of the end of the last locked operation.
-    keys: Cell<usize>,
+    /// Per pool NSID: keys and bytes used, as of the end of the last locked operation.
+    keys: [Cell<usize>; NS_DYN_COUNT as usize],
+    used: [Cell<u64>; NS_DYN_COUNT as usize],
     pages_in_use: Cell<u64>,
     stats: Cell<KvMountStats>,
+}
+
+/// Index of a pool NSID in the per-namespace counters.
+fn ix(nsid: u32) -> Option<usize> {
+    nsid.checked_sub(NS_DYN_FIRST).map(|i| i as usize).filter(|&i| i < NS_DYN_COUNT as usize)
 }
 
 impl NandKv {
@@ -438,7 +514,6 @@ impl NandKv {
         put_u64(p, H_START, st.start);
         put_u64(p, H_SNAP, st.snap_from.unwrap_or(NO_SNAPSHOT));
         put_u32(p, H_USED, st.fill as u32); // at most a page's payload
-        put_u32(p, H_GEN, st.ns_gen);
         p[H_END..KV_LOG_HDR].fill(0);
         let c = crc32c(&p[H_SEQ..PAGE_SIZE]);
         put_u32(p, H_CRC, c);
@@ -481,10 +556,10 @@ impl NandKv {
         Self::flush(m, st).await
     }
 
-    /// Write the live store (and `cfg`) as a snapshot and retire the old log.  The caller holds the lock.  An error means the snapshot was
-    /// not committed: the old log and the index are as they were.
+    /// Write the live stores (each namespace's CFG, then its keys) as a snapshot and retire the old log.  The caller holds the lock.  An
+    /// error means the snapshot was not committed: the old log and the index are as they were.
     #[allow(clippy::await_holding_refcell_ref)] // `st` / `idx` stay borrowed across the flash awaits: the caller holds `lock`
-    async fn compact(&self, ssd: &Ssd, m: &mut crate::media::SealedMedia, st: &mut LogState, cfg: u8) -> Result<(), FtlError> {
+    async fn compact(&self, ssd: &Ssd, m: &mut crate::media::SealedMedia, st: &mut LogState) -> Result<(), FtlError> {
         let old_start = st.start;
         if st.fill > 0 {
             st.head += 1; // the snapshot begins on a page of its own
@@ -493,23 +568,26 @@ impl NandKv {
         }
         let k = st.head;
         st.snap_from = Some(k);
-        Self::append(ssd, m, st, &[Part::Bytes(&rec_hdr(R_CFG, 0, 1)), Part::Bytes(&[cfg])]).await?;
+        let cfgs = *self.cfgs.borrow();
         {
             // each value is read from its old pages (still there: they are trimmed only after the commit below) into the read buffer
             let mut rd = core::mem::take(&mut st.rd);
             let r = async {
                 let idx = self.idx.borrow();
-                for sl in idx.live() {
-                    Self::append(ssd, m, st, &[Part::Bytes(&rec_hdr(R_PUT, sl.klen as usize, sl.vlen as usize)), Part::Bytes(sl.key())]).await?;
-                    let (mut p, mut left) = (sl.pos, sl.vlen as usize);
-                    while left > 0 {
-                        let (seq, off) = (p / PAY, (p % PAY) as usize);
-                        if read_page(m, seq, st.ns_gen, &mut rd).await.is_none() {
-                            return Err(FtlError::Media); // the log is damaged
+                for (ns, cfg) in cfgs.iter() {
+                    Self::append(ssd, m, st, &[Part::Bytes(&rec_hdr(R_CFG, ns, 0, 1)), Part::Bytes(&[cfg])]).await?;
+                    for sl in idx.of(ns) {
+                        Self::append(ssd, m, st, &[Part::Bytes(&rec_hdr(R_PUT, ns, sl.klen as usize, sl.vlen as usize)), Part::Bytes(sl.key())]).await?;
+                        let (mut p, mut left) = (sl.pos, sl.vlen as usize);
+                        while left > 0 {
+                            let (seq, off) = (p / PAY, (p % PAY) as usize);
+                            if read_page(m, seq, &mut rd).await.is_none() {
+                                return Err(FtlError::Media); // the log is damaged
+                            }
+                            let n = left.min(KV_LOG_PAYLOAD - off);
+                            Self::append(ssd, m, st, &[Part::Bytes(&rd[KV_LOG_HDR + off..KV_LOG_HDR + off + n])]).await?;
+                            (p, left) = (p + n as u64, left - n);
                         }
-                        let n = left.min(KV_LOG_PAYLOAD - off);
-                        Self::append(ssd, m, st, &[Part::Bytes(&rd[KV_LOG_HDR + off..KV_LOG_HDR + off + n])]).await?;
-                        (p, left) = (p + n as u64, left - n);
                     }
                 }
                 Ok(())
@@ -522,12 +600,19 @@ impl NandKv {
         st.start = k;
         st.snap_from = None;
         Self::flush(m, st).await?;
-        // the index points at the copies: the snapshot's layout gives their positions (CFG, then each key's header, key and value)
+        // the index points at the copies: the snapshot's layout gives their positions (per namespace its CFG, then each key's header, key
+        // and value; the index has the namespaces in the same tag order)
         {
             let mut idx = self.idx.borrow_mut();
-            let mut p = k * PAY + (REC_HDR + 1) as u64;
+            idx.keep(|t| cfgs.get(t).is_some());
+            let mut p = k * PAY;
+            let mut last: Option<u32> = None;
             let n = idx.n;
             for sl in &mut idx.slots[..n] {
+                if last != Some(sl.ns) {
+                    p += (REC_HDR + 1) as u64; // the namespace's CFG
+                    last = Some(sl.ns);
+                }
                 p += (REC_HDR + sl.klen as usize) as u64;
                 sl.pos = p;
                 p += u64::from(sl.vlen);
@@ -555,7 +640,7 @@ impl NandKv {
         let mut mark = (st.start, st.head, st.fill);
         let r = async {
             if st.pages_in_use() as usize + rec_pages(bytes) + KV_LIVE_PAGES + 2 > KV_LOG_PAGES {
-                self.compact(ssd, &mut g, &mut st, u8::from(ssd.nvme.kv.ednek.get())).await?;
+                self.compact(ssd, &mut g, &mut st).await?;
                 mark = (st.start, st.head, st.fill);
             }
             let at = st.head * PAY + (st.fill + REC_HDR + klen) as u64;
@@ -572,7 +657,7 @@ impl NandKv {
             st.page.fill(0);
             if st.fill > 0 {
                 let st = &mut *st;
-                if read_page(&mut g, st.head, st.ns_gen, &mut st.rd).await.is_none() {
+                if read_page(&mut g, st.head, &mut st.rd).await.is_none() {
                     self.failed.set(true);
                     return Err(NvmeStatus::KV_UNRECOVERED_ERROR);
                 }
@@ -591,37 +676,41 @@ impl NandKv {
         status(e)
     }
 
-    /// The status for a flash error while the whole log is rewritten (Format, Sanitize, a new namespace): the index was emptied first, so
-    /// the log no longer matches it and the store refuses writes, whatever the error.
-    fn fail_rewrite(&self, e: FtlError) -> NvmeStatus {
-        self.failed.set(true);
-        status(e)
-    }
-
-    /// Trim every page of the ring (a namespace created or deleted).
-    async fn wipe(ssd: &Ssd) {
-        let mut m = ssd.ftl.lock().await;
-        for s in 0..N {
-            if m.is_mapped(lba(s)) {
-                m.trim(lba(s));
+    /// Rewrite the log as a snapshot of what the index holds now (a namespace's keys dropped, created or formatted): the old pages, and so
+    /// the dropped keys, are trimmed.  A rewrite that works also clears a write failure.  The caller holds the lock.
+    #[allow(clippy::await_holding_refcell_ref)] // `st` / `idx` stay borrowed across the flash awaits: the caller holds `lock`
+    async fn rewrite(&self, ssd: &Ssd) -> Result<(), NvmeStatus> {
+        let mut g = ssd.ftl.lock().await;
+        let mut st = self.st.borrow_mut();
+        let r = self.compact(ssd, &mut g, &mut st).await;
+        drop(st);
+        match r {
+            Ok(()) => {
+                self.failed.set(false);
+                Ok(())
+            }
+            Err(e) => {
+                // the index no longer matches the log: writes are refused until a rewrite works
+                self.failed.set(true);
+                Err(status(e))
             }
         }
-        // Best effort: if the trims are lost, the next mount ignores the pages anyway (another generation, or none at all after a delete).
-        let _ = m.flush_meta().await;
     }
 
-    /// Replay generation `ns_gen`'s log.  The caller holds the lock.
+    /// Replay the log, keeping the namespaces whose tags `live` holds.  The caller holds the lock.
     #[allow(clippy::await_holding_refcell_ref)] // `st` / `idx` stay borrowed across the flash awaits: the caller holds `lock`
-    async fn replay(&self, ssd: &Ssd, ns_gen: u32) {
+    async fn replay(&self, ssd: &Ssd, live: &[KvNs]) {
         let mut m = ssd.ftl.lock().await;
         let mut st = self.st.borrow_mut();
         let st = &mut *st;
         let mut ms = KvMountStats::default();
         let mut idx = self.idx.borrow_mut();
+        let mut cfgs = self.cfgs.borrow_mut();
         idx.n = 0;
-        st.reset(ns_gen);
+        *cfgs = Cfgs::default();
+        st.reset();
 
-        // 1. the newest valid page of this generation
+        // 1. the newest valid page
         let mut best: Option<Hdr> = None;
         for pos in 0..N {
             if !m.is_mapped(lba(pos)) || m.read(lba(pos), &mut st.rd).await.is_err() {
@@ -629,14 +718,13 @@ impl NandKv {
             }
             ms.pages_read += 1;
             if let Some(h) = parse_hdr(&st.rd) {
-                if h.ns_gen == ns_gen && h.seq % N == pos && best.is_none_or(|b| h.seq > b.seq) {
+                if h.seq % N == pos && best.is_none_or(|b| h.seq > b.seq) {
                     best = Some(h);
                 }
             }
         }
 
         // 2. replay start..end
-        let mut cfg = 0u8;
         let (mut head, mut fill) = (0u64, 0usize);
         if let Some(b) = best {
             st.start = b.start;
@@ -647,11 +735,11 @@ impl NandKv {
                 }
                 None => b.seq + 1,
             };
-            let mut rp = Replay::new(&mut idx);
+            let mut rp = Replay::new(&mut idx, &mut cfgs);
             head = b.start;
             let mut s = b.start;
             while s < end {
-                let Some(h) = read_page(&mut m, s, ns_gen, &mut st.rd).await else {
+                let Some(h) = read_page(&mut m, s, &mut st.rd).await else {
                     ms.truncated = true;
                     break;
                 };
@@ -671,22 +759,26 @@ impl NandKv {
             }
             ms.truncated |= rp.partial();
             ms.records = rp.records;
-            cfg = rp.cfg;
         }
-        self.used.set(idx.used());
-        drop(idx);
-        ssd.nvme.kv.ednek.set(cfg & 1 != 0);
+        // the namespaces the table no longer holds (deleted, or created anew) are not served; the next compaction leaves them out
+        let is_live = |t: u32| live.iter().any(|n| n.tag() == t);
+        idx.keep(is_live);
+        cfgs.retain(is_live);
+        for ns in live {
+            ssd.nvme.kv.set_ednek(ns.nsid, cfgs.get(ns.tag()).is_some_and(|c| c & 1 != 0));
+        }
+        drop((idx, cfgs));
 
         // 3. the page appending resumes in (its records so far), and every other page of the ring trimmed
         st.head = head;
         st.fill = fill;
-        if fill > 0 && read_page(&mut m, head, ns_gen, &mut st.rd).await.is_some() {
+        if fill > 0 && read_page(&mut m, head, &mut st.rd).await.is_some() {
             ms.pages_read += 1;
             st.page[KV_LOG_HDR..KV_LOG_HDR + fill].copy_from_slice(&st.rd[KV_LOG_HDR..KV_LOG_HDR + fill]);
         }
         for pos in 0..N {
-            let live = best.is_some() && (pos + N - st.start % N) % N <= head - st.start;
-            if !live && m.is_mapped(lba(pos)) {
+            let in_log = best.is_some() && (pos + N - st.start % N) % N <= head - st.start;
+            if !in_log && m.is_mapped(lba(pos)) {
                 m.trim(lba(pos));
                 ms.pages_trimmed += 1;
             }
@@ -700,7 +792,17 @@ impl NandKv {
 
     /// Bring the counters the lock-free readers see up to date.  Called with the lock held and no borrow of `idx` or `st` outstanding.
     fn publish(&self) {
-        self.keys.set(self.idx.borrow().n);
+        for (k, u) in self.keys.iter().zip(&self.used) {
+            k.set(0);
+            u.set(0);
+        }
+        let idx = self.idx.borrow();
+        for (t, _) in self.cfgs.borrow().iter() {
+            if let Some(i) = ix(t >> 24) {
+                self.keys[i].set(idx.of(t).len());
+                self.used[i].set(idx.used(t));
+            }
+        }
         self.pages_in_use.set(self.st.borrow().pages_in_use());
     }
 
@@ -713,25 +815,29 @@ impl NandKv {
 
 impl core::fmt::Debug for NandKv {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("NandKv").field("keys", &self.keys.get()).field("used", &self.used.get()).field("failed", &self.failed.get()).field("log", &self.log_stats()).finish_non_exhaustive()
+        let keys: usize = self.keys.iter().map(Cell::get).sum();
+        f.debug_struct("NandKv").field("keys", &keys).field("failed", &self.failed.get()).field("log", &self.log_stats()).finish_non_exhaustive()
     }
 }
 
 impl KvBackend for NandKv {
     const NAME: &'static str = "log on the drive's NAND";
     const LIMITS: KvLimits = KvLimits { max_key_len: KV_MAX_KEY_LEN, max_value_len: KV_MAX_VALUE, max_keys: core::num::NonZeroUsize::new(KV_NAND_MAX_KEYS) };
-    /// Nothing: the store is on the flash and is replayed from there.
+    /// Nothing: the stores are on the flash and are replayed from there.
     type Persist = ();
+    /// The ring is sized for a snapshot of `KV_CAPACITY` bytes of keys + values: every namespace's together.
+    const SHARED_CAP: Option<u64> = Some(KV_CAPACITY);
 
     fn new() -> Self {
         NandKv {
             idx: RefCell::new(Index::new()),
+            cfgs: RefCell::new(Cfgs::default()),
             st: RefCell::new(LogState::new()),
             lock: FifoLock::new(),
-            mounted: Cell::new(Mounted::No),
+            mounted: Cell::new(false),
             failed: Cell::new(false),
-            used: Cell::new(0),
-            keys: Cell::new(0),
+            keys: core::array::from_fn(|_| Cell::new(0)),
+            used: core::array::from_fn(|_| Cell::new(0)),
             pages_in_use: Cell::new(1),
             stats: Cell::new(KvMountStats::default()),
         }
@@ -740,108 +846,111 @@ impl KvBackend for NandKv {
     fn restore(&self, _p: ()) {}
 
     async fn mount(&self, ssd: &Ssd) {
-        let ns_gen = ssd.ns.kv_tag();
-        if self.mounted.get() == Mounted::of(ns_gen) {
+        // ready when the namespaces the log serves are the ones the table holds
+        let same = |c: &Cfgs| {
+            let live: alloc::vec::Vec<u32> = ssd.kv_namespaces().map(KvNs::tag).collect();
+            c.n == live.len() && c.iter().all(|(t, _)| live.contains(&t))
+        };
+        if self.mounted.get() && same(&self.cfgs.borrow()) {
             return;
         }
         let _l = self.lock.lock().await;
-        if self.mounted.get() == Mounted::of(ns_gen) {
+        if self.mounted.get() && same(&self.cfgs.borrow()) {
             return;
         }
-        match ns_gen {
-            Some(g) => self.replay(ssd, g).await,
-            None => {
-                self.idx.borrow_mut().n = 0;
-                self.used.set(0);
-                ssd.nvme.kv.ednek.set(false);
+        let live: alloc::vec::Vec<KvNs> = ssd.kv_namespaces().collect();
+        self.replay(ssd, &live).await;
+        // a namespace the table holds that the log has no record of (created, and its first record lost) is there, empty
+        for ns in &live {
+            let mut c = self.cfgs.borrow_mut();
+            if c.get(ns.tag()).is_none() {
+                c.set(ns.tag(), 0);
             }
         }
-        self.mounted.set(Mounted::of(ns_gen));
+        self.mounted.set(true);
         self.publish();
     }
 
-    #[allow(clippy::await_holding_refcell_ref)] // `st` / `idx` stay borrowed across the flash awaits: the caller holds `lock`
-    async fn start(&self, ssd: &Ssd) -> Result<(), NvmeStatus> {
+    async fn start(&self, ssd: &Ssd, ns: KvNs) -> Result<(), NvmeStatus> {
+        self.mount(ssd).await;
         let _l = self.lock.lock().await;
-        let ns_gen = ssd.ns.kv_tag().unwrap_or(0);
-        Self::wipe(ssd).await;
-        self.idx.borrow_mut().n = 0;
-        self.used.set(0);
-        self.failed.set(false);
-        self.mounted.set(Mounted::Gen(ns_gen));
-        // an empty snapshot: the new generation's first page
-        let mut g = ssd.ftl.lock().await;
-        let mut st = self.st.borrow_mut();
-        st.reset(ns_gen);
-        let r = self.compact(ssd, &mut g, &mut st, 0).await;
-        drop(st);
+        self.idx.borrow_mut().drop_ns(ns.tag());
+        self.cfgs.borrow_mut().set(ns.tag(), 0);
+        // a DROP (whatever a namespace of this tag left) and its settings; a store that refuses writes is rewritten instead, which clears that
+        let r = if self.failed.get() {
+            self.rewrite(ssd).await
+        } else {
+            let h = rec_hdr(R_DROP, ns.tag(), 0, 0);
+            let c = rec_hdr(R_CFG, ns.tag(), 0, 1);
+            self.record(ssd, &[Part::Bytes(&h), Part::Bytes(&c), Part::Bytes(&[0])], 2 * REC_HDR + 1, 0).await.map(|_| ())
+        };
         self.publish();
-        r.map_err(|e| self.fail_rewrite(e))
+        r
     }
 
-    async fn stop(&self, ssd: &Ssd) {
+    async fn stop(&self, ssd: &Ssd, ns: KvNs) {
         let _l = self.lock.lock().await;
-        Self::wipe(ssd).await;
-        self.idx.borrow_mut().n = 0;
-        self.used.set(0);
-        self.st.borrow_mut().reset(0);
-        self.mounted.set(Mounted::NoNamespace);
+        self.idx.borrow_mut().drop_ns(ns.tag());
+        self.cfgs.borrow_mut().remove(ns.tag());
+        // the rewrite trims the pages that held its keys (a failed one leaves them to the next mount, which drops them)
+        let _ = self.rewrite(ssd).await;
         self.publish();
     }
 
-    #[allow(clippy::await_holding_refcell_ref)] // `st` / `idx` stay borrowed across the flash awaits: the caller holds `lock`
-    async fn clear(&self, ssd: &Ssd) -> Result<(), NvmeStatus> {
-        if self.mounted.get() == Mounted::NoNamespace {
-            return Ok(()); // no namespace
+    async fn clear(&self, ssd: &Ssd, ns: KvNs) -> Result<(), NvmeStatus> {
+        let _l = self.lock.lock().await;
+        if self.cfgs.borrow().get(ns.tag()).is_none() {
+            return Ok(()); // no such namespace in the log
         }
-        let _l = self.lock.lock().await;
-        self.idx.borrow_mut().n = 0;
-        self.used.set(0);
-        self.failed.set(false); // a snapshot starts the log afresh
-        let mut g = ssd.ftl.lock().await;
-        let mut st = self.st.borrow_mut();
-        let r = self.compact(ssd, &mut g, &mut st, u8::from(ssd.nvme.kv.ednek.get())).await;
-        drop(st);
+        self.idx.borrow_mut().drop_ns(ns.tag());
+        let r = self.rewrite(ssd).await;
         self.publish();
-        r.map_err(|e| self.fail_rewrite(e))
+        r
     }
 
-    async fn save_config(&self, ssd: &Ssd) -> Result<(), NvmeStatus> {
+    async fn save_config(&self, ssd: &Ssd, ns: KvNs, cfg: u8) -> Result<(), NvmeStatus> {
         let _l = self.lock.lock().await;
-        let v = [u8::from(ssd.nvme.kv.ednek.get())];
-        let r = self.record(ssd, &[Part::Bytes(&rec_hdr(R_CFG, 0, 1)), Part::Bytes(&v)], REC_HDR + 1, 0).await;
+        let r = self.record(ssd, &[Part::Bytes(&rec_hdr(R_CFG, ns.tag(), 0, 1)), Part::Bytes(&[cfg])], REC_HDR + 1, 0).await;
+        if r.is_ok() {
+            self.cfgs.borrow_mut().set(ns.tag(), cfg);
+        }
         self.publish();
         r.map(|_| ())
     }
 
-    async fn put(&self, ssd: &Ssd, key: &[u8], val: Stage, so: u32, cap: u64) -> Result<(), NvmeStatus> {
+    async fn put(&self, ssd: &Ssd, ns: KvNs, key: &[u8], val: Stage, so: u32) -> Result<(), NvmeStatus> {
         let _l = self.lock.lock().await;
-        let old = self.idx.borrow().get(key).map(|s| s.vlen as usize);
+        let t = ns.tag();
+        let (old, used, all, n) = {
+            let idx = self.idx.borrow();
+            (idx.get(t, key).map(|s| s.vlen as usize), idx.used(t), idx.used_all(), idx.n)
+        };
         match old {
             None if so & SO_ONLY_IF_EXISTS != 0 => return Err(NvmeStatus::KV_KEY_DOES_NOT_EXIST),
             Some(_) if so & SO_ONLY_IF_NEW != 0 => return Err(NvmeStatus::KV_KEY_EXISTS),
             _ => {}
         }
-        let nu = self.used.get() - old.map_or(0, |v| (key.len() + v) as u64) + (key.len() + val.len) as u64;
-        if nu > cap.min(KV_CAPACITY) || (old.is_none() && self.idx.borrow().n >= KV_NAND_MAX_KEYS) {
+        let old_bytes = old.map_or(0, |v| (key.len() + v) as u64);
+        let new_bytes = (key.len() + val.len) as u64;
+        // the namespace's own capacity, and what the ring holds for all of them
+        if used - old_bytes + new_bytes > ns.cap || all - old_bytes + new_bytes > KV_CAPACITY || (old.is_none() && n >= KV_NAND_MAX_KEYS) {
             return Err(NvmeStatus::CAPACITY_EXCEEDED);
         }
-        let h = rec_hdr(R_PUT, key.len(), val.len);
+        let h = rec_hdr(R_PUT, t, key.len(), val.len);
         let r = self.record(ssd, &[Part::Bytes(&h), Part::Bytes(key), Part::Staged(val)], REC_HDR + key.len() + val.len, key.len()).await;
         if let Ok(pos) = r {
-            self.idx.borrow_mut().commit(key, pos, val.len);
-            self.used.set(nu);
+            self.idx.borrow_mut().commit(t, key, pos, val.len);
         }
         self.publish();
         r.map(|_| ())
     }
 
     #[allow(clippy::await_holding_refcell_ref)] // `st` / `idx` stay borrowed across the flash awaits: the caller holds `lock`
-    async fn get(&self, ssd: &Ssd, key: &[u8], dst: Stage) -> Result<usize, NvmeStatus> {
+    async fn get(&self, ssd: &Ssd, ns: KvNs, key: &[u8], dst: Stage) -> Result<usize, NvmeStatus> {
         let _l = self.lock.lock().await; // no compaction moves the value meanwhile
         let (pos, vlen) = {
             let idx = self.idx.borrow();
-            let sl = idx.get(key).ok_or(NvmeStatus::KV_KEY_DOES_NOT_EXIST)?;
+            let sl = idx.get(ns.tag(), key).ok_or(NvmeStatus::KV_KEY_DOES_NOT_EXIST)?;
             (sl.pos, sl.vlen as usize)
         };
         let len = vlen.min(dst.len);
@@ -851,7 +960,7 @@ impl KvBackend for NandKv {
         let (mut p, mut done) = (pos, 0usize);
         while done < len {
             let (seq, off) = (p / PAY, (p % PAY) as usize);
-            read_page(&mut m, seq, st.ns_gen, &mut st.rd).await.ok_or(NvmeStatus::KV_UNRECOVERED_ERROR)?;
+            read_page(&mut m, seq, &mut st.rd).await.ok_or(NvmeStatus::KV_UNRECOVERED_ERROR)?;
             let n = (len - done).min(KV_LOG_PAYLOAD - off);
             ssd.mem.borrow_mut().dev[dst.off + done..dst.off + done + n].copy_from_slice(&st.rd[KV_LOG_HDR + off..KV_LOG_HDR + off + n]);
             (p, done) = (p + n as u64, done + n);
@@ -859,31 +968,33 @@ impl KvBackend for NandKv {
         Ok(vlen)
     }
 
-    async fn delete(&self, ssd: &Ssd, key: &[u8]) -> Result<bool, NvmeStatus> {
+    async fn delete(&self, ssd: &Ssd, ns: KvNs, key: &[u8]) -> Result<bool, NvmeStatus> {
         let _l = self.lock.lock().await;
-        let Some(vlen) = self.idx.borrow().get(key).map(|s| u64::from(s.vlen)) else { return Ok(false) };
-        let r = self.record(ssd, &[Part::Bytes(&rec_hdr(R_DEL, key.len(), 0)), Part::Bytes(key)], REC_HDR + key.len(), key.len()).await;
+        let t = ns.tag();
+        if self.idx.borrow().get(t, key).is_none() {
+            return Ok(false);
+        }
+        let r = self.record(ssd, &[Part::Bytes(&rec_hdr(R_DEL, t, key.len(), 0)), Part::Bytes(key)], REC_HDR + key.len(), key.len()).await;
         if r.is_ok() {
             let mut idx = self.idx.borrow_mut();
-            if let Ok(i) = idx.find(key) {
+            if let Ok(i) = idx.find(t, key) {
                 idx.remove(i);
             }
-            drop(idx);
-            self.used.set(self.used.get() - key.len() as u64 - vlen);
         }
         self.publish();
         r.map(|_| true)
     }
 
-    async fn exists(&self, _ssd: &Ssd, key: &[u8]) -> Result<bool, NvmeStatus> {
-        Ok(self.idx.borrow().get(key).is_some())
+    async fn exists(&self, _ssd: &Ssd, ns: KvNs, key: &[u8]) -> Result<bool, NvmeStatus> {
+        Ok(self.idx.borrow().get(ns.tag(), key).is_some())
     }
 
-    async fn list(&self, _ssd: &Ssd, from: &[u8], each: &mut dyn FnMut(&[u8]) -> bool) -> Result<(), NvmeStatus> {
+    async fn list(&self, _ssd: &Ssd, ns: KvNs, from: &[u8], each: &mut dyn FnMut(&[u8]) -> bool) -> Result<(), NvmeStatus> {
         let idx = self.idx.borrow();
+        let keys = idx.of(ns.tag());
         // List starts at the key given (KV 1.0e 3.2.2): inclusive
-        let first = idx.live().partition_point(|s| s.key() < from);
-        for s in &idx.live()[first..] {
+        let first = keys.partition_point(|s| s.key() < from);
+        for s in &keys[first..] {
             if !each(s.key()) {
                 break;
             }
@@ -891,18 +1002,18 @@ impl KvBackend for NandKv {
         Ok(())
     }
 
-    fn len(&self) -> usize {
-        self.keys.get()
+    fn len(&self, nsid: u32) -> usize {
+        ix(nsid).map_or(0, |i| self.keys[i].get())
     }
-    fn bytes_used(&self) -> u64 {
-        self.used.get()
+    fn bytes_used(&self, nsid: u32) -> u64 {
+        ix(nsid).map_or(0, |i| self.used[i].get())
     }
     fn mounted(&self) -> bool {
-        self.mounted.get() != Mounted::No
+        self.mounted.get()
     }
 
     fn remount(&self) {
-        self.mounted.set(Mounted::No);
+        self.mounted.set(false);
         self.failed.set(false); // a log read with the wrong keys looked damaged: the replay decides again
     }
     fn failed(&self) -> bool {

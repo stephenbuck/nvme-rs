@@ -738,7 +738,7 @@ impl Ssd {
             OP_SET_FEATURES => {
                 let mut r = self.admin_set_features(&cmd).await;
                 if (cmd.cdw10 & 0xFF) as u8 == FID_KV_CONFIG && r.0 == NvmeStatus::SUCCESS {
-                    if let Err(e) = self.kv_persist_cfg().await {
+                    if let Err(e) = self.kv_persist_cfg(cmd.nsid).await {
                         r = (e, 0); // the setting is in RAM but not on the flash
                     }
                 }
@@ -1002,7 +1002,7 @@ impl Ssd {
                         _ => return Err(NvmeStatus::INVALID_FIELD),
                     }
                 } else {
-                    self.write_cs_identify_ns(self.ns_active_csi(cmd.nsid), csi, b)?;
+                    self.write_cs_identify_ns(cmd.nsid, self.ns_active_csi(cmd.nsid), csi, b)?;
                 }
             }
             // 1.4+: Namespace Granularity List, UUID List
@@ -1029,7 +1029,7 @@ impl Ssd {
                             return Err(NvmeStatus::INVALID_FIELD);
                         }
                     }
-                    have => self.write_cs_identify_ns(have, csi, b)?,
+                    have => self.write_cs_identify_ns(cmd.nsid, have, csi, b)?,
                 }
             }
             CNS_NAMESPACE => {
@@ -1061,7 +1061,7 @@ impl Ssd {
     }
 
     /// Command set specific Identify Namespace data of a namespace whose command set is `have`, asked for `csi`.
-    fn write_cs_identify_ns(&self, have: Option<u8>, csi: u8, b: &mut [u8]) -> Result<(), NvmeStatus> {
+    fn write_cs_identify_ns(&self, nsid: u32, have: Option<u8>, csi: u8, b: &mut [u8]) -> Result<(), NvmeStatus> {
         match have {
             None => return Err(NvmeStatus::INVALID_NAMESPACE),
             Some(c) if c != csi => return Err(NvmeStatus::INVALID_FIELD),
@@ -1070,7 +1070,7 @@ impl Ssd {
                 crate::nvme::write_nvm_csi_ns_hints(b);
             }
             Some(CSI_SLM) => crate::slm::write_slm_identify_namespace(self.slm_size(), b),
-            Some(CSI_KV) => self.kv_identify_ns(b),
+            Some(CSI_KV) => self.kv_identify_ns(nsid, b),
             Some(CSI_ZNS) => crate::zns::write_zns_identify_namespace(b),
             Some(_) => crate::compute::write_cp_identify_namespace(b),
         }
@@ -1385,7 +1385,7 @@ impl Ssd {
                 }
                 Ok(())
             }
-            (None, Some(NsKind::Kv)) => self.kv_clear().await,
+            (None, Some(NsKind::Kv)) => self.kv_clear(nsid).await,
             (None, Some(NsKind::Zoned)) => self.zns_clear().await,
             #[cfg(feature = "cs")]
             (None, Some(NsKind::Compute)) => {
@@ -1934,8 +1934,8 @@ impl Ssd {
     async fn admin_format(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {
         let lbaf = cmd.cdw10 & 0xF;
         let ses = (cmd.cdw10 >> 9) & 7;
-        let kv_ns = self.kv_nsid() == Some(cmd.nsid);
-        let zns_ns = self.zns_nsid() == Some(cmd.nsid);
+        let kv_ns = self.kv_active(cmd.nsid);
+        let zns_ns = self.zns_active(cmd.nsid);
         let nvm_ns = if cmd.nsid == NSID_ALL { None } else { self.ns_io(cmd.nsid) };
         // the memory namespace: one format (index 0), and formatting it clears every byte (SLM 1.2 sections 4.1.3, 4.1.6.1)
         #[cfg(feature = "cs")]
@@ -2010,7 +2010,7 @@ impl Ssd {
             // Formatting the KV namespace deletes every key, the zoned namespace
             // resets every zone; NVM data is untouched.
             if kv_ns {
-                if let Err(e) = self.kv_clear().await {
+                if let Err(e) = self.kv_clear(cmd.nsid).await {
                     self.nvme.format_busy_clear();
                     return (e, 0);
                 }
@@ -2036,7 +2036,7 @@ impl Ssd {
         };
         self.pi_set_format(nvm_ids, newfmt).await;
         if cmd.nsid == NSID_ALL {
-            if let Err(e) = self.kv_clear().await {
+            if let Err(e) = self.kv_clear(NSID_ALL).await {
                 self.nvme.format_busy_clear();
                 return (e, 0);
             }
@@ -2084,7 +2084,7 @@ impl Ssd {
         self.drain_for_erase().await;
         let t = now_ns();
         self.fw.poison_clear();
-        let _ = self.kv_clear().await; // the keys and zones go first, so the erase below takes their old pages with it
+        let _ = self.kv_clear(NSID_ALL).await; // the keys and zones go first, so the erase below takes their old pages with it
         let _ = self.zns_clear().await;
         #[cfg(feature = "crypto-erase")]
         if crypto {

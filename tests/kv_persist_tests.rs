@@ -489,3 +489,86 @@ mod nand {
         });
     }
 }
+
+/// Several key-value namespaces: each has its own keys, capacity and EDNEK, all of them come back after a power cycle, and deleting one
+/// leaves the others' keys (with the NAND log, every namespace's records share one ring).
+#[test]
+fn several_key_value_namespaces_keep_their_own_keys() {
+    let cap = KV_CAPACITY / 2; // the NAND log holds KV_CAPACITY for all of them together
+    let ssd = Ssd::new();
+    let (a, b) = run(&ssd, async {
+        let a = ssd.ns_create_kv(cap).await.unwrap();
+        let b = ssd.ns_create_kv(cap).await.unwrap();
+        assert_ne!(a, b);
+        ssd.kv_select(Some(a));
+        ssd.kv_store(b"k", b"in a").await.unwrap();
+        ssd.kv_store(b"only-a", b"1").await.unwrap();
+        ssd.kv_set_ednek(true).await.unwrap();
+        ssd.kv_select(Some(b));
+        ssd.kv_store(b"k", b"in b").await.unwrap();
+        assert_eq!(ssd.kv_retrieve(b"only-a").await.unwrap_err(), NvmeStatus::KV_KEY_DOES_NOT_EXIST, "a's key is not b's");
+        assert_eq!(ssd.kv_get_ednek().await, Ok(false), "EDNEK is per namespace");
+        // b's capacity is its own: it fills at `cap` bytes of keys + values, whatever a holds
+        let v = vec![0u8; nvme_rs::kv::KV_LIMITS.max_value_len.min(4096)];
+        let mut stored = 0u64;
+        let err = loop {
+            let k = format!("f{stored}");
+            match ssd.kv_store(k.as_bytes(), &v).await {
+                Ok(()) => stored += 1,
+                Err(e) => break e,
+            }
+        };
+        assert_eq!(err, NvmeStatus::CAPACITY_EXCEEDED);
+        assert!(stored * v.len() as u64 <= cap && (stored + 1) * (v.len() as u64 + 8) > cap, "{stored} values");
+        for i in 0..stored {
+            ssd.kv_delete(format!("f{i}").as_bytes()).await.unwrap();
+        }
+        (a, b)
+    });
+    let ssd = ssd.power_cycle();
+    run(&ssd, async {
+        ssd.kv_select(Some(a));
+        assert_eq!(ssd.kv_retrieve(b"k").await.unwrap(), b"in a");
+        assert_eq!(ssd.kv_list(b"").await.unwrap().len(), 2);
+        assert_eq!(ssd.kv_get_ednek().await, Ok(true));
+        ssd.kv_select(Some(b));
+        assert_eq!(ssd.kv_retrieve(b"k").await.unwrap(), b"in b");
+        assert_eq!(ssd.kv_list(b"").await.unwrap().len(), 1);
+        assert_eq!(ssd.kv_get_ednek().await, Ok(false));
+        // Format of one namespace leaves the other's keys
+        assert_eq!(ssd.kv_format(b).await, NvmeStatus::SUCCESS);
+        assert!(ssd.kv_list(b"").await.unwrap().is_empty());
+        ssd.kv_select(Some(a));
+        assert_eq!(ssd.kv_retrieve(b"k").await.unwrap(), b"in a");
+        // and deleting one leaves the other's
+        ssd.ns_delete(a).await.unwrap();
+        assert_eq!(ssd.kv_store(b"x", b"y").await, Err(NvmeStatus::INVALID_NAMESPACE), "a is gone");
+        ssd.kv_select(Some(b));
+        ssd.kv_store(b"k", b"b again").await.unwrap();
+    });
+    let ssd = ssd.power_cycle();
+    run(&ssd, async {
+        ssd.kv_select(Some(b));
+        assert_eq!(ssd.kv_retrieve(b"k").await.unwrap(), b"b again");
+        // a namespace created at a's NSID again starts empty
+        assert_eq!(ssd.ns_create_kv(cap).await, Ok(a));
+        ssd.kv_select(Some(a));
+        assert!(ssd.kv_list(b"").await.unwrap().is_empty(), "a new namespace has none of the old one's keys");
+        assert_eq!(ssd.kv_get_ednek().await, Ok(false));
+    });
+}
+
+/// On a store the namespaces share (the NAND log), their capacities together may not pass it.
+#[test]
+fn a_shared_store_limits_the_namespaces_together() {
+    let Some(total) = nvme_rs::kv::KV_SHARED_CAP else { return };
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        let a = ssd.ns_create_kv(total - 100).await.unwrap();
+        assert_eq!(ssd.ns_create_kv(101).await, Err(NvmeStatus::NS_INSUFFICIENT_CAPACITY));
+        let b = ssd.ns_create_kv(100).await.unwrap();
+        ssd.ns_delete(a).await.unwrap();
+        assert!(ssd.ns_create_kv(total - 100).await.is_ok(), "deleting one frees its share");
+        ssd.ns_delete(b).await.unwrap();
+    });
+}

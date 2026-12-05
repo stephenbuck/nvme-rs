@@ -219,8 +219,15 @@ enum Slot {
     Nvm(NsEntry),
     /// The key-value namespace: `cap` bytes of keys + values, in the store (no extent).
     Kv { cap: u64 },
-    /// The zoned namespace (the compiled-in zone area, no extent).
-    Zoned,
+    /// A zoned namespace: a run of the compiled-in zones (no extent).
+    Zoned(ZoneRun),
+}
+
+/// The zones a zoned namespace holds: `count` zones of the zone area from zone `first`, its zone 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ZoneRun {
+    pub first: u32,
+    pub count: u32,
 }
 
 impl Slot {
@@ -228,7 +235,7 @@ impl Slot {
         match self {
             Slot::Nvm(_) => NsKind::Nvm,
             Slot::Kv { .. } => NsKind::Kv,
-            Slot::Zoned => NsKind::Zoned,
+            Slot::Zoned(_) => NsKind::Zoned,
         }
     }
 }
@@ -315,15 +322,51 @@ impl NsTable {
     /// NSID of the zoned namespace, when allocated.
     #[must_use]
     pub fn zns(&self) -> Option<u32> {
-        self.s.iter().position(|x| matches!(x, Some(Slot::Zoned))).map(slot_nsid)
+        self.zoned().next().map(|(n, _)| n)
+    }
+    /// The key-value namespaces, in NSID order.
+    pub fn kvs(&self) -> impl Iterator<Item = KvExt> + '_ {
+        self.s.iter().enumerate().filter_map(|(i, x)| match x {
+            Some(Slot::Kv { cap }) => Some(KvExt { nsid: slot_nsid(i), cap: *cap }),
+            _ => None,
+        })
+    }
+    /// The key-value namespace `nsid`.
+    #[must_use]
+    pub fn kv_of(&self, nsid: u32) -> Option<KvExt> {
+        match self.slot(nsid) {
+            Some(Slot::Kv { cap }) => Some(KvExt { nsid, cap }),
+            _ => None,
+        }
+    }
+    /// The zoned namespaces and their zones, in NSID order.
+    pub fn zoned(&self) -> impl Iterator<Item = (u32, ZoneRun)> + '_ {
+        self.s.iter().enumerate().filter_map(|(i, x)| match x {
+            Some(Slot::Zoned(r)) => Some((slot_nsid(i), *r)),
+            _ => None,
+        })
+    }
+    /// The zones of the zoned namespace `nsid`.
+    #[must_use]
+    pub fn zones_of(&self, nsid: u32) -> Option<ZoneRun> {
+        match self.slot(nsid) {
+            Some(Slot::Zoned(r)) => Some(r),
+            _ => None,
+        }
+    }
+    /// The lowest run of `count` zones (of `total`) no zoned namespace holds.
+    #[must_use]
+    pub fn free_zones(&self, count: u32, total: u32) -> Option<ZoneRun> {
+        let taken = |z: u32| self.zoned().any(|(_, r)| z >= r.first && z < r.first + r.count);
+        (0..=total.checked_sub(count)?).find(|&f| (f..f + count).all(|z| !taken(z))).map(|first| ZoneRun { first, count })
     }
     /// Put the key-value namespace at `nsid` (a pool NSID).
     pub fn set_kv(&mut self, nsid: u32, cap: u64) {
         self.set(nsid, Some(Slot::Kv { cap }));
     }
     /// Put the zoned namespace at `nsid` (a pool NSID).
-    pub fn set_zns(&mut self, nsid: u32) {
-        self.set(nsid, Some(Slot::Zoned));
+    pub fn set_zns(&mut self, nsid: u32, zones: ZoneRun) {
+        self.set(nsid, Some(Slot::Zoned(zones)));
     }
 }
 
@@ -367,18 +410,20 @@ impl NsState {
     pub fn zns_nsid(&self) -> Option<u32> {
         self.t.borrow().zns()
     }
+    /// The key-value namespace `nsid`.
+    #[must_use]
+    pub fn kv_of(&self, nsid: u32) -> Option<KvExt> {
+        self.t.borrow().kv_of(nsid)
+    }
+    /// The zones of the zoned namespace `nsid`.
+    #[must_use]
+    pub fn zones_of(&self, nsid: u32) -> Option<ZoneRun> {
+        self.t.borrow().zones_of(nsid)
+    }
     /// What `nsid` holds among the NVM, key-value and zoned namespaces.
     #[must_use]
     pub fn kind_of(&self, nsid: u32) -> Option<NsKind> {
         self.t.borrow().kind_of(nsid)
-    }
-    /// The key-value namespace's life as one number, for stores that tag their data with it: its NSID (high byte) and generation
-    /// (low 24 bits).  Different for every create, wherever the pool put it; the generation part wraps after 2^24 creates of one NSID,
-    /// which is accepted (a store would have to outlive sixteen million deletes of its namespace to meet an old tag).
-    #[must_use]
-    pub fn kv_tag(&self) -> Option<u32> {
-        const _: () = assert!(NS_DYN_FIRST + NS_DYN_COUNT <= 256, "an NSID must fit the tag's high byte");
-        self.kv_nsid().map(|n| n << 24 | self.gen_of(n) & 0x00FF_FFFF)
     }
     /// Generation counter of a pool NSID or NSID 1 (bumped by every create; part of the NGUID), 0 for the others.
     #[must_use]
@@ -477,9 +522,9 @@ impl NsState {
         *self.gens.borrow_mut() = p.1;
     }
     /// Size of the record for a full table.
-    pub const IMAGE_MAX: usize = 2 + 4 * NS_SLOTS + NS_SLOTS * 34 + TAIL_LEN;
+    pub const IMAGE_MAX: usize = 2 + 4 * NS_SLOTS + NS_SLOTS * 34 + 1 + NS_DYN_COUNT as usize * EXT_LEN;
     /// The record format.  A record of another one is not read: the drive starts from the factory table.
-    pub const RECORD_VERSION: u8 = 2;
+    pub const RECORD_VERSION: u8 = 3;
     /// The record into `out`, returning its length: `version, count, gens.., (nsid, base, nsze, ncap, attached, gen).., kv nsid, kv capacity,
     /// zns nsid` (4 bytes per generation counter, 34 per entry; an NSID of 0 = not allocated).  No heap.
     pub fn write_bytes(&self, out: &mut [u8; Self::IMAGE_MAX]) -> usize {
@@ -501,11 +546,20 @@ impl NsState {
             out[o + 30..o + 34].copy_from_slice(&e.gen.to_le_bytes());
             o += 34;
         }
-        let kv = t.kv();
-        out[o..o + 4].copy_from_slice(&kv.map_or(0, |k| k.nsid).to_le_bytes());
-        out[o + 4..o + 12].copy_from_slice(&kv.map_or(0, |k| k.cap).to_le_bytes());
-        out[o + 12..o + 16].copy_from_slice(&t.zns().unwrap_or(0).to_le_bytes());
-        o + TAIL_LEN
+        // the namespaces without an extent: NSID, kind, and the key-value capacity or the zoned run (first zone, count)
+        let at = o;
+        o += 1;
+        let mut m = 0u8;
+        let ext = t.kvs().map(|k| (k.nsid, EXT_KV, k.cap)).chain(t.zoned().map(|(n, r)| (n, EXT_ZONED, u64::from(r.first) | u64::from(r.count) << 32)));
+        for (nsid, kind, v) in ext {
+            out[o..o + 4].copy_from_slice(&nsid.to_le_bytes());
+            out[o + 4] = kind;
+            out[o + 5..o + 13].copy_from_slice(&v.to_le_bytes());
+            o += EXT_LEN;
+            m += 1;
+        }
+        out[at] = m;
+        o
     }
     /// [`write_bytes`](Self::write_bytes) as a `Vec` (for the NOR record list).
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -518,13 +572,18 @@ impl NsState {
     pub fn from_bytes(b: &[u8]) -> Option<(NsTable, [u32; NS_SLOTS])> {
         let gl = 4 * NS_SLOTS;
         if *b.first()? != Self::RECORD_VERSION {
-            return None;
+            return None; // another format: the factory table
         }
         let n = *b.get(1)? as usize;
         let ents = 2 + gl + n * 34;
-        if n > NS_SLOTS || b.len() != ents + TAIL_LEN {
+        if n > NS_SLOTS {
             return None;
         }
+        let m = *b.get(ents)? as usize;
+        if m > NS_DYN_COUNT as usize || b.len() != ents + 1 + m * EXT_LEN {
+            return None;
+        }
+        let ext = (0..m).map(|i| ents + 1 + i * EXT_LEN).map(|o| (get_u32(b, o), b[o + 4], get_u64(b, o + 5)));
         let u32_at = |o: usize| get_u32(b, o);
         let u64_at = |o: usize| get_u64(b, o);
         let mut g = [0u32; NS_SLOTS];
@@ -545,27 +604,32 @@ impl NsState {
             }
             t.put(e);
         }
-        let (kv, cap, zns) = (u32_at(ents), u64_at(ents + 4), u32_at(ents + 12));
-        // a pool NSID no other namespace holds, of a command set the build has
-        let free = |nsid: u32, t: &NsTable| ns_managed(nsid) && t.kind_of(nsid).is_none();
-        if kv != 0 {
-            if !cfg!(feature = "kv") || !free(kv, &t) || cap == 0 || cap > KV_CAPACITY_MAX.max(KV_CAPACITY) {
+        // each at a pool NSID no other namespace holds, of a command set the build has; zoned runs inside the zone area, not shared
+        for (nsid, kind, v) in ext {
+            if !(NS_DYN_FIRST..NS_DYN_FIRST + NS_DYN_COUNT).contains(&nsid) || t.kind_of(nsid).is_some() {
                 return None;
             }
-            t.set_kv(kv, cap);
-        }
-        if zns != 0 {
-            if !cfg!(feature = "zns") || !free(zns, &t) {
-                return None;
+            match kind {
+                EXT_KV if cfg!(feature = "kv") && v != 0 && v <= KV_CAPACITY_MAX.max(KV_CAPACITY) => t.set_kv(nsid, v),
+                EXT_ZONED if cfg!(feature = "zns") => {
+                    let r = ZoneRun { first: v as u32, count: (v >> 32) as u32 };
+                    let fits = r.count > 0 && r.first.checked_add(r.count).is_some_and(|e| e as usize <= ZNS_ZONES);
+                    if !fits || t.zoned().any(|(_, x)| r.first < x.first + x.count && x.first < r.first + r.count) {
+                        return None;
+                    }
+                    t.set_zns(nsid, r);
+                }
+                _ => return None,
             }
-            t.set_zns(zns);
         }
         Some((t, g))
     }
 }
 
-/// Bytes of the record after the NVM entries: the key-value NSID and capacity, the zoned NSID.
-const TAIL_LEN: usize = 16;
+/// A namespace without an extent in a version 3 record: NSID (4), kind (1), value (8).
+const EXT_LEN: usize = 13;
+const EXT_KV: u8 = 1;
+const EXT_ZONED: u8 = 2;
 
 /// Controller list (Identify CNS 12h / 13h, and the Attach data): count then ascending identifiers.
 #[must_use]
@@ -649,7 +713,27 @@ impl Ssd {
         }
     }
 
-    /// NSID of the key-value namespace, when allocated (2.0+).
+    /// Blocks that locking ranges on `nsid` may cover: an NVM namespace's size, and NSID 1's whole LBA space while it is deleted (its
+    /// locking rows outlive it, and a namespace created at NSID 1 again may be as large); `None` for any other NSID that holds no
+    /// NVM namespace.
+    #[cfg(feature = "tcg")]
+    pub(crate) fn ns_lock_blocks(&self, nsid: u32) -> Option<u64> {
+        match self.ns.get(nsid) {
+            Some(e) => Some(e.nsze),
+            None => (nsid == NSID && self.ns_kind(nsid).is_none_or(NsKind::has_lbas)).then_some(LOGICAL_BLOCKS as u64),
+        }
+    }
+
+    /// Is `nsid` a key-value namespace this build and revision serve?
+    pub fn kv_active(&self, nsid: u32) -> bool {
+        cfg!(feature = "kv") && self.nvme.version >= NvmeVersion::V2_0 && self.ns.kv_of(nsid).is_some()
+    }
+    /// Is `nsid` a zoned namespace this build and revision serve?
+    pub fn zns_active(&self, nsid: u32) -> bool {
+        cfg!(feature = "zns") && self.nvme.version >= NvmeVersion::V2_0 && self.ns.zones_of(nsid).is_some()
+    }
+
+    /// NSID of the lowest-numbered key-value namespace, when there is one (2.0+).
     pub fn kv_nsid(&self) -> Option<u32> {
         self.ns.kv_nsid().filter(|_| cfg!(feature = "kv") && self.nvme.version >= NvmeVersion::V2_0)
     }
@@ -1006,11 +1090,12 @@ impl Ssd {
     /// Create the key-value namespace (there is one) at the lowest free pool NSID: NSZE of the create data is its capacity in bytes of keys
     /// + values, at most `KV_CAPACITY_MAX`.  It takes no LBAs (the store is the build's backend) and is active at once (no attachment).
     async fn ns_create_kv_cmd(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {
-        let nsze = match self.pool_create_nsze(cmd, self.ns.kv().is_some()).await {
+        let nsze = match self.pool_create_nsze(cmd, false).await {
             Ok(n) => n,
             Err(s) => return (s, 0),
         };
-        if nsze > KV_CAPACITY_MAX {
+        // one namespace's most, and for a store the namespaces share (the NAND log) what is left of it
+        if nsze > KV_CAPACITY_MAX || !self.kv_fits(nsze) {
             return (NvmeStatus::NS_INSUFFICIENT_CAPACITY, 0);
         }
         let Some(nsid) = self.ns.free_pool_nsid() else {
@@ -1018,13 +1103,10 @@ impl Ssd {
         };
         self.ns.gens.borrow_mut()[gen_idx(nsid)] += 1;
         self.ns.t.borrow_mut().set_kv(nsid, nsze);
-        // an empty store; one that is not connected (kv-stub: Not Ready) leaves a namespace whose commands answer Not Ready
-        match self.kv_start().await {
-            Ok(()) | Err(NvmeStatus::NAMESPACE_NOT_READY) => {}
-            Err(s) => {
-                self.ns.t.borrow_mut().remove(nsid);
-                return (s, 0);
-            }
+        // an empty store (a store that is not reachable yet is emptied when it is: the backend reports readiness per command)
+        if let Err(s) = self.kv_start(nsid).await {
+            self.ns.t.borrow_mut().remove(nsid);
+            return (s, 0);
         }
         self.pool_create_done(nsid).await
     }
@@ -1051,7 +1133,7 @@ impl Ssd {
             return (s, 0);
         }
         self.ns.gens.borrow_mut()[gen_idx(nsid)] += 1;
-        self.ns.t.borrow_mut().set_zns(nsid);
+        self.ns.t.borrow_mut().set_zns(nsid, ZoneRun { first: 0, count: ZNS_ZONES as u32 });
         self.pool_create_done(nsid).await
     }
 
@@ -1063,12 +1145,14 @@ impl Ssd {
         }
         // the key-value and zoned namespaces go with "all", or on their own
         let all = cmd.nsid == NSID_ALL;
-        let kv = self.kv_nsid().filter(|&n| all || n == cmd.nsid);
-        let zns = self.zns_nsid().filter(|&n| all || n == cmd.nsid);
-        let others = move || kv.into_iter().chain(zns);
+        let snap = self.ns.list();
+        // (the ones this build serves: a namespace of a compiled-out command set is not active, as for I/O)
+        let kv: Vec<u32> = snap.kvs().map(|k| k.nsid).filter(|&n| (all || n == cmd.nsid) && self.kv_active(n)).collect();
+        let zns: Vec<u32> = snap.zoned().map(|(n, _)| n).filter(|&n| (all || n == cmd.nsid) && self.zns_active(n)).collect();
+        let others = || kv.iter().chain(zns.iter()).copied();
         let targets: NsTable = if all {
-            self.ns.list()
-        } else if kv.is_some() || zns.is_some() {
+            snap
+        } else if !kv.is_empty() || !zns.is_empty() {
             NsTable::empty()
         } else if !self.nsid_in_range(cmd.nsid) {
             return (NvmeStatus::INVALID_NAMESPACE, 0);
@@ -1105,11 +1189,11 @@ impl Ssd {
             #[cfg(feature = "rsv")]
             self.rsv_forget_ns(n);
         }
-        if kv.is_some() {
-            self.kv_stop().await; // the store forgets every key
+        for &n in &kv {
+            self.kv_stop(n).await; // its store forgets every key
         }
         let mut ext_status = NvmeStatus::SUCCESS;
-        if zns.is_some() {
+        if !zns.is_empty() {
             if let Err(s) = self.zns_clear().await {
                 ext_status = s; // still deleted: it is created empty again in any case
             }

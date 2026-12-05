@@ -329,8 +329,8 @@ impl core::fmt::Debug for RedbFileClient {
 
         fn open(&self, ns: NsId) -> Result<(), ClientError> {
             let path = self.path(ns)?;
-            // only the open namespace's file is held open
-            self.r.borrow_mut().open(ns, false, |_| Database::builder().set_cache_size(CACHE_BYTES).create(&path).map_err(io))
+            // every key-value namespace's file stays open (at most one per pool NSID): commands switch between them
+            self.r.borrow_mut().open(ns, true, |_| Database::builder().set_cache_size(CACHE_BYTES).create(&path).map_err(io))
         }
         fn destroy(&self, ns: NsId) -> Result<(), ClientError> {
             self.r.borrow_mut().close(ns);

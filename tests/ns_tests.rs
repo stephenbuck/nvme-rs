@@ -188,8 +188,20 @@ fn create_validation() {
         assert_eq!(e(ssd.ns_create_raw(&mk(&|d| d[30] = 2), 0).await), NvmeStatus::INVALID_FIELD); // NMIC
         assert_eq!(e(ssd.ns_create_raw(&mk(&|d| d[92] = 9), 0).await), NvmeStatus::ANA_GROUP_ID_INVALID); // ANAGRPID beyond the groups (1 to 4 are valid, see subsystem_tests)
         assert_eq!(e(ssd.ns_create_raw(&mk(&|d| d[100] = 1), 0).await), NvmeStatus::INVALID_FIELD); // NVMSETID
-        let kv_there = if cfg!(feature = "kv") { NvmeStatus::NS_ID_UNAVAILABLE } else { NvmeStatus::INVALID_IO_COMMAND_SET };
-        assert_eq!(e(ssd.ns_create_raw(&mk(&|_| {}), CSI_KV).await), kv_there, "there is one key-value namespace, and it exists");
+        // a second key-value namespace beside the first one (any number fit, at free pool NSIDs)
+        let kv = ssd.ns_create_raw(&mk(&|_| {}), CSI_KV).await;
+        #[cfg(feature = "kv")]
+        let shared_full = nvme_rs::kv::KV_SHARED_CAP.is_some(); // the first one took the whole shared store
+        #[cfg(not(feature = "kv"))]
+        let shared_full = false;
+        if shared_full {
+            assert_eq!(kv, Err(NvmeStatus::NS_INSUFFICIENT_CAPACITY));
+        } else if cfg!(feature = "kv") {
+            let n = kv.expect("a second key-value namespace");
+            ssd.ns_delete(n).await.unwrap();
+        } else {
+            assert_eq!(kv, Err(NvmeStatus::INVALID_IO_COMMAND_SET));
+        }
         let zns_there = if cfg!(feature = "zns") { NvmeStatus::NS_ID_UNAVAILABLE } else { NvmeStatus::INVALID_IO_COMMAND_SET };
         assert_eq!(e(ssd.ns_create_raw(&mk(&|_| {}), CSI_ZNS).await), zns_there, "there is one zoned namespace, and it exists");
         assert_eq!(e(ssd.ns_create_raw(&build_ns_create_data(LOGICAL_BLOCKS as u64 + 1, LOGICAL_BLOCKS as u64 + 1), 0).await), NvmeStatus::NS_INSUFFICIENT_CAPACITY);
@@ -796,12 +808,19 @@ fn shell_creates_the_key_value_namespace() {
     run(&ssd, async {
         let s = ssd.shell_exec("ns").await;
         assert!(s.contains(&format!("nsid 4  key-value, {KV_CAPACITY} bytes ({})  gen 1", nvme_rs::kv::KV_BACKEND)), "{s}");
-        assert!(ssd.shell_exec("ns create 30000 kv").await.contains("create failed: Namespace Identifier Unavailable"), "there is one already");
+        // a second one beside it, at the next free pool NSID (5 holds the zoned namespace), unless the first took the whole shared store
+        let s = ssd.shell_exec("ns create 30000 kv").await;
+        if nvme_rs::kv::KV_SHARED_CAP.is_some() {
+            assert!(s.contains("create failed: Namespace Insufficient Capacity"), "{s}");
+        } else {
+            assert!(s.contains("created key-value namespace 6"), "{s}");
+            assert!(ssd.shell_exec("ns delete 6 confirm").await.contains("deleted namespace 6"));
+        }
         assert!(ssd.shell_exec("ns delete 4 confirm").await.contains("deleted namespace 4"));
         let s = ssd.shell_exec("ns create 30000 kv").await;
         assert!(s.contains(&format!("created key-value namespace 4 (30000 bytes of keys + values, {})", nvme_rs::kv::KV_BACKEND)), "{s}");
         assert!(ssd.shell_exec("ns").await.contains("key-value, 30000 bytes"));
-        assert!(ssd.shell_exec("kv").await.contains("namespace 4: capacity 30000 bytes"));
+        assert!(ssd.shell_exec("kv").await.contains("namespace 4: 0 keys, 0 of 30000 bytes used"));
     });
 }
 
@@ -830,7 +849,9 @@ fn the_key_value_namespace_is_sized_at_create() {
         assert_eq!(ssd.ns_create_kv(KV_CAPACITY_MAX + 1).await, Err(NvmeStatus::NS_INSUFFICIENT_CAPACITY));
 
         assert_eq!(ssd.ns_create_kv(cap).await, Ok(common::KV_NSID));
-        assert_eq!(ssd.ns_create_kv(cap).await, Err(NvmeStatus::NS_ID_UNAVAILABLE), "one key-value namespace");
+        // another one is a namespace of its own: the first one's capacity and keys are not its
+        let second = ssd.ns_create_kv(cap).await.expect("a second key-value namespace");
+        ssd.ns_delete(second).await.unwrap();
         let id = ssd.kv_identify_namespace().await.unwrap();
         assert_eq!((id.nsze, id.nuse), (cap, 0));
         assert_eq!(ssd.kv_retrieve(b"old").await.unwrap_err(), NvmeStatus::KV_KEY_DOES_NOT_EXIST, "a new namespace is empty");
@@ -921,24 +942,32 @@ fn deleting_every_namespace_takes_the_fixed_ones_too_and_survives_a_power_cycle(
 
 #[test]
 fn the_table_record_keeps_the_kv_and_zoned_namespaces() {
+    use nvme_rs::ns::ZoneRun;
     let st = NsState::new();
     let mut t = NsTable::from_slice(&[NsEntry { nsid: 1, base: 0, nsze: 100, ncap: 100, attached: true, gen: 0, extra: 0, shared: false }]);
     t.set_kv(9, 4096);
-    t.set_zns(12);
+    t.set_kv(5, 8192);
+    t.set_zns(12, ZoneRun { first: 0, count: 1 });
+    t.set_zns(7, ZoneRun { first: 1, count: 1 });
     st.restore((t, [0; NS_SLOTS]));
     let b = st.to_bytes();
     let (back, _) = NsState::from_bytes(&b).unwrap();
-    assert_eq!((back.kv().map(|k| (k.nsid, k.cap)), back.zns()), (Some((9, 4096)), Some(12)));
+    assert_eq!(back.kvs().map(|k| (k.nsid, k.cap)).collect::<Vec<_>>(), [(5, 8192), (9, 4096)]);
+    assert_eq!(back.zoned().collect::<Vec<_>>(), [(7, ZoneRun { first: 1, count: 1 }), (12, ZoneRun { first: 0, count: 1 })]);
     // a record of another format: the factory table
     assert!(NsState::from_bytes(&b[..b.len() - 3]).is_none());
     let mut old = b.clone();
     old[0] = NsState::RECORD_VERSION - 1;
     assert!(NsState::from_bytes(&old).is_none(), "the format byte is checked");
-    // the zoned namespace on the key-value one's NSID
+    // the last entry (zoned NSID 12) moved onto a key-value namespace's NSID, then onto the zones of NSID 7
+    let n = b.len();
     let mut bad = b.clone();
-    let n = bad.len();
-    bad[n - 4] = 9;
-    assert!(NsState::from_bytes(&bad).is_none());
+    bad[n - 13] = 9;
+    assert!(NsState::from_bytes(&bad).is_none(), "one namespace per NSID");
+    let mut bad = b.clone();
+    bad[n - 8] = 1;
+    assert!(NsState::from_bytes(&bad).is_none(), "zoned runs do not overlap");
+
 }
 
 /// The Changed Allocated Namespace List (1Ch) lists a created namespace that is not attached, and is cleared by its own read.

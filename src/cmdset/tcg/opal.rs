@@ -765,7 +765,8 @@ impl core::fmt::Debug for OpalPersist {
 }
 
 impl OpalState {
-    /// SID authentication is blocked until the next power cycle.
+    /// SID authentication is blocked until the next power cycle (the shell's `crypto opal` reports it).
+    #[cfg(feature = "shell")]
     pub(crate) fn sid_blocked(&self) -> bool {
         self.inner.borrow().block_sid
     }
@@ -1403,13 +1404,11 @@ impl Ssd {
     /// must exist (attached or not); anything else is 0.
     /// What the locking rows of namespace `nsid` cover.
     fn opal_ns_size(&self, nsid: u32) -> NsExtent {
-        match self.ns_kind(nsid) {
-            Some(k) if k.has_lbas() => NsExtent::Blocks(self.ns.get(nsid).map_or(LOGICAL_BLOCKS as u64, |e| e.nsze)),
-            Some(_) => NsExtent::Whole,
-            // NSID 1's rows keep its size while it is deleted
-            None if nsid == NSID => NsExtent::Blocks(LOGICAL_BLOCKS as u64),
-            None => NsExtent::None,
+        if self.ns_kind(nsid).is_some_and(|k| !k.has_lbas()) {
+            return NsExtent::Whole;
         }
+        // the namespace table says what an NVM NSID's ranges may cover (NSID 1's rows keep its size while it is deleted)
+        self.ns_lock_blocks(nsid).map_or(NsExtent::None, NsExtent::Blocks)
     }
 
     /// A namespace was deleted: its rows lose their ranges and locks, and their keys change.
@@ -1442,7 +1441,7 @@ impl Ssd {
                     #[cfg(feature = "cs")]
                     Some(NsKind::Memory) => self.nvme.cs.erase_slm(),
                     Some(NsKind::Kv) => {
-                        let _ = self.kv_clear().await;
+                        let _ = self.kv_clear(nsid).await;
                     }
                     Some(NsKind::Zoned) => {
                         let _ = self.zns_clear().await;

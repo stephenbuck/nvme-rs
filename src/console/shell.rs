@@ -4914,10 +4914,13 @@ impl Ssd {
         let lim = crate::kv::KV_LIMITS;
         w!(o, "backend: {}\n", crate::kv::KV_BACKEND);
         w!(o, "limits: keys of 1..{} bytes, values of 0..{} bytes, {}\n", lim.max_key_len, lim.max_value_len, match lim.max_keys { None => alloc::string::String::from("no key count limit"), Some(m) => alloc::format!("at most {m} keys") });
-        w!(o, "{} keys  {} bytes used\n", k.len(), k.bytes_used());
-        match self.ns.kv() {
-            Some(g) => w!(o, "namespace {}: capacity {} bytes{}\n", g.nsid, g.cap, if k.mounted() { "" } else { ", store not opened yet" }),
-            None => w!(o, "no key-value namespace (`ns create <bytes> kv` makes one)\n"),
+        let mut any = false;
+        for g in self.kv_namespaces() {
+            any = true;
+            w!(o, "namespace {}: {} keys, {} of {} bytes used{}\n", g.nsid, k.len(g.nsid), k.bytes_used(g.nsid), g.cap, if k.mounted() { "" } else { ", store not opened yet" });
+        }
+        if !any {
+            w!(o, "no key-value namespace (`ns create <bytes> kv` makes one)\n");
         }
         #[cfg(all(feature = "kv-nand", not(feature = "kv-stub")))]
         {
