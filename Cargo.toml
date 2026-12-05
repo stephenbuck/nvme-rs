@@ -826,12 +826,12 @@ required-features = ["sim", "full"]
 [[test]]
 name = "opal_cnl_tests"
 path = "tests/opal_cnl_tests.rs"
-required-features = ["sim", "tcg"]
+required-features = ["sim", "tcg", "nsmgmt", "kv", "zns"]
 
 [[test]]
 name = "fused_tests"
 path = "tests/fused_tests.rs"
-required-features = ["sim"]
+required-features = ["sim", "fused"]
 
 [[test]]
 name = "idlists_tests"

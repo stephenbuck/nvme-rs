@@ -55,17 +55,18 @@ pub async fn admin1(ssd: &Ssd) -> nvme_rs::opal::TcgSession {
 pub const KV_NSID: u32 = nvme_rs::nvme::NS_DYN_FIRST;
 pub const ZNS_NSID: u32 = nvme_rs::nvme::NS_DYN_FIRST + 1;
 
-/// Create the key-value namespace (`KV_CAPACITY`) and then the zoned one, where the build and the revision have them: on a fresh
+/// Create the key-value namespace (`KV_CAPACITY`) and then the zoned one, where the build (and its Namespace Management) and the
+/// revision have them: on a fresh
 /// drive they get [`KV_NSID`] and [`ZNS_NSID`].
 pub async fn kv_zns(ssd: &Ssd) {
     if ssd.nvme_version() < nvme_rs::nvme::NvmeVersion::V2_0 {
         return;
     }
-    #[cfg(feature = "kv")]
+    #[cfg(all(feature = "kv", feature = "nsmgmt"))]
     if let Err(e) = ssd.ns_create_kv(nvme_rs::config::KV_CAPACITY).await {
         panic!("creating the key-value namespace: {e:?}");
     }
-    #[cfg(feature = "zns")]
+    #[cfg(all(feature = "zns", feature = "nsmgmt"))]
     if let Err(e) = ssd.ns_create_zns().await {
         panic!("creating the zoned namespace: {e:?}");
     }

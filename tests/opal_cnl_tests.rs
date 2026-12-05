@@ -288,6 +288,7 @@ fn namespaces_without_locking_rows_are_never_locked() {
 
 /// Format NVM and Sanitize respect the locking state: a namespace with a write-locked range cannot be formatted, and nothing can be sanitized while any
 /// namespace has one; the other namespaces are not held up by it, and read locks alone do not bar either.
+#[cfg(all(feature = "hbs", feature = "copy"))] // cross-namespace Copy formats are enabled through Host Behavior Support
 #[test]
 fn a_cross_namespace_copy_needs_its_source_range_read_unlocked() {
     let ssd = common::with_kv_zns(Ssd::new());
@@ -310,6 +311,7 @@ fn a_cross_namespace_copy_needs_its_source_range_read_unlocked() {
     });
 }
 
+#[cfg(all(feature = "format", feature = "sanitize"))]
 #[test]
 fn format_and_sanitize_respect_the_locks() {
     let ssd = common::with_kv_zns(Ssd::new());

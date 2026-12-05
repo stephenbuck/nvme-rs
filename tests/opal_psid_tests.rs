@@ -72,6 +72,7 @@ fn wrong_psid_counts_toward_the_try_limit_and_power_cycle_keeps_psid() {
     });
 }
 
+#[cfg(feature = "shell")]
 #[test]
 fn shell_command_reverts() {
     let ssd = Ssd::new();
@@ -125,6 +126,7 @@ fn password_compare_does_not_accept_prefixes() {
     });
 }
 
+#[cfg(feature = "shell")]
 #[test]
 fn shell_shows_and_sets_the_sid_block() {
     let ssd = Ssd::new();
