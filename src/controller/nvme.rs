@@ -504,6 +504,10 @@ impl NvmeStatus {
     pub const PROGRAM_INDEX_NOT_DOWNLOADABLE: Self = Self::fail(1, 0x9A);
     pub const PROGRAM_TOO_BIG: Self = Self::fail(1, 0x9B);
     pub const FEATURE_NOT_SAVEABLE: Self = Self::fail(1, 0x0D);
+    /// Set Features: the feature cannot be changed (now).
+    pub const FEATURE_NOT_CHANGEABLE: Self = Self::fail(1, 0x0E);
+    /// Firmware Commit: the boot partition is write locked.
+    pub const BP_WRITE_PROHIBITED: Self = Self::fail(1, 0x1E);
     // namespace management (command specific status codes, from memory of the base spec)
     /// Compare Failure (media and data integrity errors, SCT 2).
     pub const COMPARE_FAILURE: Self = Self::fail(2, 0x85);
@@ -1035,6 +1039,16 @@ pub fn write_identify_controller_fw(ver: NvmeVersion, fr: &[u8], out: &mut [u8])
     // Extended LBA Formats Supported: the NVM command set Identify Namespace (CNS 05h) lists each format's PI format and storage tag size
     if cfg!(feature = "pi") && ver >= NvmeVersion::V2_0 {
         ctratt |= CTRATT_ELBAS;
+    }
+    #[cfg(feature = "bootpart")]
+    if ver >= NvmeVersion::V2_1 {
+        b[102] = crate::bootpart::BPCAP; // Set Features boot partition write protection
+    }
+    // Power Measurement (bit 21), with its sample rate (IPMSR)
+    #[cfg(feature = "pwrmeas")]
+    if ver >= NvmeVersion::V2_1 {
+        ctratt |= crate::pwrmeas::CTRATT_PMS;
+        put_u16(b, 392, crate::pwrmeas::IPMSR);
     }
     put_u32(b, 96, ctratt);
     b[512] = 0x66; // SQES: 64 B entries
@@ -1783,6 +1797,14 @@ fn for_each_feature_unfiltered(ver: NvmeVersion, f: &mut dyn FnMut(u8, u32)) {
     }
     if cfg!(feature = "kv") && ver >= NvmeVersion::V2_0 {
         f(FID_KV_CONFIG, FE_FSUPP);
+    }
+    #[cfg(feature = "pwrmeas")]
+    if ver >= NvmeVersion::V2_1 {
+        f(crate::pwrmeas::FID_POWER_MEASUREMENT, FE_FSUPP);
+    }
+    #[cfg(feature = "bootpart")]
+    if ver >= NvmeVersion::V2_1 {
+        f(crate::bootpart::FID_BP_WRITE_PROTECT, FE_FSUPP);
     }
 }
 

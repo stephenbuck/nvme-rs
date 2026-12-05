@@ -100,7 +100,7 @@ fn u64_at(b: &[u8], o: usize) -> u64 {
     u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
 }
 
-const ALL_LIDS: [(u8, NvmeVersion); 13] = [
+const ALL_LIDS: [(u8, NvmeVersion); 12] = [
     (LID_ENDURANCE_GROUP_INFO, NvmeVersion::V1_4),
     (LID_PREDICTABLE_LATENCY, NvmeVersion::V1_4),
     (LID_PREDICTABLE_LATENCY_EVENTS, NvmeVersion::V1_4),
@@ -113,7 +113,6 @@ const ALL_LIDS: [(u8, NvmeVersion); 13] = [
     (LID_BOOT_PARTITION, NvmeVersion::V2_0),
     (LID_ROTATIONAL_MEDIA, NvmeVersion::V2_1),
     (LID_MGMT_ADDRESS_LIST, NvmeVersion::V2_1),
-    (LID_POWER_MEASUREMENT, NvmeVersion::V2_1),
 ];
 
 #[test]
@@ -304,24 +303,64 @@ fn lockdown_log_lists_the_prohibited_commands() {
     });
 }
 
+#[cfg(feature = "pwrmeas")]
+fn pm(ssd: &Ssd, cdw11: u32) -> impl std::future::Future<Output = nvme_rs::AdminCqe> + '_ {
+    ssd.admin(AdminCmd::set_features(nvme_rs::pwrmeas::FID_POWER_MEASUREMENT, cdw11, false))
+}
+
+/// Power Measurement (Base 2.3 section 8.1.19.1): Feature 25h starts and stops collection; log 25h reports the count, the average and
+/// maximum interval power and the histogram; a stop time ends it; the record survives a power cycle.
 #[test]
-fn power_measurement_follows_the_power_state() {
-    use nvme_rs::power::*;
+#[cfg(feature = "pwrmeas")]
+fn power_measurement_collects_while_enabled() {
+    use nvme_rs::pwrmeas::*;
     let ssd = Ssd::with_version(NvmeVersion::V2_4);
     run(&ssd, async {
+        let id = ssd.identify_csi(1, 0, 0).await.unwrap();
+        assert_ne!(u32_at(&id, 96) & CTRATT_PMS, 0, "PMS");
+        assert_eq!(u16::from_le_bytes([id[392], id[393]]), IPMSR);
+        // never measured: all zero but the constant fields
         let b = log(&ssd, LID_POWER_MEASUREMENT, 0, 0).await.unwrap();
-        assert_eq!((b[0] as usize, b[1]), (PS_COUNT, 0));
-        for (i, d) in POWER_STATES.iter().enumerate() {
-            let at = 16 + 16 * i;
-            assert_eq!((b[at], b[at + 1]), (i as u8, (i == 0) as u8));
-            assert_eq!(u32_at(&b, at + 4), d.mp_cw as u32 * 10, "max power in mW");
-            assert!(u32_at(&b, at + 8) <= u32_at(&b, at + 4));
-        }
-        assert_eq!(u32_at(&b, 16 + 8), 900 * 10 / 4, "idle: a quarter of the maximum");
-        assert_eq!(ssd.set_power_state(1).await, NvmeStatus::SUCCESS);
+        assert_eq!((b[1], u32_at(&b, 4), u32_at(&b, 8)), (0, 64, 0));
+        assert_eq!((u16::from_le_bytes([b[26], b[27]]), u16::from_le_bytes([b[28], b[29]])), (250, NPHDS as u16));
+        // a type other than total power, a reserved action, the save bit: refused
+        assert_eq!(pm(&ssd, 1 | 1 << 4).await.status, NvmeStatus::INVALID_FIELD);
+        assert_eq!(pm(&ssd, 2).await.status, NvmeStatus::INVALID_FIELD);
+        assert_eq!(ssd.admin(AdminCmd::set_features(FID_POWER_MEASUREMENT, 1, true)).await.status, NvmeStatus::FEATURE_NOT_SAVEABLE);
+        // start, with a 1 minute stop time
+        assert!(pm(&ssd, 1 | 1 << 16).await.status.is_success());
+        let g = ssd.admin(AdminCmd::get_features(FID_POWER_MEASUREMENT, 0)).await;
+        assert_eq!(g.dw0, 1 << 16 | 1 << 8 | 1, "SMTR 1, PMGN 1, PME");
+        embassy_time::Timer::after_secs(10).await;
         let b = log(&ssd, LID_POWER_MEASUREMENT, 0, 0).await.unwrap();
-        assert_eq!(b[1], 1);
-        assert_eq!((b[16 + 16 + 1], b[16 + 1]), (1, 0));
+        assert_eq!(b[2] & 1, 1, "PME");
+        assert_eq!(b[2] & 4, 4, "estimated");
+        assert_eq!(u32_at(&b, 8), 10, "one measurement a second");
+        let nphd = u16::from_le_bytes([b[12], b[13]]) as usize;
+        assert!(nphd > 0 && u32_at(&b, 4) as usize == 64 + 8 * nphd);
+        let counts: u32 = (0..nphd).map(|i| u32_at(&b, 64 + 8 * i)).sum();
+        assert_eq!(counts, 10, "the histogram holds every measurement");
+        assert_eq!(u32_at(&b, 64 + 4), 2 << 16, "descriptor 0 starts at 0 W");
+        let (avg, max) = (u32_at(&b, 40) & 0xFFFF, u32_at(&b, 44) & 0xFFFF);
+        assert!(avg > 0 && avg <= max && max <= 900, "{avg} {max} (0.01 W)");
+        // the stop time ends it after 60 measurements
+        embassy_time::Timer::after_secs(70).await;
+        let b = log(&ssd, LID_POWER_MEASUREMENT, 0, 0).await.unwrap();
+        assert_eq!((b[2] & 1, u32_at(&b, 8), u16::from_le_bytes([b[14], b[15]])), (0, 60, 0));
+        assert_ne!(u64::from_le_bytes(b[16..24].try_into().unwrap()), 0, "SMTS");
+        // start again: a new generation, the count from 0; stop
+        assert!(pm(&ssd, 1).await.status.is_success());
+        embassy_time::Timer::after_secs(3).await;
+        assert!(pm(&ssd, 0).await.status.is_success());
+        let b = log(&ssd, LID_POWER_MEASUREMENT, 0, 0).await.unwrap();
+        assert_eq!((b[1], b[2] & 1, u32_at(&b, 8)), (2, 0, 3));
+        assert!(pm(&ssd, 0).await.status.is_success(), "stopping when stopped is not an error");
+    });
+    // the log survives a power cycle
+    let ssd = ssd.power_cycle();
+    run(&ssd, async {
+        let b = log(&ssd, LID_POWER_MEASUREMENT, 0, 0).await.unwrap();
+        assert_eq!((b[1], u32_at(&b, 8)), (2, 3));
     });
 }
 

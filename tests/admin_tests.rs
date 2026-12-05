@@ -1299,7 +1299,13 @@ fn feature_effects_log_lists_what_get_features_accepts() {
     run(&ssd, async {
         let fx = ssd.feature_effects().await.unwrap();
         let fids: Vec<u8> = fx.iter().map(|e| e.0).collect();
-        assert_eq!(fids, vec![0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x20, 0x80, 0x81, 0x82, 0x83, 0x84, 0xC0, 0xCE]); // + LBA range type (03h), error recovery (05h), read recovery level (12h), host memory buffer, reservations, rate limit, + write atomicity, timestamp, keep alive timer, KV config + vendor debug level, + host behavior (16h), namespace write protection (84h)
+        let mut want = vec![0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x20, 0x25, 0x80, 0x81, 0x82, 0x83, 0x84, 0xC0, 0xCE];
+        want.retain(|&f| f != 0x25 || cfg!(feature = "pwrmeas"));
+        if cfg!(feature = "bootpart") {
+            want.push(0x85);
+            want.sort();
+        }
+        assert_eq!(fids, want); // + LBA range type (03h), error recovery (05h), read recovery level (12h), host memory buffer, reservations, rate limit, + write atomicity, timestamp, keep alive timer, KV config + vendor debug level, + host behavior (16h), namespace write protection (84h)
         for (fid, e) in &fx {
             assert_eq!(*e, FE_FSUPP, "FID {fid:#x}: no capability, inventory or UUID effects");
         }

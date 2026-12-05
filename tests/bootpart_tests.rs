@@ -6,7 +6,7 @@
 use embassy_time::Timer;
 use nvme_rs::config::*;
 use nvme_rs::nvme::*;
-use nvme_rs::{NvmeVersion, Ssd};
+use nvme_rs::{AdminCmd, NvmeVersion, Ssd};
 
 mod common;
 use common::run;
@@ -53,7 +53,17 @@ async fn read_bp(ssd: &Ssd, id: u32, off_units: u32, units: u32) -> (u32, Vec<u8
     (st, ssd.host_copy_out(b, units as usize * 4096))
 }
 
+/// Set Features 85h (Boot Partition Write Protection Config): BP0WPS, BP1WPS.
+async fn set_wp(ssd: &Ssd, bp0: u32, bp1: u32) -> NvmeStatus {
+    ssd.admin(AdminCmd::set_features(0x85, bp0 | bp1 << 3, false)).await.status
+}
+
+async fn get_wp(ssd: &Ssd) -> u32 {
+    ssd.admin(AdminCmd::get_features(0x85, 0)).await.dw0
+}
+
 async fn write_bp(ssd: &Ssd, id: u32, img: &[u8]) {
+    assert_eq!(set_wp(ssd, 1, 1).await, NvmeStatus::SUCCESS); // Write Unlocked
     ssd.fw_download(img).await.unwrap();
     assert_eq!(ssd.fw_commit_raw(6 << 3 | id << 31).await, NvmeStatus::SUCCESS);
 }
@@ -140,6 +150,7 @@ fn bad_requests_set_the_error_status_and_a_retry_works() {
 fn commit_actions_and_their_errors() {
     let ssd = Ssd::with_version(NvmeVersion::V2_4);
     run(&ssd, async {
+        assert_eq!(set_wp(&ssd, 1, 1).await, NvmeStatus::SUCCESS);
         // nothing downloaded
         assert_eq!(ssd.fw_commit_raw(6 << 3).await, NvmeStatus::FW_INVALID_IMAGE);
         // activate an empty partition
@@ -189,4 +200,45 @@ fn controller_reset_clears_the_read_status_but_not_the_images() {
 fn block_size_constants() {
     assert_eq!(PAGE_SIZE, 4096);
     assert_eq!(nvme_rs::bootpart::BP_BYTES, PART);
+}
+
+/// Boot Partition write protection (Base 2.3 section 8.1.3.3.1, Feature 85h): locked at power-up, unlocked by Set Features,
+/// Write Locked Until Power Cycle cannot be changed; a controller reset keeps the states, a power cycle locks both again.
+#[test]
+fn write_protection_states() {
+    let ssd = Ssd::with_version(NvmeVersion::V2_4);
+    run(&ssd, async {
+        assert_eq!(ssd.identify_csi(1, 0, 0).await.unwrap()[102], 0b101, "BPCAP: SFBPWPS, no RPMB protection");
+        assert_eq!(get_wp(&ssd).await, 2 | 2 << 3, "both Write Locked");
+        // locked: the commit fails and the download is kept
+        ssd.fw_download(&pat(4096, 1)).await.unwrap();
+        assert_eq!(ssd.fw_commit_raw(6 << 3).await, NvmeStatus::BP_WRITE_PROHIBITED);
+        assert_eq!(set_wp(&ssd, 1, 0).await, NvmeStatus::SUCCESS); // BP1 unchanged
+        assert_eq!(get_wp(&ssd).await, 1 | 2 << 3);
+        assert_eq!(ssd.fw_commit_raw(6 << 3).await, NvmeStatus::SUCCESS);
+        assert_eq!(ssd.bp_state().image(0), pat(4096, 1));
+        // RPMB (4), reserved (5..7), saving: refused, nothing changes
+        for v in [4, 5, 7] {
+            assert_eq!(set_wp(&ssd, 2, v).await, NvmeStatus::INVALID_FIELD);
+        }
+        assert_eq!(ssd.admin(AdminCmd::set_features(0x85, 2, true)).await.status, NvmeStatus::FEATURE_NOT_SAVEABLE);
+        assert_eq!(get_wp(&ssd).await, 1 | 2 << 3);
+        // locked until power cycle: no change allowed, the same value is not a change
+        assert_eq!(set_wp(&ssd, 3, 0).await, NvmeStatus::SUCCESS);
+        assert_eq!(set_wp(&ssd, 1, 0).await, NvmeStatus::FEATURE_NOT_CHANGEABLE);
+        assert_eq!(set_wp(&ssd, 3, 1).await, NvmeStatus::SUCCESS);
+        assert_eq!(get_wp(&ssd).await, 3 | 1 << 3);
+        // a controller reset keeps them
+        ssd.ctrl_disable().await.unwrap();
+        let (asq, acq) = (ssd.host_alloc(8 * 64), ssd.host_alloc(8 * 16));
+        ssd.ctrl_enable(8, asq, acq).await.unwrap();
+        assert_eq!(get_wp(&ssd).await, 3 | 1 << 3);
+        // default and capabilities
+        assert_eq!(ssd.admin(AdminCmd::get_features(0x85, 1)).await.dw0, 2 | 2 << 3);
+        assert_eq!(ssd.admin(AdminCmd::get_features(0x85, 3)).await.dw0, 0b100);
+    });
+    let ssd = ssd.power_cycle();
+    run(&ssd, async {
+        assert_eq!(get_wp(&ssd).await, 2 | 2 << 3, "a power cycle locks both");
+    });
 }

@@ -58,6 +58,8 @@ pub mod ns_label;
 pub mod performance;
 pub mod plm;
 pub mod power_loss;
+#[cfg(feature = "pwrmeas")]
+pub mod pwrmeas;
 pub mod sanitize_config;
 pub mod spinup;
 #[cfg(feature = "fdp")]

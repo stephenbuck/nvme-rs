@@ -1,8 +1,8 @@
 //! Further log pages: **09h** Endurance Group Information, **0Ah** Predictable Latency Per NVM Set, **0Bh** Predictable Latency
 //! Event Aggregate, **0Ch** Asymmetric Namespace Access, **0Fh** Endurance Group Event Aggregate, **10h** Media Unit Status,
 //! **11h** Supported Capacity Configuration List, **13h** MI Commands Supported and Effects, **14h** Command and Feature
-//! Lockdown, **15h** Boot Partition, **16h** Rotational Media Information, **18h** Management Address List, **19h** Power
-//! Measurement.  (0Eh LBA Status Information is in `lbastatus.rs`.)
+//! Lockdown, **15h** Boot Partition, **16h** Rotational Media Information, **18h** Management Address List, **25h** Power
+//! Measurement (`pwrmeas.rs`, with Feature 25h).  (0Eh LBA Status Information is in `lbastatus.rs`.)
 //!
 //! Every page is written in place into the PRP pool page that Get Log Page DMAs from: no heap allocation anywhere on the path
 //! (`tests/logpages_tests.rs` counts allocations).  **LIDs, layouts and field offsets are from memory of the NVMe specification and
@@ -42,7 +42,6 @@ pub const CAPACITY_CONFIG_ID: u16 = 1;
 
 /// Bytes of the lists that read back the whole page.
 const FULL: usize = 4096;
-const POWER_ENTRY: usize = 16;
 
 /// LIDs of this module at `ver`, in ascending order, to `f`.
 pub fn for_each_ext_lid(ver: NvmeVersion, f: &mut dyn FnMut(u8)) {
@@ -66,7 +65,9 @@ pub fn for_each_ext_lid(ver: NvmeVersion, f: &mut dyn FnMut(u8)) {
         if cfg!(feature = "mctp") {
             f(LID_MGMT_ADDRESS_LIST);
         }
-        f(LID_POWER_MEASUREMENT);
+        if cfg!(feature = "pwrmeas") {
+            f(LID_POWER_MEASUREMENT);
+        }
         f(LID_REACH_GROUP);
         f(LID_REACH_ASSOC);
     }
@@ -150,6 +151,7 @@ impl Ssd {
                 512
             }
             LID_MGMT_ADDRESS_LIST => self.write_mgmt_addresses(o),
+            #[cfg(feature = "pwrmeas")]
             LID_POWER_MEASUREMENT => self.write_power_measurement(o),
             _ => return Err(NvmeStatus::INVALID_LOG_PAGE),
         })
@@ -250,29 +252,6 @@ impl Ssd {
         16 + 64 * n
     }
 
-    /// 19h: header (entries, current state), then 16-byte entries per power state: state, flags, max power, modelled power, residency.
-    ///
-    /// The power is a model, not a measurement: the state's maximum when commands are in flight, a quarter of it otherwise.
-    fn write_power_measurement(&self, o: &mut [u8]) -> usize {
-        let st = self.power_stats();
-        let busy = self.nvme_busy();
-        o[0] = crate::power::PS_COUNT as u8;
-        o[1] = st.state;
-        for (i, d) in crate::power::POWER_STATES.iter().enumerate() {
-            let at = 16 + POWER_ENTRY * i;
-            let max_mw = u32::from(d.mp_cw) * 10;
-            o[at] = i as u8;
-            o[at + 1] = u8::from(i as u8 == st.state);
-            put_u32(o, at + 4, max_mw);
-            put_u32(o, at + 8, if i as u8 == st.state && !busy { max_mw / 4 } else { max_mw });
-            put_u32(o, at + 12, (st.residency_ns[i] / 1_000_000).min(u64::from(u32::MAX)) as u32);
-        }
-        16 + POWER_ENTRY * crate::power::PS_COUNT
-    }
-
-    fn nvme_busy(&self) -> bool {
-        self.fw.inflight.get() > 0
-    }
 }
 
 /// 13h: a dword per MI command opcode (supported, and whether it changes the controller's configuration).

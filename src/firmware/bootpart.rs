@@ -24,7 +24,12 @@
 //! as for a slot, else Invalid Firmware Image), at most [`BP_BYTES`], else Invalid Firmware Image.  CA 6 needs FS = 0.  CA 7 on an empty partition is Invalid Firmware Image.  The
 //! image replaces the partition; if it was the active one the active id stays.  A new drive has both partitions empty and BP0 active.
 //!
-//! **Not done:** boot partition write protection (Set Features, a later optional part), keeping the partitions in NOR (they are RAM, lost at power-off; with NOR
+//! **Write protection** (Base 2.3 section 8.1.3.3.1, Set Features only: no RPMB).  Feature 85h holds a state per partition:
+//! 1 Write Unlocked, 2 Write Locked (the state at power-up), 3 Write Locked Until Power Cycle.  CA 6 on a partition that is not
+//! unlocked fails with Boot Partition Write Prohibited and keeps the download.  A controller reset keeps the states; a power cycle
+//! locks both again.  Identify Controller BPCAP (byte 102): SFBPWPS (bit 2), RPMB protection not supported (01b).
+//!
+//! **Not done:** keeping the partitions in NOR (they are RAM, lost at power-off; with NOR
 //! attached the host must rewrite them), reads that need bus mastering (no PCIe bus-master check), an error/AEN on a failed read, the exact log page 15h contents beyond BPINFO.
 
 use alloc::vec::Vec;
@@ -48,8 +53,18 @@ pub const BRS_BUSY: u32 = 1;
 pub const BRS_DONE: u32 = 2;
 pub const BRS_ERROR: u32 = 3;
 
+/// Feature 85h: Boot Partition Write Protection Config.
+pub const FID_BP_WRITE_PROTECT: u8 = 0x85;
+pub const BPWPS_UNLOCKED: u8 = 1;
+pub const BPWPS_LOCKED: u8 = 2;
+pub const BPWPS_LOCKED_UNTIL_POWER_CYCLE: u8 = 3;
+/// Identify Controller BPCAP: SFBPWPS (bit 2), RPMBBPWPS 01b (not supported).
+pub const BPCAP: u8 = 1 << 2 | 1;
+
 pub struct BootPart {
     parts: RefCell<[Vec<u8>; 2]>,
+    /// Write protection state of each partition (`BPWPS_*`).
+    wps: Cell<[u8; 2]>,
     active: Cell<u8>,
     brs: Cell<u32>,
     sel: Cell<u32>,
@@ -61,6 +76,7 @@ impl BootPart {
     pub fn new() -> Self {
         BootPart {
             parts: RefCell::new([Vec::new(), Vec::new()]),
+            wps: Cell::new([BPWPS_LOCKED; 2]),
             active: Cell::new(0),
             brs: Cell::new(BRS_NONE),
             sel: Cell::new(0),
@@ -184,11 +200,50 @@ impl Ssd {
         b.brs.set(BRS_BUSY);
     }
 
+    /// Set Features 85h: BP0WPS (CDW11 2:0), BP1WPS (5:3); 0 = no change.  Nothing changes unless both fields are valid.
+    pub(crate) fn bp_set_wp(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {
+        if cmd.cdw10 >> 31 != 0 {
+            return (NvmeStatus::FEATURE_NOT_SAVEABLE, 0);
+        }
+        let b = &self.nvme.bp;
+        let mut w = b.wps.get();
+        let req = [(cmd.cdw11 & 7) as u8, (cmd.cdw11 >> 3 & 7) as u8];
+        // 100b (RPMB) and the reserved values are refused before anything else
+        if req.iter().any(|&r| r > BPWPS_LOCKED_UNTIL_POWER_CYCLE) {
+            return (NvmeStatus::INVALID_FIELD, 0);
+        }
+        for (i, &r) in req.iter().enumerate() {
+            if r == 0 || r == w[i] {
+                continue;
+            }
+            if w[i] == BPWPS_LOCKED_UNTIL_POWER_CYCLE {
+                return (NvmeStatus::FEATURE_NOT_CHANGEABLE, 0);
+            }
+            w[i] = r;
+        }
+        b.wps.set(w);
+        (NvmeStatus::SUCCESS, 0)
+    }
+
+    /// Get Features 85h: the current states (select 0), Write Locked for both (default, saved), changeable (capabilities).
+    pub(crate) fn bp_get_wp(&self, sel: u8) -> (NvmeStatus, u32) {
+        let w = self.nvme.bp.wps.get();
+        match sel {
+            0 => (NvmeStatus::SUCCESS, u32::from(w[0]) | u32::from(w[1]) << 3),
+            1 | 2 => (NvmeStatus::SUCCESS, u32::from(BPWPS_LOCKED) | u32::from(BPWPS_LOCKED) << 3),
+            3 => (NvmeStatus::SUCCESS, 0b100),
+            _ => (NvmeStatus::INVALID_FIELD, 0),
+        }
+    }
+
     /// Firmware Commit, boot partition actions.  `bpid` is CDW10 bit 31.
     pub(crate) fn bp_commit(&self, ca: u8, fs: u8, bpid: u8) -> (NvmeStatus, u32) {
         let b = &self.nvme.bp;
         if fs != 0 {
             return (NvmeStatus::INVALID_FIELD, 0);
+        }
+        if ca == CA_REPLACE_BOOT && b.wps.get()[usize::from(bpid & 1)] != BPWPS_UNLOCKED {
+            return (NvmeStatus::BP_WRITE_PROHIBITED, 0); // the download is kept
         }
         match ca {
             CA_REPLACE_BOOT => match self.nvme.fwu.take_raw_download(BP_BYTES) {

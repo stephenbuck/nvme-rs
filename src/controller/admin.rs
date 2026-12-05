@@ -1454,6 +1454,14 @@ impl Ssd {
         if fid == FID_KV_CONFIG {
             return self.kv_set_feature(cmd);
         }
+        #[cfg(feature = "pwrmeas")]
+        if fid == crate::pwrmeas::FID_POWER_MEASUREMENT && self.nvme.version >= NvmeVersion::V2_1 {
+            return self.pm_set(cmd);
+        }
+        #[cfg(feature = "bootpart")]
+        if fid == crate::bootpart::FID_BP_WRITE_PROTECT && self.nvme.version >= NvmeVersion::V2_1 {
+            return self.bp_set_wp(cmd);
+        }
         if fid >= crate::vendor::VENDOR_FEATURE_MIN {
             return self.vendor_set_feature(cmd);
         }
@@ -1550,6 +1558,14 @@ impl Ssd {
         let fid = (cmd.cdw10 & 0xFF) as u8;
         if fid == FID_KV_CONFIG {
             return self.kv_get_feature(cmd);
+        }
+        #[cfg(feature = "pwrmeas")]
+        if fid == crate::pwrmeas::FID_POWER_MEASUREMENT && self.nvme.version >= NvmeVersion::V2_1 {
+            return self.pm_get(((cmd.cdw10 >> 8) & 7) as u8);
+        }
+        #[cfg(feature = "bootpart")]
+        if fid == crate::bootpart::FID_BP_WRITE_PROTECT && self.nvme.version >= NvmeVersion::V2_1 {
+            return self.bp_get_wp(((cmd.cdw10 >> 8) & 7) as u8);
         }
         if fid >= crate::vendor::VENDOR_FEATURE_MIN {
             return self.vendor_get_feature(cmd);

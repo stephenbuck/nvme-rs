@@ -42,13 +42,13 @@ target-rp2350 = ["defmt", "executor", "embedded-storage", "embassy-usb", "nor-me
 # `default` = `full`: every optional capability.  Features are additive, so to pick a smaller set turn the defaults off and name a profile:
 #   default-features = false, features = ["minimal"]      (or "enterprise", or your own list from docs/FEATURES.md)
 # `full`: everything below that is on by default.
-full = ["embedded-storage", "embedded-hal-async", "embedded-io", "embassy-usb", "pi", "kv", "cs", "zns", "zns-die-map", "tcg", "mctp", "smbus", "shell", "cmdtrace", "log-text", "uart", "sgl", "tcp", "pcie", "hmb", "cmb", "pmr", "rdma", "rsv", "otp", "rot", "nswp", "hbs", "pel", "nsmgmt", "format", "firmware", "sanitize", "selftest", "directives", "streams", "dbbuf", "virt", "migration", "lockdown", "lbastatus", "telemetry", "timestamp", "keepalive", "hctm", "apst", "ratelimit", "compare", "write-uncorrectable", "dsm", "write-zeroes", "verify", "copy", "fused", "errrec", "idlists", "logpages", "fdp", "arb", "vendor", "cs-ebpf", "coalescing", "led", "encryption", "crypto-erase", "opal-random", "opal-mbr", "opal-datastore", "opal-sum", "opal-sessions", "cs-wasm"]
+full = ["embedded-storage", "embedded-hal-async", "embedded-io", "embassy-usb", "pi", "kv", "cs", "zns", "zns-die-map", "tcg", "mctp", "smbus", "shell", "cmdtrace", "log-text", "uart", "sgl", "tcp", "pcie", "hmb", "cmb", "pmr", "rdma", "rsv", "otp", "rot", "nswp", "hbs", "pel", "nsmgmt", "format", "firmware", "sanitize", "selftest", "directives", "streams", "dbbuf", "virt", "migration", "lockdown", "lbastatus", "telemetry", "timestamp", "keepalive", "hctm", "apst", "ratelimit", "compare", "write-uncorrectable", "dsm", "write-zeroes", "verify", "copy", "fused", "errrec", "idlists", "logpages", "pwrmeas", "fdp", "arb", "vendor", "cs-ebpf", "coalescing", "led", "encryption", "crypto-erase", "opal-random", "opal-mbr", "opal-datastore", "opal-sum", "opal-sessions", "cs-wasm"]
 default = ["full"]
 # `minimal`: a PCIe NVMe SSD with the basics: Identify, I/O queues, Format, firmware download / commit, Trim, Write Zeroes, timestamp, keep alive,
 # and the UART console.  No fabrics, management, security, virtualization, computational storage, zoned or key-value namespaces.
 minimal = ["pcie", "timestamp", "keepalive", "format", "firmware", "dsm", "write-zeroes", "shell", "cmdtrace", "uart", "coalescing", "led"]
 # `enterprise`: `full` without the client features (Host Memory Buffer, autonomous power state transitions, host controlled thermal management).
-enterprise = ["pi", "kv", "cs", "zns", "zns-die-map", "tcg", "mctp", "smbus", "shell", "cmdtrace", "log-text", "uart", "sgl", "tcp", "pcie", "cmb", "pmr", "rdma", "rsv", "otp", "rot", "nswp", "hbs", "pel", "nsmgmt", "format", "firmware", "sanitize", "selftest", "directives", "streams", "dbbuf", "virt", "migration", "lockdown", "lbastatus", "telemetry", "timestamp", "keepalive", "ratelimit", "compare", "write-uncorrectable", "dsm", "write-zeroes", "verify", "copy", "fused", "errrec", "idlists", "logpages", "fdp", "arb", "vendor", "cs-ebpf", "coalescing", "led", "encryption", "crypto-erase", "opal-random", "opal-mbr", "opal-datastore", "opal-sum", "opal-sessions", "cs-wasm"]
+enterprise = ["pi", "kv", "cs", "zns", "zns-die-map", "tcg", "mctp", "smbus", "shell", "cmdtrace", "log-text", "uart", "sgl", "tcp", "pcie", "cmb", "pmr", "rdma", "rsv", "otp", "rot", "nswp", "hbs", "pel", "nsmgmt", "format", "firmware", "sanitize", "selftest", "directives", "streams", "dbbuf", "virt", "migration", "lockdown", "lbastatus", "telemetry", "timestamp", "keepalive", "ratelimit", "compare", "write-uncorrectable", "dsm", "write-zeroes", "verify", "copy", "fused", "errrec", "idlists", "logpages", "pwrmeas", "fdp", "arb", "vendor", "cs-ebpf", "coalescing", "led", "encryption", "crypto-erase", "opal-random", "opal-mbr", "opal-datastore", "opal-sum", "opal-sessions", "cs-wasm"]
 # Weighted round robin with urgent priority class, arbitration burst, dispatch log (src/features/arb.rs, CAP.AMS bit 17).  Off: plain round robin,
 # one command per turn; the FID 01h value is stored and ignored.
 arb = []
@@ -156,6 +156,8 @@ otp = []
 rot = ["otp"]
 nswp = []
 hbs = []
+# Power Measurement (Base 2.3 section 8.1.19.1): Feature 25h, log page 25h, CTRATT PMS and IPMSR in Identify Controller.
+pwrmeas = []
 pel = []
 # ---- optional NVMe features: each is a Cargo feature, on by default (docs/FEATURES.md).  Off: the capability is absent at run time
 # (opcodes invalid, feature / log / Identify values unsupported, Identify bits clear); the code stays compiled.

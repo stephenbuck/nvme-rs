@@ -86,6 +86,9 @@ pub struct Subsystem {
     pub(crate) fdp: Rc<crate::fdp::FdpState>,
     /// Asymmetric namespace access: groups and per-controller path states (`ana.rs`).
     pub(crate) ana: crate::ana::AnaState,
+    /// Power Measurement (feature and log 25h): global to the subsystem.
+    #[cfg(feature = "pwrmeas")]
+    pub(crate) pwr: crate::pwrmeas::PwrMeasState,
     /// Controllers that are running a Format NVM / Sanitize right now: the others hold off new I/O meanwhile.
     pub(crate) fmt_active: Rc<Cell<u32>>,
     /// Commands in flight on all controllers (a Format waits for every controller's, not only its own).
@@ -137,6 +140,8 @@ impl Subsystem {
             #[cfg(feature = "fdp")]
             fdp: Rc::new(crate::fdp::FdpState::new()),
             ana: crate::ana::AnaState::new(),
+            #[cfg(feature = "pwrmeas")]
+            pwr: crate::pwrmeas::PwrMeasState::default(),
             fmt_active: Rc::new(Cell::new(0)),
             io_inflight: Rc::new(Cell::new(0)),
             present: Cell::new(0),

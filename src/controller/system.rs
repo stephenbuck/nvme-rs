@@ -303,6 +303,8 @@ impl Ssd {
         let cix = self.cix;
         self.presence.disarm(); // the power cycle removes the controller itself
         let ana = self.sub.ana.persist(); // namespaces keep their ANA group
+        #[cfg(feature = "pwrmeas")]
+        let pwr = self.sub.pwr.persist(); // the Power Measurement log is retained across power cycles
         #[cfg(feature = "encryption")]
         let crypt = self.sub.crypt.clone(); // the drive keeps its (wrapped) media keys
         self.sub.remove_controller(self.cix);
@@ -332,6 +334,8 @@ impl Ssd {
         nsub.claim(cix);
         let ssd = Ssd::build_slot(nsub, smart, ver, crate::subsystem::CNTLIDS[cix], cix);
         ssd.sub.ana.restore(ana);
+        #[cfg(feature = "pwrmeas")]
+        ssd.sub.pwr.restore(pwr, ssd.power_stats().residency_ns);
         ssd.nvme.kv.restore(kv);
         ssd.nvme.zns.restore(zns);
         ssd.ns.restore(ns);
