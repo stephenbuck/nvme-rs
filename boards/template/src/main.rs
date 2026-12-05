@@ -41,6 +41,8 @@ defmt::timestamp!("{=u64:us}", embassy_time::Instant::now().as_micros());
 async fn main(spawner: Spawner) {
     // TODO: `let p = embassy_stm32::init(config);` and start the time driver (the HAL does it for most chips).
     // The heap first: everything below allocates.
+    // SAFETY: runs once, before anything allocates; `__sheap..__heap_end` is the heap region of the linker script and nothing else
+    // uses it.
     unsafe {
         let start = core::ptr::addr_of!(__sheap) as usize;
         let end = core::ptr::addr_of!(__heap_end) as usize;

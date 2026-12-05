@@ -152,6 +152,8 @@ static CDC_STATE: StaticCell<State> = StaticCell::new();
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
+    // SAFETY: runs once, first thing in `main`, before anything allocates; `__sheap..__heap_end` is the region memory.x reserves for
+    // the heap and nothing else uses it.
     unsafe {
         let start = core::ptr::addr_of!(__sheap) as usize;
         let end = core::ptr::addr_of!(__heap_end) as usize;
@@ -172,6 +174,8 @@ async fn main(spawner: Spawner) {
         Err(_) => {
             // `open` consumed the flash; take it again (the HAL's peripheral is a singleton: steal it, nothing else uses FLASH)
             defmt::info!("blank or unreadable: formatting the media (about a minute)");
+            // SAFETY: the only other owner of FLASH was the driver `open` consumed, and it was dropped with the error: there is exactly
+            // one live handle to the peripheral after this.
             let flash: PicoFlash = HalNor(Flash::new_blocking(unsafe { FLASH::steal() }));
             Ftl::new(NorNand::format(flash, MEDIA_OFFSET).expect("format"))
         }
