@@ -639,7 +639,7 @@ impl Ssd {
         if n == 0 || n > MAX_XFER_BLOCKS as u64 {
             return fail(NvmeStatus::INVALID_FIELD);
         }
-        if slba + n > r.blocks() {
+        if !crate::nvmcmd::lba_range_ok(slba, n, r.blocks()) {
             return fail(NvmeStatus::LBA_OUT_OF_RANGE);
         }
         let (z0, z1) = ((slba / ZNS_ZONE_SIZE) as usize, ((slba + n - 1) / ZNS_ZONE_SIZE) as usize);

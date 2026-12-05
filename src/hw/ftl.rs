@@ -92,6 +92,17 @@ enum RelocDst {
     Wl,
 }
 
+/// LBA `l` of the FTL's LBA space as the FTL's methods take it.
+///
+/// # Panics
+///
+/// If `l` is past the FTL's LBA space: its caller skipped a range check, and truncating it would reach another namespace's blocks.
+#[must_use]
+pub fn ftl_lba(l: u64) -> u32 {
+    assert!(l < FTL_LBAS as u64, "lba {l:#x} past the FTL's LBA space");
+    l as u32 // below FTL_LBAS, which fits a u32
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum FtlError {

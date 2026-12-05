@@ -95,3 +95,26 @@ fn with_power_fail_protection_fua_waits_for_nothing() {
         assert_eq!(ssd.fua_waits(), 0, "the cache is safe: nothing to wait for");
     });
 }
+
+/// Write Zeroes that deallocates (DEAC) honours FUA as the one that programs zeros does: the deallocation survives a power cut.
+#[test]
+fn write_zeroes_that_deallocates_honours_fua() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        let hb = ssd.host_alloc(PAGE_SIZE);
+        ssd.host_fill(hb, PAGE_SIZE, 0x3C);
+        assert_eq!(ssd.write(9, 1, hb).await, Status::Success);
+        assert_eq!(ssd.flush().await, Status::Success, "the data is durable before it is deallocated");
+        let waits = ssd.fua_waits();
+        let mut c = fua();
+        c[12] |= nvme_rs::nvmcmd::WZ_DEAC;
+        cmd(&ssd, Op::WriteZeroes, 9, 1, 0, c).await;
+        assert_eq!(ssd.fua_waits(), waits + 1, "the deallocation is made durable before the command completes");
+    });
+    let ssd = ssd.power_cycle();
+    run(&ssd, async {
+        let rb = ssd.host_alloc(PAGE_SIZE);
+        assert_eq!(ssd.read(9, 1, rb).await, Status::Success);
+        assert_eq!(ssd.host_copy_out(rb, PAGE_SIZE), vec![0; PAGE_SIZE], "the old data does not come back");
+    });
+}

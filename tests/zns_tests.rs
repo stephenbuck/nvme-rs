@@ -179,6 +179,9 @@ fn write_read_and_boundaries() {
         assert_eq!(ssd.zns_write(127, &blk(1, 2)).await.unwrap_err(), E_BOUNDARY); // zone 1 -> 2
         assert_eq!(ssd.zns_write(NSZE_BLOCKS, &blk(1, 1)).await.unwrap_err(), NvmeStatus::LBA_OUT_OF_RANGE);
         assert_eq!(ssd.zns_read(NSZE_BLOCKS - 1, 2).await.unwrap_err(), NvmeStatus::LBA_OUT_OF_RANGE);
+        // an SLBA so large that SLBA + NLB passes 2^64 is out of range too (the check does not wrap)
+        assert_eq!(ssd.zns_read(u64::MAX, 2).await.unwrap_err(), NvmeStatus::LBA_OUT_OF_RANGE);
+        assert_eq!(ssd.zns_write(u64::MAX, &blk(1, 1)).await.unwrap_err(), NvmeStatus::LBA_OUT_OF_RANGE);
         assert_eq!(ssd.zns_read(0, 0).await.unwrap_err(), NvmeStatus::INVALID_FIELD);
         // a different zone is unaffected, the NVM namespace too
         ssd.zns_write(z(1), &blk(9, 1)).await.unwrap();

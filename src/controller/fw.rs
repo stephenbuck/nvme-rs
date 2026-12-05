@@ -38,6 +38,7 @@ use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
 
 use crate::config::*;
+use crate::nvmcmd::lba_range_ok;
 use crate::dma_drv::*;
 use crate::prp::PageList;
 use crate::nvme::{NvmeStatus, NvmeVersion, NSID_ALL};
@@ -292,7 +293,7 @@ pub(crate) fn scratch_off(id: usize) -> usize {
 
 /// The status of a failed media access: a block whose key is locked (feature `encryption`) is Access Denied, on a read as on a write;
 /// anything else is `otherwise`.
-fn ftl_status(e: crate::ftl::FtlError, otherwise: Status) -> Status {
+pub(crate) fn ftl_status(e: crate::ftl::FtlError, otherwise: Status) -> Status {
     if e == crate::ftl::FtlError::Locked { Status::Other(NvmeStatus::ACCESS_DENIED) } else { otherwise }
 }
 
@@ -631,13 +632,11 @@ impl Ssd {
             return;
         }
         let nb = u64::from(sqe.nblocks);
+        // the blocks SLBA / NLB name lie in the namespace (for the commands whose blocks they are)
+        let in_ns = nb != 0 && lba_range_ok(sqe.lba, nb, ns_size);
         let (status, t_complete) = match sqe.op {
             Op::Read | Op::Write => {
-                if sqe.nblocks == 0
-                    || sqe.nblocks as usize > MAX_XFER_BLOCKS
-                    || sqe.lba + nb > ns_size
-                    || !self.xfer_fits(&sqe)
-                {
+                if !in_ns || nb as usize > MAX_XFER_BLOCKS || !self.xfer_fits(&sqe) {
                     (Status::InvalidField, 0)
                 } else {
                     sqe.lba += ns_base;
@@ -649,51 +648,41 @@ impl Ssd {
                     r
                 }
             }
-            Op::Compare if sqe.nblocks == 0 || sqe.nblocks as usize > MAX_XFER_BLOCKS || sqe.lba + nb > ns_size || !self.xfer_fits(&sqe) => (Status::InvalidField, 0),
-            Op::WriteUncorrectable | Op::WriteZeroes | Op::Verify if sqe.nblocks == 0 || sqe.lba + nb > ns_size => (Status::InvalidField, 0),
+            Op::Compare if !in_ns || nb as usize > MAX_XFER_BLOCKS || !self.xfer_fits(&sqe) => (Status::InvalidField, 0),
+            Op::WriteUncorrectable | Op::WriteZeroes | Op::Verify | Op::Trim if !in_ns => (Status::InvalidField, 0),
+            // (the commands below complete when they return: no time of their own)
             Op::Compare => {
                 sqe.lba += ns_base;
-                self.do_compare(id, &sqe).await
+                (self.do_compare(id, &sqe).await, 0)
             }
             Op::Verify => {
                 sqe.lba += ns_base;
-                self.do_verify(id, &sqe).await
+                (self.do_verify(id, &sqe).await, 0)
             }
             Op::WriteZeroes => {
                 sqe.lba += ns_base;
-                self.do_write_zeroes(&sqe).await
+                (self.do_write_zeroes(&sqe).await, 0)
             }
             Op::WriteUncorrectable => {
                 sqe.lba += ns_base;
-                self.do_write_unc(&sqe).await
+                (self.do_write_unc(&sqe).await, 0)
             }
             Op::Copy => {
                 let mut s = sqe;
-                let mut r = self.do_copy(id, &mut s, ns_base, ns_size).await;
-                if Self::fua(&sqe) && matches!(r.0, Status::Success) {
-                    r.1 = r.1.max(self.fua_durable().await); // the copy's own programs are done: make the mapping durable
-                }
+                let st = self.do_copy(id, &mut s, ns_base, ns_size).await;
                 sqe = s;
-                r
+                (st, 0)
             }
             Op::Trim => {
-                if sqe.nblocks == 0 || sqe.lba + nb > ns_size {
-                    (Status::InvalidField, 0)
-                } else {
-                    sqe.lba += ns_base;
-                    self.fw.unpoison(sqe.lba, nb);
-                    let mut ftl = self.ftl.lock().await;
-                    for i in 0..nb {
-                        ftl.trim((sqe.lba + i) as u32);
-                    }
-                    (Status::Success, now_ns())
-                }
+                sqe.lba += ns_base;
+                self.deallocate(sqe.lba, nb).await;
+                (Status::Success, 0)
             }
             Op::Dsm => {
                 let mut s = sqe;
-                let r = self.do_dsm(id, &mut s, ns_base, ns_size).await;
+                let st = self.do_dsm(id, &mut s, ns_base, ns_size).await;
                 sqe = s;
-                r
+                (st, 0)
             }
             Op::Flush => {
                 // Barrier: wait for earlier writes' DMA (poll every 1 us) ...
@@ -710,6 +699,10 @@ impl Ssd {
             Op::RsvRegister | Op::RsvReport | Op::RsvAcquire | Op::RsvRelease | Op::IoMgmtRecv | Op::IoMgmtSend => (Status::Other(NvmeStatus::INVALID_OPCODE), now_ns()),
             Op::Execute | Op::MemRead | Op::MemWrite | Op::MemFill | Op::MemCopy | Op::KvStore | Op::KvRetrieve | Op::KvDelete | Op::KvExist | Op::KvList | Op::ZoneAppend | Op::ZoneSend | Op::ZoneRecv | Op::VendorIo => unreachable!("handled above"),
         };
+        // FUA of the commands that program through the FTL here (a Write makes its own durable, before its in-flight count drops)
+        if status == Status::Success && Self::fua(&sqe) && matches!(sqe.op, Op::WriteZeroes | Op::Copy) {
+            self.fua_durable().await;
+        }
         if self.nvme.mig.tracking() && matches!(status, Status::Success) {
             match sqe.op {
                 Op::Write | Op::WriteZeroes | Op::WriteUncorrectable | Op::Trim => self.nvme.mig.log(sqe.nsid, sqe.lba - ns_base, nb),
@@ -763,7 +756,7 @@ impl Ssd {
             let mut page = self.fw.page_take();
             #[allow(clippy::needless_range_loop)] // `i` also gives the LBA and the buffer offset
             for i in 0..n {
-                let lba = sqe.lba as u32 + i as u32;
+                let lba = crate::ftl::ftl_lba(sqe.lba + i as u64);
                 let off = self.buf_off(id) + i * PAGE_SIZE;
                 #[cfg(feature = "opal-mbr")]
                 if self.opal_mbr_fill(sqe.nsid, u64::from(lba) - self.ns_io(sqe.nsid).map_or(0, |e| e.base), &mut page) {
@@ -916,7 +909,7 @@ impl Ssd {
                 if tearing && i > 0 {
                     self.let_others_in().await; // block by block: other commands (and a power loss) come in between
                 }
-                let lba = sqe.lba as u32 + i as u32;
+                let lba = crate::ftl::ftl_lba(sqe.lba + i as u64);
                 let off = self.buf_off(id) + i * PAGE_SIZE;
                 let mut page = self.fw.page_take();
                 page.copy_from_slice(&self.mem.borrow().dev[off..off + PAGE_SIZE]);

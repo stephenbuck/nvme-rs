@@ -127,6 +127,8 @@ pub const PRCHK_REF: u32 = 1 << 26;
 pub const STC: u32 = 1 << 24;
 /// Copy CDW12 bit 25: check the storage tag on the read side (STCR).
 pub const STCR: u32 = 1 << 25;
+/// Copy CDW12 bit 15: PRACT of PRINFOR (bits 15:12), the read side's PRACT.
+pub const PRACT_R: u32 = 1 << 15;
 
 /// Format of one namespace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -415,7 +417,7 @@ pub fn is_e2e_error(s: NvmeStatus) -> bool {
 }
 
 /// 4 KiB of zeros: the data of a Write Zeroes block, for its guard.
-static ZERO_PAGE: [u8; PAGE_SIZE] = [0; PAGE_SIZE];
+pub(crate) static ZERO_PAGE: [u8; PAGE_SIZE] = [0; PAGE_SIZE];
 
 // ---- the controller side ---------------------------------------------------------------------------------
 
@@ -802,7 +804,7 @@ impl Ssd {
     #[allow(clippy::too_many_arguments)] // one per command field
     pub async fn copy_pi(&self, nsid: u32, dest: u64, ranges: &[CopyRange], desfmt: u32, read: PiParams, write: PiParams, desc_addr: u64) -> Status {
         let wide = desfmt & 1 != 0;
-        let sz = if wide { 40 } else { 32 };
+        let sz = if wide { crate::nvmcmd::COPY_DESC_BYTES_16B } else { crate::nvmcmd::COPY_DESC_BYTES };
         let mut d = alloc::vec![0u8; ranges.len().max(1) * sz];
         for (r, b) in ranges.iter().zip(d.chunks_mut(sz)) {
             b[0..4].copy_from_slice(&r.nsid.to_le_bytes());

@@ -8,7 +8,7 @@ use crate::types::*;
 
 impl Ssd {
     /// Host buffer of `sqe` (`len` bytes) -> this worker's staging buffer.
-    #[cfg_attr(not(any(feature = "kv", feature = "zns", feature = "vendor", feature = "cs")), allow(dead_code))]
+    #[cfg_attr(not(any(feature = "kv", feature = "zns", feature = "vendor", feature = "cs")), allow(dead_code))] // only those sets move data this way
     pub(crate) async fn dma_in(&self, id: usize, sqe: &Sqe, len: usize) -> Result<(), Status> {
         if len == 0 {
             return Ok(());
@@ -18,7 +18,7 @@ impl Ssd {
     }
 
     /// This worker's staging buffer (`len` bytes) -> host buffer of `sqe`.
-    #[cfg_attr(not(any(feature = "kv", feature = "zns", feature = "vendor", feature = "cs")), allow(dead_code))]
+    #[cfg_attr(not(any(feature = "kv", feature = "zns", feature = "vendor", feature = "cs")), allow(dead_code))] // only those sets move data this way
     pub(crate) async fn dma_out(&self, id: usize, sqe: &Sqe, len: usize) -> Result<(), Status> {
         if len == 0 {
             return Ok(());
@@ -31,10 +31,10 @@ impl Ssd {
     /// Key Value, Zoned Namespace.  A compiled-out set falls through to Invalid Namespace.
     /// `kind` is what `sqe.nsid` holds, as the firmware worker looked it up.
     pub(crate) async fn do_ext(&self, id: usize, sqe: &Sqe, kind: Option<crate::ns::NsKind>) -> IoRes {
+        use crate::ns::NsKind;
         if self.nvme.version < NvmeVersion::V2_0 {
             return fail(NvmeStatus::INVALID_OPCODE);
         }
-        use crate::ns::NsKind;
         match sqe.op {
             #[cfg(feature = "cs")]
             Op::MemRead | Op::MemWrite | Op::MemFill | Op::MemCopy if kind == Some(NsKind::Memory) => self.do_slm(id, sqe).await,

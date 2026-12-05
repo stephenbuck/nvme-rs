@@ -316,12 +316,11 @@ impl Ssd {
                 // each batch reads its blocks into a PRP pool page (held only while reading, not while waiting)
                 let page = self.prp.acquire().await;
                 let po = page.dev_off();
-                let now = now_ns();
                 let mut n = 0u64;
                 while n < 16 && rel < nsze && rel / stride < count {
-                    let lba = (base + rel) as u32;
+                    let lba = crate::ftl::ftl_lba(base + rel);
                     let stored = self.fw.poison.borrow().contains(lba) || self.ftl.lock().await.is_mapped(lba);
-                    if stored && self.media_block_dev(lba, now, po).await.is_err() {
+                    if stored && self.media_block_dev(lba, po).await.is_err() {
                         return self.st_finish(r, DST_FAILED_SEGMENT, 3, Some(nsid), Some(rel), Some(NvmeStatus::UNRECOVERED_READ));
                     }
                     rel += stride;

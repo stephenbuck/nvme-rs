@@ -485,7 +485,7 @@ impl Ssd {
         if total > SLM_MAX_XFER as u64 || nr > SLM_MAX_COPY_RANGES {
             return fail(NvmeStatus::COMMAND_SIZE_LIMIT_EXCEEDED);
         }
-        let dsz = if desfmt == COPY_FMT_LBA_WIDE { 40 } else { 32 };
+        let dsz = if desfmt == COPY_FMT_LBA_WIDE { crate::nvmcmd::COPY_DESC_BYTES_16B } else { crate::nvmcmd::COPY_DESC_BYTES };
         if let Err(s) = self.dma_in(id, sqe, nr * dsz).await {
             return (s, 0, 0);
         }
@@ -522,7 +522,7 @@ impl Ssd {
                 Ok(b) => b,
                 Err(s) => return (s, 0, 0),
             };
-            if slba > size || nlb > size - slba {
+            if !crate::nvmcmd::lba_range_ok(slba, nlb, size) {
                 return fail(NvmeStatus::LBA_OUT_OF_RANGE);
             }
             sum += bytes;
@@ -534,12 +534,11 @@ impl Ssd {
         if sum != total || !slm.in_range(dst, total) {
             return fail(NvmeStatus::INVALID_FIELD);
         }
-        let now = now_ns();
         let mut at = dst as usize;
         for &(start, nlb) in &src {
             for i in 0..nlb {
                 let mut page = self.fw.page_take();
-                let r = self.media_block((start + i) as u32, now, &mut page).await;
+                let r = self.media_block(crate::ftl::ftl_lba(start + i), &mut page).await;
                 let w = r.map(|_| slm.mem.borrow_mut().write(at, &page[..PAGE_SIZE]));
                 self.fw.page_give(page);
                 match w {

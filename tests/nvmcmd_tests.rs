@@ -456,3 +456,30 @@ fn work_inside_a_created_namespace_and_not_outside_it() {
         }
     });
 }
+
+/// An LBA range past the end of the namespace fails, also when the SLBA is so large that SLBA + NLB passes 2^64: the bounds checks
+/// do not wrap (when they did, the wrapped LBA stopped the drive, or reached the extent before the namespace's).
+#[test]
+fn ranges_whose_end_passes_2_64_are_refused() {
+    let ssd = Ssd::new();
+    let hb = ssd.host_alloc(2 * PAGE_SIZE);
+    let desc = ssd.host_alloc(PAGE_SIZE);
+    run(&ssd, async {
+        for lba in [u64::MAX, u64::MAX - 1] {
+            assert_eq!(ssd.read(lba, 2, hb).await, Status::InvalidField, "read {lba:#x}");
+            assert_eq!(ssd.write(lba, 2, hb).await, Status::InvalidField, "write {lba:#x}");
+            assert_eq!(ssd.compare(lba, 2, hb).await, Status::InvalidField, "compare {lba:#x}");
+            assert_eq!(ssd.verify(lba, 2).await, Status::InvalidField, "verify {lba:#x}");
+            assert_eq!(ssd.write_zeroes(lba, 2, false).await, Status::InvalidField, "write zeroes {lba:#x}");
+            assert_eq!(ssd.write_zeroes(lba, 2, true).await, Status::InvalidField, "write zeroes, deallocate {lba:#x}");
+            assert_eq!(ssd.write_uncorrectable(lba, 2).await, Status::InvalidField, "write uncorrectable {lba:#x}");
+            assert_eq!(ssd.trim(lba, 2).await, Status::InvalidField, "trim {lba:#x}");
+            assert_eq!(ssd.copy(lba, &[(0, 2)], desc).await, Status::InvalidField, "copy to {lba:#x}");
+            assert_eq!(ssd.copy(0, &[(lba, 2)], desc).await, Status::InvalidField, "copy from {lba:#x}");
+        }
+        // the drive is still serving
+        ssd.host_fill(hb, PAGE_SIZE, 0x42);
+        assert_eq!(ssd.write(0, 1, hb).await, Status::Success);
+        assert_eq!(ssd.verify(0, 1).await, Status::Success);
+    });
+}

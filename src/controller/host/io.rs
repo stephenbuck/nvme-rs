@@ -82,7 +82,7 @@ impl Ssd {
     /// Write Zeroes (08h); `deallocate` sets DEAC.
     pub async fn write_zeroes(&self, lba: u64, n: u32, deallocate: bool) -> Status {
         let mut c = [0u32; 16];
-        c[12] = u32::from(deallocate) << 25;
+        c[12] = if deallocate { crate::nvmcmd::WZ_DEAC } else { 0 };
         self.execute_cdw(Op::WriteZeroes, lba, n, 0, c).await
     }
     #[cfg(feature = "host")]
@@ -94,10 +94,11 @@ impl Ssd {
     /// Copy (19h): `ranges` are (start LBA, block count) sources; the descriptors are built at `desc_addr`
     /// (host memory, 32 bytes per range).  Destination is `dest`.
     pub async fn copy(&self, dest: u64, ranges: &[(u64, u32)], desc_addr: u64) -> Status {
-        let mut d = alloc::vec![0u8; ranges.len().max(1) * 32];
-        for (i, (s, n)) in ranges.iter().enumerate() {
-            d[i * 32 + 8..i * 32 + 16].copy_from_slice(&s.to_le_bytes());
-            d[i * 32 + 16..i * 32 + 18].copy_from_slice(&((n.saturating_sub(1)) as u16).to_le_bytes());
+        use crate::nvmcmd::COPY_DESC_BYTES;
+        let mut d = alloc::vec![0u8; ranges.len().max(1) * COPY_DESC_BYTES];
+        for ((s, n), b) in ranges.iter().zip(d.chunks_mut(COPY_DESC_BYTES)) {
+            b[8..16].copy_from_slice(&s.to_le_bytes());
+            b[16..18].copy_from_slice(&((n.saturating_sub(1)) as u16).to_le_bytes());
         }
         self.host_copy_in(desc_addr, &d);
         let mut c = [0u32; 16];
@@ -113,11 +114,12 @@ impl Ssd {
     #[cfg(feature = "host")]
     /// [`Ssd::copy_across`] on queue pair `qid` (the host bound to that queue, for reservations).
     pub async fn copy_across_on(&self, qid: u16, nsid: u32, dest: u64, ranges: &[(u32, u64, u32)], desc_addr: u64) -> Status {
-        let mut d = alloc::vec![0u8; ranges.len().max(1) * 32];
-        for (i, (sn, s, n)) in ranges.iter().enumerate() {
-            d[i * 32..i * 32 + 4].copy_from_slice(&sn.to_le_bytes());
-            d[i * 32 + 8..i * 32 + 16].copy_from_slice(&s.to_le_bytes());
-            d[i * 32 + 16..i * 32 + 18].copy_from_slice(&((n.saturating_sub(1)) as u16).to_le_bytes());
+        use crate::nvmcmd::COPY_DESC_BYTES;
+        let mut d = alloc::vec![0u8; ranges.len().max(1) * COPY_DESC_BYTES];
+        for ((sn, s, n), b) in ranges.iter().zip(d.chunks_mut(COPY_DESC_BYTES)) {
+            b[0..4].copy_from_slice(&sn.to_le_bytes());
+            b[8..16].copy_from_slice(&s.to_le_bytes());
+            b[16..18].copy_from_slice(&((n.saturating_sub(1)) as u16).to_le_bytes());
         }
         self.host_copy_in(desc_addr, &d);
         let mut c = [0u32; 16];
@@ -131,14 +133,15 @@ impl Ssd {
         if ranges.is_empty() || ranges.len() > 256 {
             return Status::InvalidField;
         }
-        let mut d = alloc::vec![0u8; ranges.len() * 16];
-        for (i, (s, n)) in ranges.iter().enumerate() {
-            d[i * 16..i * 16 + 16].copy_from_slice(&crate::nvmcmd::DsmRange { attrs: 0, nlb: *n, slba: *s }.to_le_bytes());
+        use crate::nvmcmd::{DsmRange, DSM_RANGE_BYTES};
+        let mut d = alloc::vec![0u8; ranges.len() * DSM_RANGE_BYTES];
+        for ((s, n), b) in ranges.iter().zip(d.chunks_mut(DSM_RANGE_BYTES)) {
+            b.copy_from_slice(&DsmRange { attrs: 0, nlb: *n, slba: *s }.to_le_bytes());
         }
         self.host_copy_in(range_addr, &d);
         let mut c = [0u32; 16];
         c[10] = ranges.len() as u32 - 1;
-        c[11] = if deallocate { 4 } else { 0 };
+        c[11] = if deallocate { crate::nvmcmd::DSM_AD } else { 0 };
         self.execute_nvm(Op::Dsm, nsid, 0, 0, range_addr, c).await
     }
     /// Submit one half of a fused pair: `fuse` 1 = first, 2 = second (CDW0 bits 9:8).  The halves must be submitted back
