@@ -1,6 +1,6 @@
 //! NVMe **Key Value command set** (CSI 01h), specification revision 1.0e.
 //!
-//! One key-value namespace, NSID 4 (exists from NVMe 2.0 on).  Keys are 1-16
+//! One key-value namespace (NVMe 2.0 on), at the pool NSID Namespace Management gave it.  Keys are 1-16
 //! bytes (keys of different length are different keys), values 0-`KV_MAX_VALUE`
 //! bytes, both within what the backend takes (`KV_LIMITS`), at most its number of keys, and the namespace's capacity (its NSZE, `KV_CAPACITY` for the factory one; Namespace Management can
 //! delete it and create it again with another) in bytes of keys + values.
@@ -11,7 +11,7 @@
 //!
 //! Storage: the build's backend (`backend.rs`, chosen at compile time): redb in a host file, redb in RAM, or
 //! the stub.  This file is the NVMe side: it decodes the commands, moves values between host memory and the
-//! worker's staging buffer, and answers Identify and Feature 20h.  Format NVM of NSID 4 (or FFFFFFFFh) and
+//! worker's staging buffer, and answers Identify and Feature 20h.  Format NVM of its NSID (or FFFFFFFFh) and
 //! Sanitize delete every key; whether keys survive a power cycle is the backend's (the file does, RAM does not).
 //!
 //! No time is modelled: a command completes when the backend has done its work (a Store or Delete is durable then).
@@ -23,7 +23,7 @@ pub mod client;
 #[cfg(all(feature = "kv-nand", not(feature = "kv-stub")))]
 #[path = "nand.rs"]
 pub mod nand;
-#[cfg(any(feature = "kv-redb-mem", feature = "kv-redb-file"))]
+#[cfg(feature = "kv-redb-file")]
 #[path = "redb.rs"]
 pub mod redb;
 
@@ -92,7 +92,7 @@ impl KvState {
     }
     /// Keep the namespaces' databases in `dir` (kept, never removed): a drive on files puts them beside its flash image.  Before the
     /// store is first mounted.
-    #[cfg(all(feature = "kv-redb-file", not(any(feature = "kv-stub", feature = "kv-nand", feature = "kv-redb-mem"))))]
+    #[cfg(all(feature = "kv-redb-file", not(any(feature = "kv-stub", feature = "kv-nand"))))]
     pub fn use_dir(&self, dir: impl Into<std::path::PathBuf>) {
         self.be.restore(Some(redb::RedbDir::at(dir)));
     }
@@ -171,11 +171,11 @@ pub fn build_kv_identify_namespace(nuse: u64) -> Vec<u8> {
 
 /// build_kv_identify_namespace into `out` (zero filled, at least 4096 bytes): the factory namespace.
 pub fn write_kv_identify_namespace(nuse: u64, out: &mut [u8]) {
-    write_kv_identify_namespace_of(KV_CAPACITY, 0, nuse, out);
+    write_kv_identify_namespace_of(crate::ns::FACTORY_KV_NSID, KV_CAPACITY, 0, nuse, out);
 }
 
-/// Identify Namespace (CSI 01h) of a KV namespace of `cap` bytes, generation `gen`, into `out` (zero filled, at least 4096 bytes).
-pub fn write_kv_identify_namespace_of(cap: u64, gen: u32, nuse: u64, out: &mut [u8]) {
+/// Identify Namespace (CSI 01h) of KV namespace `nsid` of `cap` bytes, generation `gen`, into `out` (zero filled, at least 4096 bytes).
+pub fn write_kv_identify_namespace_of(nsid: u32, cap: u64, gen: u32, nuse: u64, out: &mut [u8]) {
     let b = &mut out[..4096];
     put_u64(b, 0, cap); // NSZE
     put_u64(b, 16, nuse); // NUSE
@@ -185,7 +185,7 @@ pub fn write_kv_identify_namespace_of(cap: u64, gen: u32, nuse: u64, out: &mut [
         b[27] = crate::rsv::RESCAP_VALUE; // RESCAP: reservations work on this namespace as on the NVM ones
     }
     put_u32(b, 32, PAGE_SIZE as u32); // NOVG
-    put_str(b, 48, 16, &crate::ns::ns_name(NSID_KV, gen)); // NGUID, as in the descriptor list
+    put_str(b, 48, 16, &crate::ns::ns_name(nsid, gen)); // NGUID, as in the descriptor list
     let f = kv_format0();
     put_u16(b, 72, f.max_key_len); // KVF0
     b[75] = f.rel_perf & 3;
@@ -332,7 +332,7 @@ impl Ssd {
     }
 
 
-    /// Entry point for the KV opcodes (namespace already known to be NSID 4).
+    /// Entry point for the KV opcodes (namespace already known to be the key-value one).
     pub(crate) async fn do_kv(&self, id: usize, sqe: &Sqe) -> IoRes {
         let c = &sqe.cdw;
         let kl = (c[11] & 0xFF) as usize;
@@ -489,7 +489,7 @@ impl Ssd {
 
     pub(crate) fn kv_identify_ns(&self, b: &mut [u8]) {
         if let Some(g) = self.ns.kv() {
-            write_kv_identify_namespace_of(g.cap, self.ns.kv_gen(), self.nvme.kv.bytes_used(), b);
+            write_kv_identify_namespace_of(g.nsid, g.cap, self.ns.gen_of(g.nsid), self.nvme.kv.bytes_used(), b);
         }
     }
 
@@ -498,7 +498,7 @@ impl Ssd {
         if self.nvme.version < NvmeVersion::V2_0 {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
-        if cmd.nsid != NSID_KV || self.ns.kv().is_none() {
+        if self.kv_nsid() != Some(cmd.nsid) {
             return (NvmeStatus::INVALID_NAMESPACE, 0);
         }
         if cmd.cdw11 >> 1 != 0 {
@@ -513,7 +513,7 @@ impl Ssd {
         if self.nvme.version < NvmeVersion::V2_0 {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
-        if cmd.nsid != NSID_KV || self.ns.kv().is_none() {
+        if self.kv_nsid() != Some(cmd.nsid) {
             return (NvmeStatus::INVALID_NAMESPACE, 0);
         }
         match (cmd.cdw10 >> 8) & 7 {
@@ -542,9 +542,9 @@ impl Ssd {
     }
 
     #[cfg(feature = "host")]
-    /// The raw completion of a KV command to NSID 4.
+    /// The raw completion of a KV command to the key-value namespace (NSID 0 when there is none: Invalid Namespace).
     pub async fn kv_command(&self, op: Op, cdw: [u32; 16], host: u64) -> Result<Cqe, NvmeStatus> {
-        self.execute_cmd(1, op, NSID_KV, cdw, host).await.map_err(|_| NvmeStatus::INVALID_QID)
+        self.execute_cmd(1, op, self.kv_nsid().unwrap_or(0), cdw, host).await.map_err(|_| NvmeStatus::INVALID_QID)
     }
 
     fn kv_status(c: &Cqe) -> Result<u64, NvmeStatus> {
@@ -638,14 +638,14 @@ impl Ssd {
 
     #[cfg(feature = "host")]
     pub async fn kv_identify_namespace(&self) -> Result<KvIdNs, NvmeStatus> {
-        Ok(parse_kv_identify_namespace(&self.identify_csi(CNS_NVM_NAMESPACE, NSID_KV, CSI_KV).await?))
+        Ok(parse_kv_identify_namespace(&self.identify_csi(CNS_NVM_NAMESPACE, self.kv_nsid().unwrap_or(0), CSI_KV).await?))
     }
 
     #[cfg(feature = "host")]
     /// Set the Key Value Configuration feature (EDNEK).
     pub async fn kv_set_ednek(&self, on: bool) -> Result<(), NvmeStatus> {
         let mut cmd = AdminCmd::set_features(FID_KV_CONFIG, u32::from(on), false);
-        cmd.nsid = NSID_KV;
+        cmd.nsid = self.kv_nsid().unwrap_or(0);
         let c = self.admin(cmd).await;
         if c.status.is_success() { Ok(()) } else { Err(c.status) }
     }
@@ -653,7 +653,7 @@ impl Ssd {
     #[cfg(feature = "host")]
     pub async fn kv_get_ednek(&self) -> Result<bool, NvmeStatus> {
         let mut cmd = AdminCmd::get_features(FID_KV_CONFIG, 0);
-        cmd.nsid = NSID_KV;
+        cmd.nsid = self.kv_nsid().unwrap_or(0);
         let c = self.admin(cmd).await;
         if c.status.is_success() { Ok(c.dw0 & 1 != 0) } else { Err(c.status) }
     }

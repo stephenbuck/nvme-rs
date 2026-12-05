@@ -1313,7 +1313,7 @@ fn feature_effects_log_lists_what_get_features_accepts() {
         for fid in 0..=255u8 {
             let mut cmd = AdminCmd::get_features(fid, 0);
             if fid == FID_KV_CONFIG {
-                cmd.nsid = NSID_KV;
+                cmd.nsid = nvme_rs::ns::FACTORY_KV_NSID;
             }
             if fid == 0x83 || fid == 0x84 {
                 cmd.nsid = NSID; // Reservation Persistence and Write Protection are per namespace

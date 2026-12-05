@@ -365,12 +365,12 @@ fn zns_and_kv_data_through_prps() {
         let data = pat(3 * PAGE_SIZE, 7);
         let wb = ssd.host_prp_buf(data.len(), 512);
         ssd.prp_write_data(&wb, &data);
-        let c = ssd.execute_prp(1, Op::Write, NSID_ZNS, 0, 3, [0; 16], wb.prp1, wb.prp2).await.unwrap();
+        let c = ssd.execute_prp(1, Op::Write, nvme_rs::ns::FACTORY_ZNS_NSID, 0, 3, [0; 16], wb.prp1, wb.prp2).await.unwrap();
         assert_eq!(c.status, Status::Success);
         assert_eq!(ssd.zns_read(0, 3).await.unwrap(), data);
         // ZNS read into a scattered buffer
         let rb = ssd.host_prp_buf(3 * PAGE_SIZE, 0);
-        let c = ssd.execute_prp(1, Op::Read, NSID_ZNS, 0, 3, [0; 16], rb.prp1, rb.prp2).await.unwrap();
+        let c = ssd.execute_prp(1, Op::Read, nvme_rs::ns::FACTORY_ZNS_NSID, 0, 3, [0; 16], rb.prp1, rb.prp2).await.unwrap();
         assert_eq!(c.status, Status::Success);
         assert_eq!(ssd.prp_read_data(&rb), data);
         // Zone Append: the assigned address comes back in the completion
@@ -381,11 +381,11 @@ fn zns_and_kv_data_through_prps() {
         let mut cdw = [0u32; 16];
         cdw[10] = zs as u32;
         cdw[12] = 3;
-        let c = ssd.execute_prp(1, Op::ZoneAppend, NSID_ZNS, 0, 0, cdw, ab.prp1, ab.prp2).await.unwrap();
+        let c = ssd.execute_prp(1, Op::ZoneAppend, nvme_rs::ns::FACTORY_ZNS_NSID, 0, 0, cdw, ab.prp1, ab.prp2).await.unwrap();
         assert_eq!((c.status, c.result), (Status::Success, zs));
         assert_eq!(ssd.zns_read(zs, 4).await.unwrap(), d4);
         // a bad PRP in a ZNS command is a PRP error and does not touch the zone
-        let c = ssd.execute_prp(1, Op::Write, NSID_ZNS, 3, 2, [0; 16], wb.prp1, 0).await.unwrap();
+        let c = ssd.execute_prp(1, Op::Write, nvme_rs::ns::FACTORY_ZNS_NSID, 3, 2, [0; 16], wb.prp1, 0).await.unwrap();
         assert_eq!(c.status.to_nvme(), NvmeStatus::INVALID_FIELD);
         assert_eq!(ssd.zns_zone(0).await.unwrap().wp, 3);
 
@@ -394,14 +394,14 @@ fn zns_and_kv_data_through_prps() {
         let sb = ssd.host_prp_buf(value.len(), 100);
         ssd.prp_write_data(&sb, &value);
         let c = ssd
-            .execute_prp(1, Op::KvStore, NSID_KV, 0, 0, kv_cdw(b"prp-key", value.len() as u32, 0), sb.prp1, sb.prp2)
+            .execute_prp(1, Op::KvStore, nvme_rs::ns::FACTORY_KV_NSID, 0, 0, kv_cdw(b"prp-key", value.len() as u32, 0), sb.prp1, sb.prp2)
             .await
             .unwrap();
         assert_eq!(c.status, Status::Success);
         assert_eq!(ssd.kv_retrieve(b"prp-key").await.unwrap(), value);
         let gb = ssd.host_prp_buf(value.len(), 0);
         let c = ssd
-            .execute_prp(1, Op::KvRetrieve, NSID_KV, 0, 0, kv_cdw(b"prp-key", value.len() as u32, 0), gb.prp1, gb.prp2)
+            .execute_prp(1, Op::KvRetrieve, nvme_rs::ns::FACTORY_KV_NSID, 0, 0, kv_cdw(b"prp-key", value.len() as u32, 0), gb.prp1, gb.prp2)
             .await
             .unwrap();
         assert_eq!((c.status, c.result), (Status::Success, value.len() as u64));

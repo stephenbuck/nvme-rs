@@ -1,6 +1,6 @@
 //! NVMe **Zoned Namespace command set** (CSI 02h), specification revision 1.2.
 //!
-//! One zoned namespace, NSID 5 (NVMe 2.0 and later): `ZNS_ZONES` sequential-
+//! One zoned namespace at a pool NSID (NVMe 2.0 and later): `ZNS_ZONES` sequential-
 //! write-required zones of `ZNS_ZONE_SIZE` blocks, of which the first
 //! `ZNS_ZONE_CAP` are writeable (zone capacity < zone size).  At most
 //! `ZNS_MAX_ACTIVE` zones are active (open or closed) and `ZNS_MAX_OPEN` open.
@@ -18,7 +18,7 @@
 //! zone boundaries (RAZB = 0), Write Zeroes / Copy / Verify / Compare.
 //!
 //! Persistence: zone data and states are on the flash (`persist.rs`) and survive `Ssd::power_cycle` (open zones come
-//! back Closed, or Empty if nothing was written).  Format NVM of NSID 5 / FFFFFFFFh
+//! back Closed, or Empty if nothing was written).  Format NVM of its NSID / FFFFFFFFh
 //! and Sanitize reset all zones to Empty.  Timing comes from the FTL and the NAND model.
 
 // The bounce page (and, briefly, the zone table) are RefCells held across flash awaits in the functions marked below, on purpose: every command
@@ -575,11 +575,12 @@ use crate::controller::fw::{fail, IoRes};
 impl Ssd {
     pub(crate) fn zns_identify_ns(&self, b: &mut [u8]) {
         // its own NGUID (it had NSID 1's)
-        let name = crate::ns::ns_name(NSID_ZNS, self.ns.ext_gen(NSID_ZNS));
+        let nsid = self.ns.zns_nsid().unwrap_or(0);
+        let name = crate::ns::ns_name(nsid, self.ns.gen_of(nsid));
         write_zns_nvm_identify(self.nvme.version, &name, self.nvme.zns.blocks_written(), b);
     }
 
-    /// Entry point for every command addressed to NSID 5.
+    /// Entry point for every command addressed to the zoned namespace.
     pub(crate) async fn do_zns(&self, id: usize, sqe: &Sqe) -> IoRes {
         self.zns_mount().await; // normally done at start-up; a no-op then
         let before = self.nvme.zns.states();
@@ -1059,7 +1060,7 @@ impl Ssd {
         }
     }
 
-    /// Raw command to NSID 5 with LBA / block count (Read, Write) or dwords (zone commands).
+    /// Raw command to the zoned namespace with LBA / block count (Read, Write) or dwords (zone commands).
     pub async fn zns_command(
         &self,
         op: Op,
@@ -1069,7 +1070,7 @@ impl Ssd {
         host: u64,
     ) -> Result<Cqe, NvmeStatus> {
         loop {
-            match self.submit_raw(1, op, NSID_ZNS, lba, nblocks, host, cdw) {
+            match self.submit_raw(1, op, self.zns_nsid().unwrap_or(0), lba, nblocks, host, cdw) {
                 Ok(t) => return Ok(self.wait(t).await),
                 Err(HostError::QueueFull) => sleep_ns(1000).await,
                 Err(_) => return Err(NvmeStatus::INVALID_QID),
@@ -1202,7 +1203,7 @@ impl Ssd {
 
     #[cfg(feature = "host")]
     pub async fn zns_identify_namespace(&self) -> Result<ZnsIdNs, NvmeStatus> {
-        Ok(parse_zns_identify_namespace(&self.identify_csi(CNS_NVM_NAMESPACE, NSID_ZNS, CSI_ZNS).await?))
+        Ok(parse_zns_identify_namespace(&self.identify_csi(CNS_NVM_NAMESPACE, self.zns_nsid().unwrap_or(0), CSI_ZNS).await?))
     }
 
     #[cfg(feature = "host")]

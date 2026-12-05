@@ -972,12 +972,10 @@ impl Ssd {
                 if self.ns_active_csi(cmd.nsid).is_none() {
                     return Err(NvmeStatus::INVALID_NAMESPACE);
                 }
-                let gen = match cmd.nsid {
-                    NSID_KV => self.ns.kv_gen(),
-                    n if crate::ns::ext_bit(n).is_some() => self.ns.ext_gen(n), // a new NGUID for each life of the namespace
-                    n => self.ns.get(n).map_or(0, |e| e.gen),
-                };
-                write_ns_descriptors(ver, cmd.nsid, gen, b);
+                // a new NGUID for each life of the namespace
+                let gen = self.ns.get(cmd.nsid).map_or_else(|| self.ns.gen_of(cmd.nsid), |e| e.gen);
+                let csi = self.ns_kind(cmd.nsid).map_or(CSI_NVM, crate::ns::NsKind::csi);
+                write_ns_descriptors(ver, cmd.nsid, gen, csi, b);
             }
             // 2.0+: command-set specific and command-set independent structures.
             CNS_NVM_NAMESPACE | CNS_NVM_CONTROLLER | CNS_NS_INDEPENDENT if ver >= NvmeVersion::V2_0 => {
@@ -1372,7 +1370,8 @@ impl Ssd {
             return (NvmeStatus::ACCESS_DENIED, 0);
         }
         self.drain_for_erase().await;
-        let r = match (nvm, nsid) {
+        use crate::ns::NsKind;
+        let r = match (nvm, self.ns_kind(nsid)) {
             (Some(e), _) => {
                 let slots = self.crypt_ns_slots(nsid);
                 self.crypt_erase(|s| slots.contains(&s));
@@ -1386,15 +1385,15 @@ impl Ssd {
                 }
                 Ok(())
             }
-            (None, NSID_KV) => self.kv_clear().await,
-            (None, NSID_ZNS) => self.zns_clear().await,
+            (None, Some(NsKind::Kv)) => self.kv_clear().await,
+            (None, Some(NsKind::Zoned)) => self.zns_clear().await,
             #[cfg(feature = "cs")]
-            (None, NSID_COMPUTE) => {
+            (None, Some(NsKind::Compute)) => {
                 self.nvme.cs.erase_programs();
                 Ok(())
             }
             #[cfg(feature = "cs")]
-            (None, NSID_SLM) => {
+            (None, Some(NsKind::Memory)) => {
                 self.nvme.cs.erase_slm();
                 Ok(())
             }
@@ -1935,8 +1934,8 @@ impl Ssd {
     async fn admin_format(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {
         let lbaf = cmd.cdw10 & 0xF;
         let ses = (cmd.cdw10 >> 9) & 7;
-        let kv_ns = cfg!(feature = "kv") && cmd.nsid == NSID_KV && self.nvme.version >= NvmeVersion::V2_0 && self.ns.kv().is_some();
-        let zns_ns = cfg!(feature = "zns") && cmd.nsid == NSID_ZNS && self.nvme.version >= NvmeVersion::V2_0;
+        let kv_ns = self.kv_nsid() == Some(cmd.nsid);
+        let zns_ns = self.zns_nsid() == Some(cmd.nsid);
         let nvm_ns = if cmd.nsid == NSID_ALL { None } else { self.ns_io(cmd.nsid) };
         // the memory namespace: one format (index 0), and formatting it clears every byte (SLM 1.2 sections 4.1.3, 4.1.6.1)
         #[cfg(feature = "cs")]

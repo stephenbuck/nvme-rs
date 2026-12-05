@@ -61,7 +61,7 @@ pub async fn open_drive(files: &DriveFiles, ver: NvmeVersion) -> Result<Ssd, Str
     ftl.mount().await;
     let ssd = Ssd::with_media(ftl, ver);
     // the key-value databases live beside the image (made when a namespace first opens one)
-    #[cfg(all(feature = "kv-redb-file", not(any(feature = "kv-stub", feature = "kv-nand", feature = "kv-redb-mem"))))]
+    #[cfg(all(feature = "kv-redb-file", not(any(feature = "kv-stub", feature = "kv-nand"))))]
     ssd.nvme.kv.use_dir(&files.kv);
     #[cfg(feature = "otp")]
     ssd.otp_attach_backing(Box::new(crate::file_otp::OtpFile::new(&files.otp))).map_err(|e| format!("{}: {e:?}", files.otp.display()))?;

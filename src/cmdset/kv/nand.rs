@@ -740,7 +740,7 @@ impl KvBackend for NandKv {
     fn restore(&self, _p: ()) {}
 
     async fn mount(&self, ssd: &Ssd) {
-        let ns_gen = ssd.ns.kv().map(|_| ssd.ns.kv_gen());
+        let ns_gen = ssd.ns.kv_tag();
         if self.mounted.get() == Mounted::of(ns_gen) {
             return;
         }
@@ -763,7 +763,7 @@ impl KvBackend for NandKv {
     #[allow(clippy::await_holding_refcell_ref)] // `st` / `idx` stay borrowed across the flash awaits: the caller holds `lock`
     async fn start(&self, ssd: &Ssd) -> Result<(), NvmeStatus> {
         let _l = self.lock.lock().await;
-        let ns_gen = ssd.ns.kv_gen();
+        let ns_gen = ssd.ns.kv_tag().unwrap_or(0);
         Self::wipe(ssd).await;
         self.idx.borrow_mut().n = 0;
         self.used.set(0);

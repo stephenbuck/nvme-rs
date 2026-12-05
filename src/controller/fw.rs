@@ -40,7 +40,8 @@ use embassy_sync::signal::Signal;
 use crate::config::*;
 use crate::dma_drv::*;
 use crate::prp::PageList;
-use crate::nvme::{NvmeStatus, NvmeVersion, NSID_ALL, NSID_ZNS};
+use crate::nvme::{NvmeStatus, NvmeVersion, NSID_ALL};
+use crate::ns::NsKind;
 use crate::dma_hw::{DescChain, DMA_NUM_CHANNELS};
 use crate::system::Ssd;
 use crate::time::{now_ns, sleep_ns, sleep_until_ns};
@@ -530,14 +531,17 @@ impl Ssd {
             self.complete(&sqe, Status::Other(NvmeStatus::NAMESPACE_WRITE_PROTECTED), now_ns()).await;
             return;
         }
+        // what the NSID holds: the namespaces of the other command sets take their own paths
+        let kind = self.ns_kind(sqe.nsid);
+        let other = kind.is_some_and(|k| k != NsKind::Nvm);
         // a namespace of a command set that is not enabled (CC.CSS, FID 19h) is not there
-        if self.nvme.version >= NvmeVersion::V2_0 && (2..=5).contains(&sqe.nsid) && crate::nvme::ns_csi(self.nvme.version, sqe.nsid).is_some() && self.ns_active_csi(sqe.nsid).is_none() {
+        if self.nvme.version >= NvmeVersion::V2_0 && other && self.ns_active_csi(sqe.nsid).is_none() {
             self.complete(&sqe, Status::Other(NvmeStatus::INVALID_NAMESPACE), now_ns()).await;
             return;
         }
 
         // the locks of the compute, SLM, KV and zoned namespaces cover their commands before anything is dispatched
-        if (2..=5).contains(&sqe.nsid) && self.opal_io_denied(&sqe) {
+        if other && self.opal_io_denied(&sqe) {
             self.complete_r(&sqe, Status::Other(NvmeStatus::ACCESS_DENIED), now_ns(), 0).await;
             return;
         }
@@ -559,13 +563,12 @@ impl Ssd {
         // Computational Programs / Subsystem Local Memory commands.
         let zoned_io = cfg!(feature = "zns")
             && self.nvme.version >= NvmeVersion::V2_0
-            && sqe.nsid == NSID_ZNS
+            && kind == Some(NsKind::Zoned)
             && matches!(sqe.op, Op::Read | Op::Write | Op::Flush | Op::Trim);
         // Flush is one of the key-value namespace's commands too (KV 1.3 Figure 5)
         // and of the memory namespace, where it has no effect (SLM 1.2 section 2.1.3)
         let kv_flush = sqe.op == Op::Flush
-            && (cfg!(feature = "kv") && sqe.nsid == crate::nvme::NSID_KV
-                || cfg!(feature = "cs") && matches!(sqe.nsid, crate::nvme::NSID_SLM | crate::nvme::NSID_COMPUTE));
+            && matches!(kind, Some(NsKind::Kv | NsKind::Memory | NsKind::Compute));
         if zoned_io || kv_flush || matches!(sqe.op, Op::Execute | Op::MemRead | Op::MemWrite | Op::MemFill | Op::MemCopy | Op::KvStore | Op::KvRetrieve | Op::KvDelete | Op::KvExist | Op::KvList | Op::ZoneAppend | Op::ZoneSend | Op::ZoneRecv) {
             let (s, t, r) = self.do_ext(id, &sqe).await;
             self.complete_r(&sqe, s, t, r).await;

@@ -88,21 +88,21 @@ fn discovery() {
     run(&ssd, async {
         assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![1, 2, 3, 4, 5]);
         assert_eq!(ssd.identify_io_ns_list(CSI_ZNS, 0).await.unwrap(), vec![5]);
-        assert_eq!(ssd.identify_ns_descriptors(NSID_ZNS).await.unwrap()[1], (NIDT_CSI, vec![CSI_ZNS]));
+        assert_eq!(ssd.identify_ns_descriptors(nvme_rs::ns::FACTORY_ZNS_NSID).await.unwrap()[1], (NIDT_CSI, vec![CSI_ZNS]));
 
         // Identify Namespace (NVM structure) of the zoned namespace
-        let n = ssd.identify_namespace(NSID_ZNS).await.unwrap();
+        let n = ssd.identify_namespace(nvme_rs::ns::FACTORY_ZNS_NSID).await.unwrap();
         assert_eq!(n.nsze, NSZE_BLOCKS);
         assert_eq!(n.ncap, ZNS_ZONES as u64 * ZNS_ZONE_CAP);
         assert_eq!(n.nuse, 0);
         ssd.zns_write(0, &blk(1, 3)).await.unwrap();
-        assert_eq!(ssd.identify_namespace(NSID_ZNS).await.unwrap().nuse, 3);
+        assert_eq!(ssd.identify_namespace(nvme_rs::ns::FACTORY_ZNS_NSID).await.unwrap().nuse, 3);
         // command set specific structures
         let id = ssd.zns_identify_namespace().await.unwrap();
         assert_eq!((id.mar, id.mor, id.zsze), (5, 3, 64));
         assert_eq!(ssd.zns_identify_controller().await.unwrap(), (ZNS_ZASL_LOG2, 0x0001_0200));
         assert_eq!(
-            ssd.identify_csi(CNS_NVM_NAMESPACE, NSID_ZNS, CSI_NVM).await.unwrap_err(),
+            ssd.identify_csi(CNS_NVM_NAMESPACE, nvme_rs::ns::FACTORY_ZNS_NSID, CSI_NVM).await.unwrap_err(),
             NvmeStatus::INVALID_FIELD
         );
 
@@ -124,7 +124,7 @@ fn no_zones_before_nvme_2_0() {
         assert_eq!(ssd.zns_append(0, &blk(1, 1)).await.unwrap_err(), NvmeStatus::INVALID_OPCODE);
         assert_eq!(ssd.zns_open(0).await.unwrap_err(), NvmeStatus::INVALID_OPCODE);
         assert_eq!(ssd.zns_report(0, 0, false).await.unwrap_err(), NvmeStatus::INVALID_OPCODE);
-        assert_eq!(ssd.zns_format(NSID_ZNS).await, NvmeStatus::INVALID_NAMESPACE);
+        assert_eq!(ssd.zns_format(nvme_rs::ns::FACTORY_ZNS_NSID).await, NvmeStatus::INVALID_NAMESPACE);
     });
     for v in [NvmeVersion::V2_0, NvmeVersion::V2_2, NvmeVersion::V2_4] {
         let ssd = Ssd::with_version(v);
@@ -616,7 +616,7 @@ fn format_and_sanitize_reset_zones() {
         // ... Format of the zoned namespace resets them (Offline stays) and leaves the NVM data
         ssd.host_fill(hb, PAGE_SIZE, 0x66);
         assert_eq!(ssd.write(0, 1, hb).await, Status::Success);
-        assert_eq!(ssd.zns_format(NSID_ZNS).await, NvmeStatus::SUCCESS);
+        assert_eq!(ssd.zns_format(nvme_rs::ns::FACTORY_ZNS_NSID).await, NvmeStatus::SUCCESS);
         assert_eq!(state(&ssd, 0).await, ZoneState::Empty);
         assert_eq!(state(&ssd, 1).await, ZoneState::Empty);
         assert_eq!(state(&ssd, 9).await, ZoneState::Offline);
@@ -624,7 +624,7 @@ fn format_and_sanitize_reset_zones() {
         ssd.host_fill(hb, PAGE_SIZE, 0);
         assert_eq!(ssd.read(0, 1, hb).await, Status::Success);
         assert!(ssd.host_copy_out(hb, PAGE_SIZE).iter().all(|&b| b == 0x66));
-        assert_eq!(ssd.identify_namespace(NSID_ZNS).await.unwrap().nuse, 0);
+        assert_eq!(ssd.identify_namespace(nvme_rs::ns::FACTORY_ZNS_NSID).await.unwrap().nuse, 0);
 
         // FFFFFFFFh formats everything
         ssd.zns_write(z(0), &blk(1, 1)).await.unwrap();
@@ -654,7 +654,7 @@ fn other_namespaces_and_commands() {
     let hb = ssd.host_alloc(4 * PAGE_SIZE);
     run(&ssd, async {
         // NVM commands for a namespace that is neither the NVM nor the zoned one
-        for nsid in [NSID_COMPUTE, NSID_SLM, NSID_KV, 9] {
+        for nsid in [NSID_COMPUTE, NSID_SLM, nvme_rs::ns::FACTORY_KV_NSID, 9] {
             let r = ssd.execute_cmd(1, Op::Write, nsid, [0; 16], hb).await.unwrap();
             assert_eq!(r.status.to_nvme(), NvmeStatus::INVALID_NAMESPACE, "NSID {nsid}");
         }
@@ -672,7 +672,7 @@ fn other_namespaces_and_commands() {
         // failures are logged with the zoned namespace
         assert_eq!(ssd.zns_write(5, &blk(1, 1)).await.unwrap_err(), NvmeStatus::ZONE_INVALID_WRITE);
         let log = ssd.error_log(true).await.unwrap();
-        assert!(log.iter().any(|e| e.nsid == NSID_ZNS && e.status_field == NvmeStatus::ZONE_INVALID_WRITE.field()));
+        assert!(log.iter().any(|e| e.nsid == nvme_rs::ns::FACTORY_ZNS_NSID && e.status_field == NvmeStatus::ZONE_INVALID_WRITE.field()));
     });
 }
 

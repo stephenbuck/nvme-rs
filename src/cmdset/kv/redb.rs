@@ -9,8 +9,6 @@
 //! * [`RedbFileClient`] (`kv-redb-file`, needs `std`): a namespace's database is the host file `<dir>/ns<nsid>.g<gen>.redb`; only the
 //!   open namespace's file is held open.  `<dir>` is the drive directory's `kv/` for a drive on files ([`crate::file_drive`]), else
 //!   `$SSD_KV_REDB_DIR` when set (both are kept), otherwise a fresh directory under the system temp directory that is removed with the drive.  The files survive a power cycle (the `Ssd` hands the directory to the next one).
-//! * [`RedbMemClient`] (`kv-redb-mem`): each namespace's database is a redb `InMemoryBackend` of its own: RAM, gone at a power cycle.
-//!   redb is built `no_std` for it on a board (it needs `alloc` and atomic compare-and-swap).
 
 use alloc::format;
 use alloc::string::String;
@@ -204,57 +202,6 @@ macro_rules! forward_to_redb {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------
-// In memory
-// ---------------------------------------------------------------------------------------------------------------------------------------
-
-/// redb on `InMemoryBackend`: a database in RAM per namespace.
-pub struct RedbMemClient {
-    r: RefCell<Redb>,
-}
-
-impl core::fmt::Debug for RedbMemClient {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("RedbMemClient").finish_non_exhaustive()
-    }
-}
-
-impl RedbMemClient {
-    /// The namespaces that have a database, sorted (`ns<nsid>.g<gen>`).
-    pub fn databases(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.r.borrow().dbs.iter().map(|d| d.name.clone()).collect();
-        v.sort();
-        v
-    }
-    /// The tables in the open namespace's database.
-    pub fn tables(&self) -> Result<Vec<String>, ClientError> {
-        self.r.borrow().tables()
-    }
-}
-
-impl KvClient for RedbMemClient {
-    const NAME: &'static str = "redb in memory (volatile)";
-    const LIMITS: KvLimits = REDB_LIMITS;
-    type Persist = ();
-
-    fn new() -> Self {
-        RedbMemClient { r: RefCell::new(Redb::new()) }
-    }
-    fn into_persist(self) {} // RAM: nothing survives a power cycle
-    fn restore(&self, _p: ()) {}
-
-    fn open(&self, ns: NsId) -> Result<(), ClientError> {
-        self.r.borrow_mut().open(ns, true, |_| {
-            Database::builder().set_cache_size(CACHE_BYTES).create_with_backend(redb::backends::InMemoryBackend::new()).map_err(io)
-        })
-    }
-    fn destroy(&self, ns: NsId) -> Result<(), ClientError> {
-        self.r.borrow_mut().close(ns); // its RAM goes with it
-        Ok(())
-    }
-    forward_to_redb!();
-}
-
-// ---------------------------------------------------------------------------------------------------------------------------------------
 // In a file
 // ---------------------------------------------------------------------------------------------------------------------------------------
 
@@ -407,7 +354,7 @@ mod tests {
 
     #[test]
     fn each_namespace_has_its_own_database() {
-        let c = RedbMemClient::new();
+        let c = RedbFileClient::new();
         c.open(ns(0)).unwrap();
         c.put(b"k", b"factory").unwrap();
         c.set_config(1).unwrap();

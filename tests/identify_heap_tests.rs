@@ -453,7 +453,7 @@ fn nvm_commands_stay_off_the_heap() {
         ("write uncorrectable", Op::WriteUncorrectable, 1, 20, 2, [0; 16], page.clone()),
         ("compare", Op::Compare, 1, 0, 8, [0; 16], vec![0u8; 16 * 4096]),
         ("copy", Op::Copy, 1, 32, 0, one, copy),
-        ("zns read", Op::Read, NSID_ZNS, 0, 1, [0; 16], page.clone()),
+        ("zns read", Op::Read, nvme_rs::ns::FACTORY_ZNS_NSID, 0, 1, [0; 16], page.clone()),
     ];
     let mut bad = Vec::new();
     for (name, op, nsid, lba, n, cdw, payload) in &cases {
@@ -762,7 +762,10 @@ fn namespace_processing_stays_off_the_heap() {
         let _ = ssd.set_feature(FID_ASYNC_EVENT_CFG, 0xFFFF).await;
         // the key-value namespace's store is the backend's (redb allocates): out of the way first, so "delete every namespace" measures the table
         #[cfg(feature = "kv")]
-        let _ = ssd.ns_delete(NSID_KV).await;
+        let _ = ssd.ns_delete(nvme_rs::ns::FACTORY_KV_NSID).await;
+        // and the zoned one: it holds a pool NSID the table needs
+        #[cfg(feature = "zns")]
+        let _ = ssd.ns_delete(nvme_rs::ns::FACTORY_ZNS_NSID).await;
         let r = m!("delete the default namespace", ssd.ns_delete(1));
         assert!(r.is_ok(), "{r:?}");
         let mut ids = Vec::new();

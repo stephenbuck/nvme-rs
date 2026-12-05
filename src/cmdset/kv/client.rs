@@ -102,7 +102,8 @@ pub trait KvClient {
 pub struct ClientKv<C: KvClient> {
     c: C,
     /// `mount` has run for `gen` (`None`: there is no namespace).
-    mounted: Cell<Option<Option<u32>>>,
+    /// The namespace mounted: `Some(None)` none, `Some(Some((nsid, generation)))` that one.
+    mounted: Cell<Option<Option<(u32, u32)>>>,
     /// The store answered at the last mount.
     ready: Cell<bool>,
     used: Cell<u64>,
@@ -135,17 +136,17 @@ impl<C: KvClient> KvBackend for ClientKv<C> {
     }
 
     async fn mount(&self, ssd: &Ssd) {
-        let gen = ssd.ns.kv().map(|_| ssd.ns.kv_gen());
+        let gen = ssd.ns.kv().map(|k| (k.nsid, ssd.ns.gen_of(k.nsid)));
         if self.mounted.get() == Some(gen) {
             return;
         }
         self.forget();
         self.ready.set(false);
         ssd.nvme.kv.ednek.set(false);
-        if let Some(g) = gen {
+        if let Some((nsid, g)) = gen {
             // the counts come from the store itself
             let (mut used, mut n) = (0u64, 0usize);
-            let r = self.c.open(NsId { nsid: crate::nvme::NSID_KV, gen: g }).and_then(|()| {
+            let r = self.c.open(NsId { nsid, gen: g }).and_then(|()| {
                 self.c.scan(&[], &mut |k, vl| {
                     used += (k.len() + vl) as u64;
                     n += 1;
@@ -173,8 +174,8 @@ impl<C: KvClient> KvBackend for ClientKv<C> {
     }
 
     async fn stop(&self, ssd: &Ssd) {
-        if let Some(Some(g)) = self.mounted.get() {
-            let _ = self.c.destroy(NsId { nsid: crate::nvme::NSID_KV, gen: g });
+        if let Some(Some((nsid, g))) = self.mounted.get() {
+            let _ = self.c.destroy(NsId { nsid, gen: g });
         }
         let _ = ssd;
         self.forget();

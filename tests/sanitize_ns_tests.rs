@@ -44,9 +44,9 @@ fn a_namespace_sanitize_erases_one_namespace_and_reports_it() {
         assert_eq!(ssd.write(0, 1, buf).await, Status::Success);
         assert_eq!(ns_log(&ssd, NSID).await.sstat & SSTAT_NDE, 0);
         // the key-value namespace on its own
-        assert_eq!(ssd.admin(san_ns(NSID_KV, 4)).await.status, NvmeStatus::SUCCESS);
+        assert_eq!(ssd.admin(san_ns(nvme_rs::ns::FACTORY_KV_NSID, 4)).await.status, NvmeStatus::SUCCESS);
         assert_eq!(ssd.kv_exist(b"key").await, Ok(false));
-        assert_eq!(ns_log(&ssd, NSID_KV).await.stnsid, NSID_KV);
+        assert_eq!(ns_log(&ssd, nvme_rs::ns::FACTORY_KV_NSID).await.stnsid, nvme_rs::ns::FACTORY_KV_NSID);
         // the memory namespace is zeroed
         ssd.slm_write(0, &[7; 16]).await.unwrap();
         assert_eq!(ssd.admin(san_ns(NSID_SLM, 4)).await.status, NvmeStatus::SUCCESS);

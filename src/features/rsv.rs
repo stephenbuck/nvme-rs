@@ -638,7 +638,7 @@ impl Ssd {
         let now = crate::time::now_ns();
         let invalid = |s: NvmeStatus| (Status::Other(s), now);
         // the key-value namespace takes reservations too (KV 1.3 Figure 5); it is outside the namespace table
-        let kv = cfg!(feature = "kv") && sqe.nsid == crate::nvme::NSID_KV && self.ns.kv().is_some()
+        let kv = cfg!(feature = "kv") && self.kv_nsid() == Some(sqe.nsid)
             || cfg!(feature = "cs") && matches!(sqe.nsid, crate::nvme::NSID_SLM | crate::nvme::NSID_COMPUTE);
         if self.ns_io(sqe.nsid).is_none() && !kv {
             return invalid(NvmeStatus::INVALID_NAMESPACE);

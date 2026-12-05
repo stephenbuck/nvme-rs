@@ -70,40 +70,22 @@ pub const CSI_SLM: u8 = 3;
 pub const CSI_KV: u8 = 1;
 pub const CSI_ZNS: u8 = 2;
 pub const CSI_COMPUTE: u8 = 4;
-/// Namespace 1: NVM command set (the SSD). Namespaces 2 and 3 exist from 2.0:
-/// a Compute namespace (Computational Programs) and a Subsystem Local Memory
-/// namespace that programs operate on.
+/// Namespace 1: NVM command set (the SSD). Namespaces 2 and 3 exist from 2.0 when the build has computational storage:
+/// a Compute namespace (Computational Programs) and a Subsystem Local Memory namespace that programs operate on.
 pub const NSID_COMPUTE: u32 = 2;
 pub const NSID_SLM: u32 = 3;
-/// Namespace 4 (2.0+): Key Value command set.
-pub const NSID_KV: u32 = 4;
 /// Key Value command set Specification Version Descriptor (KV 1.3 Figure 44): revision 1.0.0, the one implemented.
 pub const KV_SPEC_VERSION: u32 = 0x0001_0000;
-/// Namespace 5 (2.0+): Zoned Namespace command set.
-pub const NSID_ZNS: u32 = 5;
 
-/// Command set of namespace `nsid` at revision `ver` (`None` = no such namespace).
-#[must_use]
-pub fn ns_csi(ver: NvmeVersion, nsid: u32) -> Option<u8> {
-    match nsid {
-        1 => Some(CSI_NVM),
-        2 if cfg!(feature = "cs") && ver >= NvmeVersion::V2_0 => Some(CSI_COMPUTE),
-        3 if cfg!(feature = "cs") && ver >= NvmeVersion::V2_0 => Some(CSI_SLM),
-        4 if cfg!(feature = "kv") && ver >= NvmeVersion::V2_0 => Some(CSI_KV),
-        5 if cfg!(feature = "zns") && ver >= NvmeVersion::V2_0 => Some(CSI_ZNS),
-        _ => None,
-    }
-}
-
-/// Extra NSIDs (6 ..= 5 + NS_DYN_COUNT) that namespace management can use for NVM namespaces (2.0+).
-/// NSID 1 is the default full-size NVM namespace and can be deleted and created again.
-pub const NS_DYN_FIRST: u32 = 6;
-pub const NS_DYN_COUNT: u32 = 11;
+/// The pool (2.0+): NSIDs 4 ..= 3 + NS_DYN_COUNT that Namespace Management gives to NVM namespaces and to the key-value and zoned
+/// namespaces.  NSID 1 is the default full-size NVM namespace and can be deleted and created again.
+pub const NS_DYN_FIRST: u32 = 4;
+pub const NS_DYN_COUNT: u32 = 13;
 
 /// Number of namespaces (Identify Controller NN).
 #[must_use]
 pub fn num_namespaces(ver: NvmeVersion) -> u32 {
-    if ver >= NvmeVersion::V2_0 { 5 + NS_DYN_COUNT } else { 1 }
+    if ver >= NvmeVersion::V2_0 { NS_DYN_FIRST - 1 + NS_DYN_COUNT } else { 1 }
 }
 
 /// NVMe Base Specification revision the controller claims to implement.
@@ -1171,22 +1153,6 @@ pub fn write_ns_list(ver: NvmeVersion, after: u32, out: &mut [u8]) {
 }
 
 
-/// I/O Command Set specific active NSID list (CNS 07h): NSIDs above `after`
-/// that use command set `csi`.
-#[cfg(feature = "host")]
-#[must_use]
-pub fn build_io_ns_list(ver: NvmeVersion, after: u32, csi: u8) -> Vec<u8> {
-    let mut b = vec![0u8; 4096];
-    let mut k = 0;
-    for nsid in 1..=if ver >= NvmeVersion::V2_0 { 5 } else { 1 } {
-        if nsid > after && ns_csi(ver, nsid) == Some(csi) {
-            put_u32(&mut b, k * 4, nsid);
-            k += 1;
-        }
-    }
-    b
-}
-
 #[cfg(feature = "host")]
 #[derive(Clone, Debug)]
 #[repr(C)]
@@ -1951,14 +1917,14 @@ pub fn parse_sanitize_log(b: &[u8]) -> SanitizeLog {
 
 #[cfg(feature = "host")]
 #[must_use]
-pub fn build_ns_descriptors(ver: NvmeVersion, nsid: u32, gen: u32) -> Vec<u8> {
+pub fn build_ns_descriptors(ver: NvmeVersion, nsid: u32, gen: u32, csi: u8) -> Vec<u8> {
     let mut v = alloc::vec![0u8; 4096];
-    write_ns_descriptors(ver, nsid, gen, &mut v);
+    write_ns_descriptors(ver, nsid, gen, csi, &mut v);
     v
 }
 
 /// build_ns_descriptors into `out` (zero filled, at least 4096 bytes).
-pub fn write_ns_descriptors(ver: NvmeVersion, nsid: u32, gen: u32, out: &mut [u8]) {
+pub fn write_ns_descriptors(ver: NvmeVersion, nsid: u32, gen: u32, csi: u8, out: &mut [u8]) {
     let b = &mut out[..4096];
     let mut o = 0;
     b[o] = NIDT_NGUID;
@@ -1969,7 +1935,7 @@ pub fn write_ns_descriptors(ver: NvmeVersion, nsid: u32, gen: u32, out: &mut [u8
     if ver >= NvmeVersion::V2_0 {
         b[o] = NIDT_CSI;
         b[o + 1] = 1;
-        b[o + 4] = ns_csi(ver, nsid).unwrap_or(CSI_NVM); // NVM for the creatable namespaces
+        b[o + 4] = csi;
     }
 }
 

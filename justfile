@@ -34,16 +34,13 @@ check-all:
     cargo check --release --lib --no-default-features --features pciem-linux   # the /dev/pciem backend (libc FFI, the event ring)
     cargo check --release --lib --features target-rp2350
     cargo check --release --lib --features target-sim
-    cargo check --release --lib --features std,kv-redb-mem
     cargo check --release --lib --features kv-stub
 
-# the key-value backends: host builds of each, and redb-mem and nand as no_std for the RP2350 (needs the thumbv8m.main-none-eabihf target)
+# the key-value backends: host builds of each, and nand as no_std for the RP2350 (needs the thumbv8m.main-none-eabihf target)
 check-kv:
     cargo check --release --lib --features sim
-    cargo check --release --lib --features sim,kv-redb-mem
     cargo check --release --lib --features sim,kv-stub
     cargo check --release --lib --features sim,kv-nand
-    cargo check --release --lib --target thumbv8m.main-none-eabihf --no-default-features --features target-rp2350,kv-redb-mem
     cargo check --release --lib --target thumbv8m.main-none-eabihf --no-default-features --features target-rp2350,kv-nand
 
 # fio-like stress over NVMe/TCP loopback with data verification, no root needed (src/bin/nvmf_stress.rs; e.g. `just stress --seconds 60`)
@@ -58,14 +55,13 @@ fio-stress runtime="60":
 bench-timing part="":
     cargo run --release --features sim,tcp --bin timing-bench -- {{part}}
 
-# the key-value tests on one backend: redb-file | redb-mem | nand | stub (docs/KV.md)
+# the key-value tests on one backend: redb-file | nand | stub (docs/KV.md)
 test-kv backend="redb-file":
     cargo test --release --features sim,kv-{{backend}} --test kv_tests --test kv_persist_tests --test kv_stub_tests --test shell_kv_tests --test ns_tests
 
 # the key-value tests on every backend
 test-kv-all:
     just test-kv redb-file
-    just test-kv redb-mem
     just test-kv nand
     just test-kv stub
 
@@ -85,7 +81,7 @@ test-sed:
     cargo test --release --no-default-features --features {{sed_bare}} --lib -- crypto::
     cargo test --release --features sim,cipher-null --test encryption_tests
 
-# Standalone key-value server: NVMe/TCP target (NSID 4 = key-value namespace) + telnet console; backend = redb-file | redb-mem | nand | stub
+# Standalone key-value server: NVMe/TCP target (NSID 4 = key-value namespace) + telnet console; backend = redb-file | nand | stub
 kv-server backend="redb-file" listen="127.0.0.1:4420" console="127.0.0.1:2323":
     cargo run --release --features sim,tcp,telnet,kv-{{backend}} --bin nvmf-server -- --listen {{listen}} --telnet {{console}}
 

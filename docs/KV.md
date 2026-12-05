@@ -17,7 +17,6 @@ The keys and values are kept by one backend, chosen at compile time (`cmdset/kv/
 | Cargo feature | Store | Survives a power cycle | Builds |
 |---|---|---|---|
 | `kv-redb-file` | [redb](https://www.redb.org) database in a host file per namespace, `<dir>/ns<nsid>.g<gen>.redb`; `<dir>` = the drive directory's `kv/` for a drive on files (`shell --dir`, `file_drive`), else `$SSD_KV_REDB_DIR`; both are kept. Otherwise a temp directory removed with the drive | yes | `std` (`sim` turns it on) |
-| `kv-redb-mem` | a redb database per namespace on its `InMemoryBackend` | no (RAM) | `no_std` with `alloc` and atomic CAS (the RP2350 has it); host builds use redb's `std` |
 | `kv-nand` | a record log in hidden pages of the drive's own flash (see below) | yes | everywhere (`no_std`, no dependency) |
 | `kv-stub` | nothing: every command (and Identify of the store) answers **82h Namespace Not Ready** | - | everywhere |
 
@@ -27,8 +26,8 @@ longer than 16 bytes is Invalid Field; within 16 but over the backend's limit, 8
 Value Size; a new key past the key count, 81h Capacity Exceeded.  Identify Namespace's KV format 0 reports the three.  redb has no
 limits of its own below a few GiB (16 B / 64 KiB / no count); the stub declares the ceilings.  The shell's `kv` prints them.
 
-With more than one on, the first of stub, nand, redb-mem, redb-file wins (so `--features sim,kv-nand` picks nand although `sim` turns on
-redb-file); with none, the stub.  The two redb backends and the stub are all `ClientKv` over a `KvClient` (open / destroy a namespace generation's store, get / put / delete, ordered scan, a config byte): another
+With more than one on, the first of stub, nand, redb-file wins (so `--features sim,kv-nand` picks nand although `sim` turns on
+redb-file); with none, the stub.  The redb backend and the stub are both `ClientKv` over a `KvClient` (open / destroy a namespace generation's store, get / put / delete, ordered scan, a config byte): another
 store is connected by implementing `KvClient` for it (`open` / `destroy` name the namespace: NSID and generation).
 
 **One redb database per namespace.**  Each key-value namespace (NSID and generation) has its own database, `ns<nsid>.g<gen>`
@@ -56,11 +55,11 @@ shell's `kv` shows the ring and what the last mount found.  Tests: `tests/kv_per
 
 | Recipe | What |
 |---|---|
-| `just kv-server [redb-file\|redb-mem\|nand\|stub] [listen] [console]` | the server on one backend (default redb-file in a temp directory; 127.0.0.1:4420, console 2323) |
+| `just kv-server [redb-file\|nand\|stub] [listen] [console]` | the server on one backend (default redb-file in a temp directory; 127.0.0.1:4420, console 2323) |
 | `just kv-server-dir [dir]` | redb-file with the keys in `DIR/kv` and the drive (namespace table, settings) in `DIR`: both kept between runs |
 | `just kv-console` | telnet to the console: `kv put` / `kv get` / `kv list` / `kv` (backend and limits) |
 | `just test-kv [backend]`, `just test-kv-all` | the KV tests on one / every backend |
-| `just check-kv` | each backend's build, and redb-mem as `no_std` for the RP2350 |
+| `just check-kv` | each backend's build, and nand as `no_std` for the RP2350 |
 
 The server prints its backend at start.  The console has no authentication: keep it on loopback.
 
@@ -116,5 +115,4 @@ multiple KV formats, SGL/PRP lists, fused operations, ANA / endurance groups.
   run), and it gets no wear, garbage collection or media errors.  `kv-nand` is the backend that lives on the modelled flash.
 * `kv-nand` keeps a fixed index in RAM (`KV_NAND_MAX_KEYS` keys) and caps a namespace at `KV_CAPACITY`; a write error leaves it
   refusing writes until a Format or a power cycle.
-* `kv-redb-mem` keeps each namespace's database in RAM: its size is the namespace's data plus redb's B-tree overhead.
 * Values and keys are not encrypted; TCG Opal does not cover the KV namespace.

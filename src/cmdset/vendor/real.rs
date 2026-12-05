@@ -559,7 +559,7 @@ impl Ssd {
             v.bump(|s| s.unknown += 1);
             return fail(NvmeStatus::INVALID_OPCODE);
         };
-        if sqe.nsid != 0 && sqe.nsid != NSID_ALL && ns_csi(self.nvme.version, sqe.nsid).is_none() {
+        if sqe.nsid != 0 && sqe.nsid != NSID_ALL && self.ns_kind(sqe.nsid).is_none() {
             v.bump(|s| s.errors += 1);
             return fail(NvmeStatus::INVALID_NAMESPACE);
         }

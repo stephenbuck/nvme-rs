@@ -1093,11 +1093,11 @@ impl Ssd {
                 let nsid = a.get(1).and_then(|s| num(s)).unwrap_or(1) as u32;
                 self.sh_identify_ns(nsid, buf, o).await;
             }
-            // the command set namespaces by name: their fixed NSIDs
+            // the command set namespaces by name: the NSIDs they have
             Some(name @ ("kv" | "zns" | "compute" | "slm")) => {
                 let nsid = match name {
-                    "kv" => NSID_KV,
-                    "zns" => NSID_ZNS,
+                    "kv" => self.kv_nsid().unwrap_or(0),
+                    "zns" => self.zns_nsid().unwrap_or(0),
                     "compute" => NSID_COMPUTE,
                     _ => NSID_SLM,
                 };
@@ -1135,7 +1135,7 @@ impl Ssd {
             if !c.status.is_success() {
                 return w!(o, "identify ns {nsid}: {}\n", c.status);
             }
-            let note = if self.nvme.version >= NvmeVersion::V2_0 && self.regs.css() == 0 && ns_csi(self.nvme.version, nsid).is_some_and(|c| c != CSI_NVM) {
+            let note = if self.nvme.version >= NvmeVersion::V2_0 && self.regs.css() == 0 && self.ns_kind(nsid).is_some_and(|k| k != crate::ns::NsKind::Nvm) {
                 " (CC.CSS enables the NVM command set only)"
             } else {
                 ""
@@ -4874,7 +4874,7 @@ impl Ssd {
         w!(o, "limits: keys of 1..{} bytes, values of 0..{} bytes, {}\n", lim.max_key_len, lim.max_value_len, match lim.max_keys { None => alloc::string::String::from("no key count limit"), Some(m) => alloc::format!("at most {m} keys") });
         w!(o, "{} keys  {} bytes used\n", k.len(), k.bytes_used());
         match self.ns.kv() {
-            Some(g) => w!(o, "namespace {}: capacity {} bytes{}\n", NSID_KV, g.cap, if k.mounted() { "" } else { ", store not opened yet" }),
+            Some(g) => w!(o, "namespace {}: capacity {} bytes{}\n", g.nsid, g.cap, if k.mounted() { "" } else { ", store not opened yet" }),
             None => w!(o, "no key-value namespace (`ns create <bytes> kv` makes one)\n"),
         }
         #[cfg(all(feature = "kv-nand", not(feature = "kv-stub")))]

@@ -1,4 +1,4 @@
-//! Stand-in for the compiled-out `zns` feature (src/cmdset/zns/real.rs): NSID 5 does not exist, the zone commands are Invalid Namespace.
+//! Stand-in for the compiled-out `zns` feature (src/cmdset/zns/real.rs): there is no zoned namespace, the zone commands are Invalid Namespace.
 use crate::system::Ssd;
 use crate::types::*;
 

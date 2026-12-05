@@ -136,7 +136,7 @@ fn allocated_namespace_lists_per_command_set() {
             match id(&ssd, CNS_ALLOC_NS_LIST_CS, 0, (csi as u32) << 24).await {
                 Ok(b) => {
                     let l = nsids(&b);
-                    assert!(l.iter().all(|&n| ns_csi(NvmeVersion::V2_4, n) == Some(csi)), "CSI {csi}: {l:?}");
+                    assert!(l.iter().all(|&n| ssd.ns_kind(n).map(nvme_rs::ns::NsKind::csi) == Some(csi)), "CSI {csi}: {l:?}");
                     assert_eq!(l, vec![fixed], "CSI {csi}: just its fixed namespace");
                     seen.push((csi, l));
                 }
@@ -175,7 +175,7 @@ fn allocated_namespace_structure_per_command_set() {
         // the command set must match the namespace
         assert_eq!(id(&ssd, CNS_ALLOC_NS_CS, a, (CSI_ZNS as u32) << 24).await.unwrap_err(), NvmeStatus::INVALID_FIELD);
         // a managed NSID that is not allocated: zero filled
-        let free = (NS_DYN_FIRST..NS_DYN_FIRST + NS_DYN_COUNT).find(|&n| n != a).unwrap();
+        let free = (NS_DYN_FIRST..NS_DYN_FIRST + NS_DYN_COUNT).find(|&n| ssd.ns_kind(n).is_none()).unwrap();
         assert!(id(&ssd, CNS_ALLOC_NS_CS, free, nvm).await.unwrap().iter().all(|&x| x == 0));
         assert_eq!(id(&ssd, CNS_ALLOC_NS_CS, free, 0x7F << 24).await.unwrap_err(), NvmeStatus::INVALID_FIELD);
         // out of range
@@ -184,7 +184,7 @@ fn allocated_namespace_structure_per_command_set() {
         // a fixed namespace that is not in this build is invalid; one that is gives its structure
         for (nsid, csi) in [(2u32, CSI_COMPUTE), (3, CSI_SLM), (4, CSI_KV), (5, CSI_ZNS)] {
             let cs = (csi as u32) << 24;
-            match ns_csi(NvmeVersion::V2_4, nsid) {
+            match ssd.ns_kind(nsid) {
                 Some(_) => {
                     let b = id(&ssd, CNS_ALLOC_NS_CS, nsid, cs).await.unwrap();
                     let same = id(&ssd, CNS_NVM_NAMESPACE, nsid, cs).await.unwrap();

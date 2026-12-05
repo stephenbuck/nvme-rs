@@ -168,7 +168,7 @@ fn format_resets_the_zones_for_good() {
     let ssd = ssd.power_cycle();
     run(&ssd, async {
         assert_eq!(ssd.zns_zone(ZNS_ZONE_SIZE).await.unwrap().wp, ZNS_ZONE_SIZE + 4); // (a zone descriptor's WP is an LBA)
-        assert_eq!(ssd.zns_format(nvme_rs::nvme::NSID_ZNS).await, nvme_rs::NvmeStatus::SUCCESS);
+        assert_eq!(ssd.zns_format(nvme_rs::ns::FACTORY_ZNS_NSID).await, nvme_rs::NvmeStatus::SUCCESS);
     });
     let ssd = ssd.power_cycle();
     run(&ssd, async {

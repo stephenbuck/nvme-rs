@@ -3,7 +3,7 @@
 //! (The in-memory backend forgets everything at a power cycle and the stub stores nothing: for them this file is empty.  `kv-nand` adds its own tests at the end.)
 //!
 //! Run:  cargo test --release --features sim --test kv_persist_tests
-#![cfg(all(not(feature = "kv-stub"), any(feature = "kv-nand", all(feature = "kv-redb-file", not(feature = "kv-redb-mem")))))]
+#![cfg(all(not(feature = "kv-stub"), any(feature = "kv-nand", feature = "kv-redb-file")))]
 
 use std::collections::BTreeMap;
 
@@ -162,7 +162,7 @@ fn format_of_the_kv_namespace_is_permanent_and_format_nvm_leaves_the_keys() {
     let ssd = ssd.power_cycle();
     run(&ssd, async {
         assert_eq!(ssd.kv_retrieve(b"a").await.unwrap(), val(1, 5000), "after Format NVM and a power cycle");
-        assert_eq!(ssd.kv_format(NSID_KV).await, NvmeStatus::SUCCESS);
+        assert_eq!(ssd.kv_format(nvme_rs::ns::FACTORY_KV_NSID).await, NvmeStatus::SUCCESS);
         assert!(ssd.kv_list(b"").await.unwrap().is_empty());
         ssd.kv_store(b"c", b"3").await.unwrap();
     });
