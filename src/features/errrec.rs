@@ -61,7 +61,8 @@ impl Default for RangeSet {
 
 pub struct ErrRecState {
     tler: Cell<[u16; NS_SLOTS]>,
-    dulbe: Cell<u8>,
+    /// DULBE of each namespace slot, one bit a slot.
+    dulbe: Cell<u32>,
     rrl: Cell<u8>,
     ranges: RefCell<[RangeSet; NS_SLOTS]>,
 }
@@ -71,6 +72,8 @@ impl core::fmt::Debug for ErrRecState {
         f.debug_struct("ErrRecState").finish_non_exhaustive()
     }
 }
+
+const _: () = assert!(NS_SLOTS <= u32::BITS as usize, "one DULBE bit per namespace slot");
 
 impl ErrRecState {
     #[must_use]
@@ -144,7 +147,7 @@ impl Ssd {
             t[k] = tler;
             e.tler.set(t);
             let m = e.dulbe.get() & !(1 << k);
-            e.dulbe.set(m | u8::from(dulbe) << k);
+            e.dulbe.set(m | u32::from(dulbe) << k);
         };
         if cmd.nsid == NSID_ALL {
             (0..NS_SLOTS).for_each(&mut apply);
@@ -171,7 +174,7 @@ impl Ssd {
             return (NvmeStatus::SUCCESS, 0);
         }
         let e = &self.nvme.err;
-        (NvmeStatus::SUCCESS, u32::from(e.tler.get()[k]) | u32::from(e.dulbe.get() >> k & 1) << 16)
+        (NvmeStatus::SUCCESS, u32::from(e.tler.get()[k]) | (e.dulbe.get() >> k & 1) << 16)
     }
 
     // ---- 12h --------------------------------------------------------------------------------------------------
