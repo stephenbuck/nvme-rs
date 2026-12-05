@@ -973,7 +973,7 @@ impl Ssd {
                     return Err(NvmeStatus::INVALID_NAMESPACE);
                 }
                 // a new NGUID for each life of the namespace
-                let gen = self.ns.get(cmd.nsid).map_or_else(|| self.ns.gen_of(cmd.nsid), |e| e.gen);
+                let gen = self.ns.gen_of(cmd.nsid);
                 let csi = self.ns_kind(cmd.nsid).map_or(CSI_NVM, crate::ns::NsKind::csi);
                 write_ns_descriptors(ver, cmd.nsid, gen, csi, b);
             }

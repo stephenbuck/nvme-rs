@@ -29,12 +29,12 @@ impl Ssd {
 
     /// Entry point from the firmware worker for the commands of the extra namespaces: computational storage (Execute Program, SLM access),
     /// Key Value, Zoned Namespace.  A compiled-out set falls through to Invalid Namespace.
-    pub(crate) async fn do_ext(&self, id: usize, sqe: &Sqe) -> IoRes {
+    /// `kind` is what `sqe.nsid` holds, as the firmware worker looked it up.
+    pub(crate) async fn do_ext(&self, id: usize, sqe: &Sqe, kind: Option<crate::ns::NsKind>) -> IoRes {
         if self.nvme.version < NvmeVersion::V2_0 {
             return fail(NvmeStatus::INVALID_OPCODE);
         }
         use crate::ns::NsKind;
-        let kind = self.ns_kind(sqe.nsid);
         match sqe.op {
             #[cfg(feature = "cs")]
             Op::MemRead | Op::MemWrite | Op::MemFill | Op::MemCopy if kind == Some(NsKind::Memory) => self.do_slm(id, sqe).await,

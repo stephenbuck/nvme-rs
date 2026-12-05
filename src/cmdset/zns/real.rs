@@ -1060,6 +1060,11 @@ impl Ssd {
         }
     }
 
+    /// NSID of the zoned namespace, or Invalid Namespace when there is none (the host helpers send nothing then).
+    fn zns_ns(&self) -> Result<u32, NvmeStatus> {
+        self.zns_nsid().ok_or(NvmeStatus::INVALID_NAMESPACE)
+    }
+
     /// Raw command to the zoned namespace with LBA / block count (Read, Write) or dwords (zone commands).
     ///
     /// # Errors
@@ -1073,7 +1078,7 @@ impl Ssd {
         cdw: [u32; 16],
         host: u64,
     ) -> Result<Cqe, NvmeStatus> {
-        let nsid = self.zns_nsid().ok_or(NvmeStatus::INVALID_NAMESPACE)?;
+        let nsid = self.zns_ns()?;
         loop {
             match self.submit_raw(1, op, nsid, lba, nblocks, host, cdw) {
                 Ok(t) => return Ok(self.wait(t).await),
@@ -1208,7 +1213,7 @@ impl Ssd {
 
     #[cfg(feature = "host")]
     pub async fn zns_identify_namespace(&self) -> Result<ZnsIdNs, NvmeStatus> {
-        Ok(parse_zns_identify_namespace(&self.identify_csi(CNS_NVM_NAMESPACE, self.zns_nsid().ok_or(NvmeStatus::INVALID_NAMESPACE)?, CSI_ZNS).await?))
+        Ok(parse_zns_identify_namespace(&self.identify_csi(CNS_NVM_NAMESPACE, self.zns_ns()?, CSI_ZNS).await?))
     }
 
     #[cfg(feature = "host")]

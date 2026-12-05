@@ -532,16 +532,17 @@ impl Ssd {
             return;
         }
         // what the NSID holds: the namespaces of the other command sets take their own paths
+        // (looked up once here and handed down)
         let kind = self.ns_kind(sqe.nsid);
-        let other = kind.is_some_and(|k| k != NsKind::Nvm);
+        let other = kind.is_some_and(|k| !k.has_lbas());
         // a namespace of a command set that is not enabled (CC.CSS, FID 19h) is not there
-        if self.nvme.version >= NvmeVersion::V2_0 && other && self.ns_active_csi(sqe.nsid).is_none() {
+        if self.nvme.version >= NvmeVersion::V2_0 && other && self.ns_active_csi_of(sqe.nsid, kind).is_none() {
             self.complete(&sqe, Status::Other(NvmeStatus::INVALID_NAMESPACE), now_ns()).await;
             return;
         }
 
         // the locks of the compute, SLM, KV and zoned namespaces cover their commands before anything is dispatched
-        if other && self.opal_io_denied(&sqe) {
+        if other && self.opal_io_denied(&sqe, kind) {
             self.complete_r(&sqe, Status::Other(NvmeStatus::ACCESS_DENIED), now_ns(), 0).await;
             return;
         }
@@ -570,7 +571,7 @@ impl Ssd {
         let kv_flush = sqe.op == Op::Flush
             && matches!(kind, Some(NsKind::Kv | NsKind::Memory | NsKind::Compute));
         if zoned_io || kv_flush || matches!(sqe.op, Op::Execute | Op::MemRead | Op::MemWrite | Op::MemFill | Op::MemCopy | Op::KvStore | Op::KvRetrieve | Op::KvDelete | Op::KvExist | Op::KvList | Op::ZoneAppend | Op::ZoneSend | Op::ZoneRecv) {
-            let (s, t, r) = self.do_ext(id, &sqe).await;
+            let (s, t, r) = self.do_ext(id, &sqe, kind).await;
             self.complete_r(&sqe, s, t, r).await;
             return;
         }
@@ -602,7 +603,7 @@ impl Ssd {
             return;
         }
 
-        if self.opal_io_denied(&sqe) {
+        if self.opal_io_denied(&sqe, kind) {
             self.complete_r(&sqe, Status::Other(NvmeStatus::ACCESS_DENIED), now_ns(), 0).await;
             return;
         }

@@ -104,6 +104,12 @@ pub enum NsKind {
 }
 
 impl NsKind {
+    /// Is it addressed by LBAs (an extent of the LBA space)?  Only NVM namespaces are; the others hold their data elsewhere and lock,
+    /// erase and route as a whole.
+    #[must_use]
+    pub const fn has_lbas(self) -> bool {
+        matches!(self, NsKind::Nvm)
+    }
     /// Its I/O command set.
     #[must_use]
     pub const fn csi(self) -> u8 {
@@ -276,7 +282,6 @@ impl NsTable {
 #[derive(Debug)]
 pub struct NsState {
     t: RefCell<NsTable>,
-    /// NSIDs reported by the Changed Namespace List log, one bit per slot.
     /// Generation counters per managed NSID (they survive a delete).
     gens: RefCell<[u32; NS_SLOTS]>,
 }
@@ -385,15 +390,18 @@ impl NsState {
         });
         found
     }
+    /// The first of `nsids` that holds nothing.
+    fn first_free(&self, mut nsids: impl Iterator<Item = u32>) -> Option<u32> {
+        let t = self.t.borrow();
+        nsids.find(|&n| t.kind_of(n).is_none())
+    }
     /// The lowest free NSID for an NVM namespace: 1, then the pool.
     fn free_nsid(&self) -> Option<u32> {
-        let t = self.t.borrow();
-        core::iter::once(NSID).chain(NS_DYN_FIRST..NS_DYN_FIRST + NS_DYN_COUNT).find(|&n| t.kind_of(n).is_none())
+        self.first_free(core::iter::once(NSID).chain(NS_DYN_FIRST..NS_DYN_FIRST + NS_DYN_COUNT))
     }
     /// The lowest free pool NSID, for the key-value and zoned namespaces: NSID 1 stays an NVM namespace's.
     fn free_pool_nsid(&self) -> Option<u32> {
-        let t = self.t.borrow();
-        (NS_DYN_FIRST..NS_DYN_FIRST + NS_DYN_COUNT).find(|&n| t.kind_of(n).is_none())
+        self.first_free(NS_DYN_FIRST..NS_DYN_FIRST + NS_DYN_COUNT)
     }
     /// Changed Namespace List into `out` (zero filled, at least 4096 bytes), ascending; returns its length.
     /// (Slot order is NSID order; the "more than 1024 changed" form cannot happen with a handful of NSIDs.)
@@ -600,8 +608,13 @@ impl Ssd {
 
     /// Command set of an *active* namespace (fixed ones, or an attached managed one).
     pub(crate) fn ns_active_csi(&self, nsid: u32) -> Option<u8> {
+        self.ns_active_csi_of(nsid, self.ns_kind(nsid))
+    }
+
+    /// [`ns_active_csi`](Self::ns_active_csi) of `nsid` whose kind the caller has looked up already (the I/O path).
+    pub(crate) fn ns_active_csi_of(&self, nsid: u32, kind: Option<NsKind>) -> Option<u8> {
         // CC.CSS = 0 (NVM command set only): the other command sets' namespaces are not active
-        let r = self.ns_active_csi_all(nsid);
+        let r = self.ns_active_csi_all(nsid, kind);
         if self.nvme.version >= NvmeVersion::V2_0 && self.regs.css() == 0 && r.is_some_and(|c| c != CSI_NVM) {
             return None;
         }
@@ -612,8 +625,8 @@ impl Ssd {
         r
     }
 
-    fn ns_active_csi_all(&self, nsid: u32) -> Option<u8> {
-        match self.ns_kind(nsid)? {
+    fn ns_active_csi_all(&self, nsid: u32, kind: Option<NsKind>) -> Option<u8> {
+        match kind? {
             // 1.4: NSID 1 is always there; from 2.0 an NVM namespace is active where it is attached
             NsKind::Nvm if self.nvme.version >= NvmeVersion::V2_0 => self.ns.attached_to(nsid, self.cix).map(|_| CSI_NVM),
             // the others are active while allocated (no attachment)
@@ -912,22 +925,38 @@ impl Ssd {
         (NvmeStatus::SUCCESS, nsid)
     }
 
+    /// The create data of a key-value or zoned namespace: its NSZE, once the fields they share are checked (one format, NCAP 0 or NSZE,
+    /// no protection, not shareable) and `exists` (there is one already) is refused.
+    async fn pool_create_nsze(&self, cmd: &AdminCmd, exists: bool) -> Result<u64, NvmeStatus> {
+        let (nsze, ncap, flbas, dps, nmic) = self.admin_data_in_with(cmd.prp1, cmd.prp2, 4096, |d| (get_u64(d, 0), get_u64(d, 8), d[26], d[29], d[30])).await?;
+        if flbas != 0 {
+            return Err(NvmeStatus::INVALID_FORMAT); // one format, no metadata
+        }
+        if nsze == 0 || (ncap != 0 && ncap != nsze) || dps != 0 || nmic != 0 {
+            return Err(NvmeStatus::INVALID_FIELD);
+        }
+        if exists {
+            return Err(NvmeStatus::NS_ID_UNAVAILABLE);
+        }
+        Ok(nsze)
+    }
+
+    /// The end of a key-value or zoned create: the new NSID in the Changed Namespace List and the table durable.
+    async fn pool_create_done(&self, nsid: u32) -> (NvmeStatus, u32) {
+        self.ns_note(nsid);
+        match self.ns_persist().await {
+            Ok(()) => (NvmeStatus::SUCCESS, nsid),
+            Err(s) => (s, 0),
+        }
+    }
+
     /// Create the key-value namespace (there is one) at the lowest free pool NSID: NSZE of the create data is its capacity in bytes of keys
     /// + values, at most `KV_CAPACITY_MAX`.  It takes no LBAs (the store is the build's backend) and is active at once (no attachment).
     async fn ns_create_kv_cmd(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {
-        let (nsze, ncap, flbas, dps, nmic) = match self.admin_data_in_with(cmd.prp1, cmd.prp2, 4096, |d| (get_u64(d, 0), get_u64(d, 8), d[26], d[29], d[30])).await {
-            Ok(f) => f,
+        let nsze = match self.pool_create_nsze(cmd, self.ns.kv().is_some()).await {
+            Ok(n) => n,
             Err(s) => return (s, 0),
         };
-        if flbas != 0 {
-            return (NvmeStatus::INVALID_FORMAT, 0); // KV format 0 only
-        }
-        if nsze == 0 || (ncap != 0 && ncap != nsze) || dps != 0 || nmic != 0 {
-            return (NvmeStatus::INVALID_FIELD, 0);
-        }
-        if self.ns.kv().is_some() {
-            return (NvmeStatus::NS_ID_UNAVAILABLE, 0);
-        }
         if nsze > KV_CAPACITY_MAX {
             return (NvmeStatus::NS_INSUFFICIENT_CAPACITY, 0);
         }
@@ -944,29 +973,16 @@ impl Ssd {
                 return (s, 0);
             }
         }
-        self.ns_note(nsid);
-        if let Err(s) = self.ns_persist().await {
-            return (s, 0);
-        }
-        (NvmeStatus::SUCCESS, nsid)
+        self.pool_create_done(nsid).await
     }
 
     /// Create the zoned namespace (there is one: the zone area is compiled in) at the lowest free pool NSID, empty, active at once (no
     /// attachment).  NSZE must be the whole zoned area.
     async fn ns_create_zns_cmd(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {
-        let (nsze, ncap, flbas, dps, nmic) = match self.admin_data_in_with(cmd.prp1, cmd.prp2, 4096, |d| (get_u64(d, 0), get_u64(d, 8), d[26], d[29], d[30])).await {
-            Ok(f) => f,
+        let nsze = match self.pool_create_nsze(cmd, self.ns.zns_nsid().is_some()).await {
+            Ok(n) => n,
             Err(s) => return (s, 0),
         };
-        if flbas != 0 {
-            return (NvmeStatus::INVALID_FORMAT, 0); // one format, no metadata
-        }
-        if nsze == 0 || (ncap != 0 && ncap != nsze) || dps != 0 || nmic != 0 {
-            return (NvmeStatus::INVALID_FIELD, 0);
-        }
-        if self.ns.zns_nsid().is_some() {
-            return (NvmeStatus::NS_ID_UNAVAILABLE, 0);
-        }
         let want = crate::zns::NSZE_BLOCKS;
         if nsze > want {
             return (NvmeStatus::NS_INSUFFICIENT_CAPACITY, 0);
@@ -983,11 +999,7 @@ impl Ssd {
         }
         self.ns.gens.borrow_mut()[gen_idx(nsid)] += 1;
         self.ns.t.borrow_mut().zns = Some(nsid);
-        self.ns_note(nsid);
-        if let Err(s) = self.ns_persist().await {
-            return (s, 0);
-        }
-        (NvmeStatus::SUCCESS, nsid)
+        self.pool_create_done(nsid).await
     }
 
     async fn ns_delete_cmd(&self, cmd: &AdminCmd) -> (NvmeStatus, u32) {
@@ -1189,8 +1201,7 @@ impl Ssd {
         if c.status.is_success() { Ok(c.dw0) } else { Err(c.status) }
     }
 
-    #[cfg(feature = "host")]
-    /// Create with every field the host can set, for tests and error paths.
+    /// Create with every field the host can set (tests, error paths, the shell).
     pub async fn ns_create_raw(&self, data: &[u8], csi: u8) -> Result<u32, NvmeStatus> {
         let buf = self.admin_buf();
         self.host_copy_in(buf, data);
@@ -1210,7 +1221,6 @@ impl Ssd {
         self.ns_create_raw(&d, CSI_NVM).await
     }
 
-    #[cfg(feature = "host")]
     /// Create the zoned namespace (the whole zoned area).  Returns its NSID.
     ///
     /// # Errors
@@ -1222,7 +1232,6 @@ impl Ssd {
         self.ns_create_raw(&build_ns_create_data(n, n), CSI_ZNS).await
     }
 
-    #[cfg(feature = "host")]
     /// Create the key-value namespace with a capacity of `bytes` bytes of keys + values (its NSZE).  Returns its NSID.
     ///
     /// # Errors

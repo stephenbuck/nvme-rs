@@ -44,7 +44,7 @@ impl Ssd {
     pub(crate) fn opal_read_denied(&self, _nsid: u32, _lba: u64, _n: u64) -> bool {
         false
     }
-    pub(crate) fn opal_io_denied(&self, _sqe: &Sqe) -> bool {
+    pub(crate) fn opal_io_denied(&self, _sqe: &Sqe, _kind: Option<crate::ns::NsKind>) -> bool {
         false
     }
     pub(crate) fn opal_erase_denied(&self, _nsid: u32) -> bool {

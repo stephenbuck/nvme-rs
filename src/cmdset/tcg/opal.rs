@@ -1453,7 +1453,8 @@ impl Ssd {
     }
 
     /// Does the lock state deny this I/O command on the namespace?  (`None` = allowed.)
-    pub(crate) fn opal_io_denied(&self, sqe: &Sqe) -> bool {
+    /// `kind` is what `sqe.nsid` holds, as the I/O path looked it up.
+    pub(crate) fn opal_io_denied(&self, sqe: &Sqe, kind: Option<crate::ns::NsKind>) -> bool {
         if !cfg!(feature = "tcg") {
             return false;
         }
@@ -1472,7 +1473,7 @@ impl Ssd {
             return false;
         }
         let nsid = sqe.nsid;
-        if self.ns_kind(nsid).is_some_and(|k| k != crate::ns::NsKind::Nvm) {
+        if kind.is_some_and(|k| !k.has_lbas()) {
             return ext_denied(&o, sqe.op, nsid);
         }
         let nb = u64::from(sqe.nblocks);

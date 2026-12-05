@@ -208,7 +208,7 @@ impl Ssd {
     /// Does any managed namespace exist?  (The FDP configuration can change only while none does.)
     pub(crate) fn ns_any_allocated(&self) -> bool {
         // the NVM namespaces: the key-value and zoned ones keep no placement handles
-        (1..=num_namespaces(self.nvme.version)).any(|n| self.ns_kind(n) == Some(crate::ns::NsKind::Nvm))
+        (1..=num_namespaces(self.nvme.version)).any(|n| self.ns_kind(n).is_some_and(crate::ns::NsKind::has_lbas))
     }
 }
 

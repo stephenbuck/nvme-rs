@@ -802,9 +802,12 @@ fn slot_record(s: &Option<SlotImage>, crc: u32, tlen: u16, v: &mut [u8; SLOT_REC
     }
 }
 
-/// Longest value any record holds (the namespace table is the biggest).
-const VAL_MAX: usize = 640;
-const _: () = assert!(crate::ns::NsState::IMAGE_MAX <= VAL_MAX && SMART_LEN <= VAL_MAX && crate::ana::AnaPersist::LEN <= VAL_MAX);
+/// Longest value any record holds: the largest of the records stored as one value (the namespace table is the biggest).
+const VAL_MAX: usize = max3(crate::ns::NsState::IMAGE_MAX, SMART_LEN, crate::ana::AnaPersist::LEN);
+const fn max3(a: usize, b: usize, c: usize) -> usize {
+    let ab = if a > b { a } else { b };
+    if ab > c { ab } else { c }
+}
 
 // ---- Ssd side ---------------------------------------------------------------------------------------------
 

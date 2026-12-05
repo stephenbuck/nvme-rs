@@ -1138,7 +1138,7 @@ impl Ssd {
             if !c.status.is_success() {
                 return w!(o, "identify ns {nsid}: {}\n", c.status);
             }
-            let note = if self.nvme.version >= NvmeVersion::V2_0 && self.regs.css() == 0 && self.ns_kind(nsid).is_some_and(|k| k != crate::ns::NsKind::Nvm) {
+            let note = if self.nvme.version >= NvmeVersion::V2_0 && self.regs.css() == 0 && self.ns_kind(nsid).is_some_and(|k| !k.has_lbas()) {
                 " (CC.CSS enables the NVM command set only)"
             } else {
                 ""
@@ -2091,7 +2091,7 @@ impl Ssd {
         o.push_str(if ok { "selftest passed\n" } else { "selftest FAILED\n" });
     }
 
-    /// `kv <put|putx|putp|get|del|exists|list|clear|fill|bench> ...`: the key-value namespace (NSID 4).  Without arguments `kv` prints the counters.
+    /// `kv <put|putx|putp|get|del|exists|list|clear|fill|bench> ...`: the key-value namespace.  Without arguments `kv` prints the counters.
     #[cfg(all(feature = "kv", feature = "host"))]
     async fn sh_kv_cmd(&self, a: &[&str], o: &mut ShellOut) {
         use crate::kv::{SO_ONLY_IF_EXISTS, SO_ONLY_IF_NEW};
@@ -2745,19 +2745,10 @@ impl Ssd {
         let id = a.get(1).and_then(|s| num(s));
         match (a[0], id) {
             // the zoned namespace: always the whole zoned area
-            ("create", None) if a.get(1) == Some(&"zns") => {
-                let n = crate::zns::NSZE_BLOCKS;
-                let buf = self.admin_buf();
-                self.host_copy_in(buf, &crate::ns::build_ns_create_data(n, n));
-                let mut cmd = AdminCmd::ns_create(buf);
-                cmd.cdw11 = u32::from(CSI_ZNS) << 24;
-                let c = self.admin(cmd).await;
-                if c.status.is_success() {
-                    w!(o, "created zoned namespace {} ({n} blocks)\n", c.dw0);
-                } else {
-                    w!(o, "create failed: {}\n", c.status);
-                }
-            }
+            ("create", None) if a.get(1) == Some(&"zns") => match self.ns_create_zns().await {
+                Ok(n) => w!(o, "created zoned namespace {n} ({} blocks)\n", crate::zns::NSZE_BLOCKS),
+                Err(s) => w!(o, "create failed: {s}\n"),
+            },
             ("create", Some(blocks)) if blocks > 0 => self.sh_ns_create_opts(blocks, &a[2..], o).await,
             ("delete", Some(n)) if a.get(2) == Some(&"confirm") => match self.ns_delete(n as u32).await {
                 Ok(()) => w!(o, "deleted namespace {n}\n"),
@@ -3278,16 +3269,9 @@ impl Ssd {
     async fn sh_ns_create_opts(&self, blocks: u64, rest: &[&str], o: &mut ShellOut) {
         if rest == ["kv"] {
             // the key-value namespace: the number is its capacity in bytes of keys + values
-            let d = crate::ns::build_ns_create_data(blocks, blocks);
-            let buf = self.admin_buf();
-            self.host_copy_in(buf, &d);
-            let mut cmd = AdminCmd::ns_create(buf);
-            cmd.cdw11 = u32::from(CSI_KV) << 24;
-            let c = self.admin(cmd).await;
-            if c.status.is_success() {
-                w!(o, "created key-value namespace {} ({blocks} bytes of keys + values, {})\n", c.dw0, crate::kv::KV_BACKEND);
-            } else {
-                w!(o, "create failed: {}\n", c.status);
+            match self.ns_create_kv(blocks).await {
+                Ok(n) => w!(o, "created key-value namespace {n} ({blocks} bytes of keys + values, {})\n", crate::kv::KV_BACKEND),
+                Err(s) => w!(o, "create failed: {s}\n"),
             }
             return;
         }

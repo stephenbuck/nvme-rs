@@ -4,6 +4,7 @@
 
 use embassy_futures::join::join;
 use embassy_time::Timer;
+mod common;
 use nvme_rs::shell::*;
 use nvme_rs::{sim, Ssd};
 
@@ -247,7 +248,13 @@ fn line_editor_history_completion_and_paging() {
 #[cfg(all(feature = "kv", feature = "zns", feature = "cs"))]
 #[test]
 fn identify_knows_every_command_set() {
-    let ssd = Ssd::new();
+    // a new drive has neither: the shell says so instead of sending to NSID 0
+    let fresh = Ssd::new();
+    run(&fresh, async {
+        let s = fresh.shell_exec("identify kv").await;
+        assert!(s.contains("no kv namespace"), "{s}");
+    });
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let k = ssd.shell_exec("identify kv").await;
         assert!(k.contains("namespace 4: key value command set") && k.contains("KVF0: max key "), "{k}");
