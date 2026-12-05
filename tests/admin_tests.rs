@@ -90,7 +90,7 @@ fn identify_wire_format() {
     assert_eq!(c[525], 1); // VWC
 
     let mut n = [0u8; 4096];
-    write_identify_ns(LOGICAL_BLOCKS as u64, LOGICAL_BLOCKS as u64, 7, b"SSDEMU-NS1", true, &mut n);
+    write_identify_ns(NvmeVersion::V2_0, LOGICAL_BLOCKS as u64, LOGICAL_BLOCKS as u64, 7, b"SSDEMU-NS1", true, &mut n);
     assert_eq!(le_u64(&n, 0), LOGICAL_BLOCKS as u64); // NSZE
     assert_eq!(le_u64(&n, 8), LOGICAL_BLOCKS as u64); // NCAP
     assert_eq!(le_u64(&n, 16), 7); // NUSE
@@ -343,7 +343,7 @@ fn log_page_validation_and_fw_slot() {
     let ssd = Ssd::new();
     let buf = ssd.host_alloc(4096);
     run(&ssd, async {
-        let c = ssd.admin(AdminCmd::get_log_page(0x7F, NSID_ALL, buf, 512, true, 0)).await;
+        let c = ssd.admin(AdminCmd::get_log_page(0x7E, NSID_ALL, buf, 512, true, 0)).await;
         assert_eq!(c.status, NvmeStatus::INVALID_LOG_PAGE);
         let c = ssd.admin(AdminCmd::get_log_page(LID_SMART, NSID_ALL, buf, 512, true, 2)).await;
         assert_eq!(c.status, NvmeStatus::INVALID_FIELD); // offset not dword aligned
@@ -877,6 +877,10 @@ fn supported_log_pages() {
             if cfg!(feature = "cs") {
                 want.push(0xE5); // Host Addressable Namespace List (vendor specific range)
             }
+            want.push(LID_CHANGED_ALLOC_NS);
+            if cfg!(all(feature = "sanitize", feature = "crypto-erase")) {
+                want.push(LID_SANITIZE_NS_LIST);
+            }
             nvme_rs::logpages::for_each_ext_lid(NvmeVersion::V2_4, &mut |l| want.push(l)); // + endurance group, predictable latency, ANA, media units, lockdown, ... (logpages_tests)
             want.sort();
             assert_eq!(lids, want);
@@ -1228,7 +1232,7 @@ fn ns_descriptors_by_version() {
             }
             // and the NGUID matches Identify Namespace byte for byte
             let mut b = [0u8; 4096];
-            write_identify_ns(LOGICAL_BLOCKS as u64, LOGICAL_BLOCKS as u64, 0, b"SSDEMU-NS1", true, &mut b);
+            write_identify_ns(NvmeVersion::V2_0, LOGICAL_BLOCKS as u64, LOGICAL_BLOCKS as u64, 0, b"SSDEMU-NS1", true, &mut b);
             assert_eq!(&b[104..120], &d[0].1[..]);
         });
     }

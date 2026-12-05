@@ -410,8 +410,8 @@ pub fn parse_zns_identify_controller(b: &[u8]) -> (u8, u32) {
 
 /// Identify Namespace (CNS 00h) of the zoned namespace: the NVM command set structure with the zoned size, capacity and
 /// usage, written into the zeroed page `b`.
-pub fn write_zns_nvm_identify(nuse: u64, b: &mut [u8]) {
-    write_identify_ns(LOGICAL_BLOCKS as u64, LOGICAL_BLOCKS as u64, nuse, b"SSDEMU-NS1", true, b);
+pub fn write_zns_nvm_identify(ver: NvmeVersion, nguid: &[u8], nuse: u64, b: &mut [u8]) {
+    write_identify_ns(ver, LOGICAL_BLOCKS as u64, LOGICAL_BLOCKS as u64, nuse, nguid, true, b);
     put_u64(b, 0, NSZE_BLOCKS);
     put_u64(b, 8, ZNS_ZONES as u64 * ZNS_ZONE_CAP);
     put_str(b, 104, 16, b"SSDEMU-NS5");
@@ -574,7 +574,9 @@ use crate::controller::fw::{fail, IoRes};
 
 impl Ssd {
     pub(crate) fn zns_identify_ns(&self, b: &mut [u8]) {
-        write_zns_nvm_identify(self.nvme.zns.blocks_written(), b);
+        // its own NGUID (it had NSID 1's)
+        let name = crate::ns::ns_name(NSID_ZNS, self.ns.ext_gen(NSID_ZNS));
+        write_zns_nvm_identify(self.nvme.version, &name, self.nvme.zns.blocks_written(), b);
     }
 
     /// Entry point for every command addressed to NSID 5.

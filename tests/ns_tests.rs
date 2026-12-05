@@ -936,3 +936,26 @@ fn the_table_record_keeps_the_deleted_fixed_namespaces() {
     bad[n - 13] = 0x80; // an unknown namespace bit
     assert!(NsState::from_bytes(&bad).is_none());
 }
+
+/// The Changed Allocated Namespace List (1Ch) lists a created namespace that is not attached, and is cleared by its own read.
+#[test]
+fn the_changed_allocated_list_sees_create_and_delete() {
+    let ssd = Ssd::with_version(NvmeVersion::V2_3);
+    run(&ssd, async {
+        let read = |rae: bool| {
+            let ssd = &ssd;
+            async move {
+                let buf = ssd.host_alloc(4096);
+                assert!(ssd.admin(AdminCmd::get_log_page(LID_CHANGED_ALLOC_NS, NSID_ALL, buf, 4096, rae, 0)).await.status.is_success());
+                ssd.host_copy_out(buf, 4096).chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).take_while(|&n| n != 0).collect::<Vec<_>>()
+            }
+        };
+        ssd.ns_delete(1).await.unwrap(); // room
+        read(false).await;
+        let a = ssd.ns_create(100).await.unwrap();
+        assert_eq!(read(false).await, vec![a]);
+        assert!(read(false).await.is_empty(), "read clears it");
+        ssd.ns_delete(a).await.unwrap();
+        assert_eq!(read(false).await, vec![a]);
+    });
+}

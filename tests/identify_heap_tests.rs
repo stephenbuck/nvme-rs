@@ -107,7 +107,7 @@ fn ns_name_makes_no_allocation() {
 #[test]
 fn write_identify_ns_makes_no_allocation() {
     let mut page = [0u8; 4096];
-    let (_, n) = allocs(|| write_identify_ns(100, 100, 7, &ns_name(1, 0), true, &mut page));
+    let (_, n) = allocs(|| write_identify_ns(NvmeVersion::V2_0, 100, 100, 7, &ns_name(1, 0), true, &mut page));
     assert_eq!(n, 0);
     assert_eq!(u64::from_le_bytes(page[16..24].try_into().unwrap()), 7);
     assert_eq!(&page[104..114], b"SSDEMU-NS1");

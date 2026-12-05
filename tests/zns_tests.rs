@@ -47,7 +47,7 @@ fn wire_formats() {
     assert_eq!(parse_zns_identify_controller(&c), (3, 0x0001_0200));
 
     let mut n = [0u8; 4096];
-    write_zns_nvm_identify(7, &mut n);
+    write_zns_nvm_identify(NvmeVersion::V2_0, b"SSDEMU-NS5", 7, &mut n);
     assert_eq!(&n[0..8], &NSZE_BLOCKS.to_le_bytes());
     assert_eq!(&n[8..16], &(ZNS_ZONES as u64 * ZNS_ZONE_CAP).to_le_bytes());
     assert_eq!(&n[16..24], &7u64.to_le_bytes());

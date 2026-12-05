@@ -30,7 +30,7 @@ pub const LID_LOCKDOWN: u8 = 0x14;
 pub const LID_BOOT_PARTITION: u8 = 0x15;
 pub const LID_ROTATIONAL_MEDIA: u8 = 0x16;
 pub const LID_MGMT_ADDRESS_LIST: u8 = 0x18;
-pub const LID_POWER_MEASUREMENT: u8 = 0x19;
+pub const LID_POWER_MEASUREMENT: u8 = 0x25; // Base 2.3 (19h is reserved for the transports)
 pub use crate::ana::{LID_REACH_ASSOC, LID_REACH_GROUP};
 
 /// The one NVM set and the one ANA group.

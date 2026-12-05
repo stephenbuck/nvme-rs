@@ -15,8 +15,8 @@
 //!   (low 8 bytes filled).  One domain, id 1 ([`DOMAIN_ID`]), holding the whole drive.  CDW11 bits 15:0 = first domain id returned.
 //! * **19h** (2.0+): `u16` number of identifiers at byte 0, then `u16` ids ascending from byte 2.  One endurance group, id 1
 //!   ([`ENDURANCE_GROUP_ID`]), with every namespace in it.  CDW11 bits 15:0 = first id returned.  The Endurance Group Information log (09h),
-//!   the events log (0Fh) and FID 18h exist (`logpages.rs`, `eg_event.rs`), but CTRATT bit 4 (Endurance Groups) is not set: the group exists as
-//!   one fixed id, there is no Endurance Group management.
+//!   the events log (0Fh) and FID 18h exist (`logpages.rs`, `eg_event.rs`); CTRATT bit 4 (Endurance Groups) is set and Identify Namespace
+//!   reports ENDGID 1.  The group is one fixed id: there is no Endurance Group management (Capacity Management).
 //! * **1Ah** (2.0+): like 10h (allocated NSIDs above CDW1.NSID) but only namespaces of the command set in CDW11 bits 31:24.
 //! * **1Bh** (2.0+): like 05h (command set specific Identify Namespace, CSI in CDW11 bits 31:24) but for an allocated namespace
 //!   that need not be attached; a managed NSID that is not allocated returns zeros.
@@ -43,6 +43,8 @@ pub const CTRATT_UUID_LIST: u32 = 1 << 9;
 
 pub const DOMAIN_ID: u16 = 1;
 pub const ENDURANCE_GROUP_ID: u16 = 1;
+/// Identify Controller CTRATT bit 4: Endurance Groups supported.
+pub const CTRATT_EGS: u32 = 1 << 4;
 /// The controller's UUIDs (UUID index 1 and 2), vendor specific association.
 pub const UUIDS: [[u8; 16]; 2] = [*b"EmbassySsdDmaFW\x01", *b"EmbassySsdDmaFW\x02"];
 const UUID_ENTRIES: usize = 128;

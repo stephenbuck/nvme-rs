@@ -504,6 +504,7 @@ impl Ssd {
             let (n, c, clean) = self.nvme.san_ns.get();
             if clean && n == sqe.nsid && sqe.op.writes_user_data() {
                 self.nvme.san_ns.set((n, c, false)); // Namespace Data Erased no longer holds
+                self.nvme.san_ns_gen.set(self.nvme.san_ns_gen.get().wrapping_add(1)); // and it leaves the completed list (7Fh)
             }
         }
         #[cfg(feature = "rsv")]

@@ -218,6 +218,10 @@ pub const LID_ERROR: u8 = 0x01;
 pub const LID_SMART: u8 = 0x02;
 pub const LID_FW_SLOT: u8 = 0x03;
 pub const LID_CHANGED_NS: u8 = 0x04;
+/// Changed Allocated Namespace List (2.1+).
+pub const LID_CHANGED_ALLOC_NS: u8 = 0x1C;
+/// Sanitize Namespace Status List (2.3+, with Sanitize Namespace).
+pub const LID_SANITIZE_NS_LIST: u8 = 0x7F;
 
 /// Identify Controller CTRATT bit 3 (libnvme `enum nvme_id_ctrl_ctratt`): Read Recovery Levels.
 pub const CTRATT_READ_RECOVERY_LEVELS: u32 = 1 << 3;
@@ -269,6 +273,9 @@ fn for_each_lid_unfiltered(ver: NvmeVersion, f: &mut dyn FnMut(u8)) {
     if ver >= NvmeVersion::V2_0 {
         f(LID_CHANGED_NS);
     }
+    if ver >= NvmeVersion::V2_1 {
+        f(LID_CHANGED_ALLOC_NS);
+    }
     if cfg!(feature = "zns") && ver >= NvmeVersion::V2_0 {
         f(LID_CHANGED_ZONE_LIST);
     }
@@ -285,6 +292,9 @@ fn for_each_lid_unfiltered(ver: NvmeVersion, f: &mut dyn FnMut(u8)) {
         f(0x80); // Reservation Notification
     }
     f(LID_SANITIZE);
+    if cfg!(all(feature = "sanitize", feature = "crypto-erase")) && ver >= NvmeVersion::V2_3 {
+        f(LID_SANITIZE_NS_LIST);
+    }
     if cfg!(feature = "pel") {
         f(0x0D); // Persistent Event Log
     }
@@ -1018,6 +1028,10 @@ pub fn write_identify_controller_fw(ver: NvmeVersion, fr: &[u8], out: &mut [u8])
     {
         ctratt |= crate::fdp::CTRATT_FDPS;
     }
+    // Endurance Groups (bit 4): the one group, id 1, with its log (09h), events and Identify list 19h
+    if cfg!(feature = "idlists") && ver >= NvmeVersion::V2_0 {
+        ctratt |= crate::idlists::CTRATT_EGS;
+    }
     // Extended LBA Formats Supported: the NVM command set Identify Namespace (CNS 05h) lists each format's PI format and storage tag size
     if cfg!(feature = "pi") && ver >= NvmeVersion::V2_0 {
         ctratt |= CTRATT_ELBAS;
@@ -1071,14 +1085,18 @@ pub fn write_nvm_csi_ns_hints(b: &mut [u8]) {
     put_u32(b, 280, (MAX_XFER_BLOCKS - 1) as u32); // NORS
 }
 
-pub fn write_identify_ns(nsze: u64, ncap: u64, nuse: u64, nguid: &[u8], thin: bool, out: &mut [u8]) {
+/// Identify Namespace (CNS 00h) of an NVM namespace for a controller claiming `ver`.
+pub fn write_identify_ns(ver: NvmeVersion, nsze: u64, ncap: u64, nuse: u64, nguid: &[u8], thin: bool, out: &mut [u8]) {
     let b = &mut out[..4096];
     put_u64(b, 0, nsze); // NSZE
     put_u64(b, 8, ncap); // NCAP
     put_u64(b, 16, nuse); // NUSE
     // NSFEAT bits 5:4 OPTPERF = 11b (NPWG, NPWA, NPDG, NPDA, NOWS here; NPDGL, NPDAL in CNS 05h) and bit 7 OPTRPERF (NPRG, NPRA, NORS in
     // CNS 05h): NVM Command Set 1.2 Figures 114 and 115
-    b[24] = u8::from(thin) | 0x02 | if cfg!(feature = "errrec") { 0x04 } else { 0 } | 0x30 | 0x80; // NSFEAT: thin provisioning, NAWUN / NAWUPF / NACWU are valid, DULBE (Error Recovery feature)
+    // OPTPERF bit 4 exists from 1.4; its bit 5, UIDREUSE (bit 3: an NGUID is never reused, the namespace generation is kept in NOR)
+    // and OPTRPERF (bit 7) from 2.0, reserved before
+    let v2 = if ver >= NvmeVersion::V2_0 { 0x20 | 0x08 | 0x80 } else { 0 };
+    b[24] = u8::from(thin) | 0x02 | if cfg!(feature = "errrec") { 0x04 } else { 0 } | 0x10 | v2; // NSFEAT: thin provisioning, NAWUN / NAWUPF / NACWU are valid, DULBE (Error Recovery feature)
     put_u16(b, 40, (AWUN_BLOCKS - 1) as u16); // NAWUN
     put_u16(b, 42, (AWUPF_BLOCKS - 1) as u16); // NAWUPF
     if cfg!(all(feature = "fused", feature = "compare")) {
@@ -1101,6 +1119,10 @@ pub fn write_identify_ns(nsze: u64, ncap: u64, nuse: u64, nguid: &[u8], thin: bo
     put_u16(b, 68, 0); // NPDG: 1 block
     put_u16(b, 70, 0); // NPDA: 1 block
     put_u16(b, 72, (MAX_XFER_BLOCKS - 1) as u16); // NOWS
+    // ENDGID: every namespace is in the one Endurance Group (CTRATT bit 4)
+    if cfg!(feature = "idlists") && ver >= NvmeVersion::V2_0 {
+        put_u16(b, 102, crate::idlists::ENDURANCE_GROUP_ID);
+    }
     // Copy limits (the Copy command, 2.0+): blocks per source range and per command, source ranges (0's based)
     if cfg!(feature = "copy") {
         put_u16(b, 74, crate::nvmcmd::COPY_MAX_BLOCKS as u16); // MSSRL

@@ -75,3 +75,31 @@ fn sanitize_namespace_refuses_what_it_should() {
         assert_eq!(w & 3, 3);
     });
 }
+
+/// The Sanitize Namespace Status List (7Fh): the completed list holds the sanitized namespace until it is written; nothing is ever in
+/// progress; GENCTR counts the changes.
+#[test]
+fn the_status_list_reports_the_completed_namespace() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        let list = |nlt: u32| {
+            let ssd = &ssd;
+            async move {
+                let buf = ssd.host_alloc(4096);
+                let mut c = AdminCmd::get_log_page(LID_SANITIZE_NS_LIST, NSID_ALL, buf, 4096, true, 0);
+                c.cdw10 |= nlt << 8;
+                assert!(ssd.admin(c).await.status.is_success());
+                let b = ssd.host_copy_out(buf, 20);
+                let n = u64::from_le_bytes(b[8..16].try_into().unwrap());
+                (u64::from_le_bytes(b[0..8].try_into().unwrap()), (n > 0).then(|| u32::from_le_bytes(b[16..20].try_into().unwrap())), n)
+            }
+        };
+        assert_eq!(list(1).await, (0, None, 0));
+        assert_eq!(ssd.admin(san_ns(NSID, u32::from(SANACT_CRYPTO_ERASE))).await.status, NvmeStatus::SUCCESS);
+        assert_eq!(list(1).await, (1, Some(NSID), 1));
+        assert_eq!(list(0).await, (1, None, 0), "in progress: never");
+        let buf = ssd.host_alloc(PAGE_SIZE);
+        assert_eq!(ssd.write(0, 1, buf).await, Status::Success);
+        assert_eq!(list(1).await, (2, None, 0), "a write ends Namespace Data Erased");
+    });
+}

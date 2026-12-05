@@ -94,6 +94,8 @@ pub struct Subsystem {
     present: Cell<u8>,
     /// Namespaces whose attributes changed, per controller (Changed Namespace List, bit = namespace slot).
     changed: [Cell<u32>; MAX_CONTROLLERS],
+    /// The same for the Changed Allocated Namespace List (1Ch), read and cleared separately.
+    alloc_changed: [Cell<u32>; MAX_CONTROLLERS],
     /// Wakes a controller's `sub_task` when another controller changed a namespace.
     pub(crate) kick: [Signal<Rm, ()>; MAX_CONTROLLERS],
 }
@@ -139,6 +141,7 @@ impl Subsystem {
             io_inflight: Rc::new(Cell::new(0)),
             present: Cell::new(0),
             changed: core::array::from_fn(|_| Cell::new(0)),
+            alloc_changed: core::array::from_fn(|_| Cell::new(0)),
             kick: core::array::from_fn(|_| Signal::new()),
         }
     }
@@ -198,6 +201,7 @@ impl Subsystem {
     pub(crate) fn post_changed(&self, bit: u32, from: usize) {
         for ix in (0..MAX_CONTROLLERS).filter(|&i| self.present(i)) {
             self.changed[ix].set(self.changed[ix].get() | 1 << bit);
+            self.alloc_changed[ix].set(self.alloc_changed[ix].get() | 1 << bit);
             if ix != from {
                 self.kick[ix].signal(());
             }
@@ -210,5 +214,20 @@ impl Subsystem {
 
     pub(crate) fn clear_changed(&self, ix: usize) {
         self.changed[ix].set(0);
+    }
+
+    /// A namespace was created: only the Changed Allocated Namespace List (1Ch) lists it, of every controller.
+    pub(crate) fn post_alloc_changed(&self, bit: u32) {
+        for ix in (0..MAX_CONTROLLERS).filter(|&i| self.present(i)) {
+            self.alloc_changed[ix].set(self.alloc_changed[ix].get() | 1 << bit);
+        }
+    }
+
+    pub(crate) fn alloc_changed(&self, ix: usize) -> u32 {
+        self.alloc_changed[ix].get()
+    }
+
+    pub(crate) fn clear_alloc_changed(&self, ix: usize) {
+        self.alloc_changed[ix].set(0);
     }
 }

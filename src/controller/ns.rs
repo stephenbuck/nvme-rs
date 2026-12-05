@@ -622,7 +622,7 @@ impl Ssd {
             let ftl = self.ftl.get();
             (e.base..e.base + e.nsze).filter(|&l| ftl.is_mapped(l as u32)).count() as u64
         };
-        write_identify_ns(e.nsze, e.ncap, used, &ns_name(e.nsid, e.gen), e.nsid == NSID && e.gen == 0, b);
+        write_identify_ns(self.nvme.version, e.nsze, e.ncap, used, &ns_name(e.nsid, e.gen), e.nsid == NSID && e.gen == 0, b);
         self.pi_patch_identify(e.nsid, b);
         if e.shared {
             b[30] |= 1; // NMIC: the namespace may be attached to several controllers
@@ -718,6 +718,12 @@ impl Ssd {
         self.ns.changed_into(self.sub.changed(self.cix), out)
     }
 
+    /// Changed Allocated Namespace List (1Ch, Base 2.3 section 5.2.12.1.27): like 04h, the namespaces changed, attached, detached,
+    /// created or deleted since this controller last read it (an allocated namespace need not be attached to be listed).
+    pub(crate) fn ns_alloc_changed_into(&self, out: &mut [u8]) -> usize {
+        self.ns.changed_into(self.sub.alloc_changed(self.cix), out)
+    }
+
     fn ns_note(&self, nsid: u32) {
         if let Some(b) = changed_bit(nsid) {
             self.sub.post_changed(b as u32, self.cix); // every controller lists it; the others raise their own event
@@ -784,14 +790,14 @@ impl Ssd {
                 let h = self.fdp_parse_handles(d);
                 #[cfg(not(feature = "fdp"))]
                 let h: Result<(u8, [u8; 4]), NvmeStatus> = Ok((0, [0; 4]));
-                (get_u64(d, 0), get_u64(d, 8), d[26], d[29], d[30], get_u32(d, 92), get_u16(d, 100), get_u16(d, 102), h)
+                (get_u64(d, 0), get_u64(d, 8), d[26], d[29], d[30], get_u32(d, 92), get_u16(d, 100), get_u16(d, 102), h, get_u64(d, 384))
             })
             .await
         {
             Ok(f) => f,
             Err(s) => return (s, 0),
         };
-        let (nsze, ncap, flbas, dps, nmic, w23, w25, w25b, handles) = f;
+        let (nsze, ncap, flbas, dps, nmic, w23, w25, w25b, handles, lbstm) = f;
         let handles = match handles {
             Ok(h) => h,
             Err(s) => return (s, 0),
@@ -806,6 +812,10 @@ impl Ssd {
             Err(s) => return (s, 0),
         };
         // NVM set and endurance group are not supported (but the FDP group); NMIC 1 makes the namespace shareable
+        // LBSTM (391:384): the storage tag mask is the whole Storage Tag Size or none (PIC STMLA = 0: no masking level)
+        if !matches!(lbstm, 0 | u64::MAX) {
+            return (NvmeStatus::INVALID_FIELD, 0);
+        }
         if nmic > 1 || w25 != 0 || (w25b != 0 && !(cfg!(feature = "fdp") && w25b == crate::idlists::ENDURANCE_GROUP_ID)) {
             return (NvmeStatus::INVALID_FIELD, 0);
         }
@@ -847,6 +857,9 @@ impl Ssd {
         self.pi_set_format(&[nsid], fmt).await; // not what an earlier namespace of this NSID was formatted to
         self.sub.ana.set_group(nsid, if w23 == 0 { 1 } else { w23 });
         self.ana_membership_changed(nsid);
+        if let Some(b) = changed_bit(nsid) {
+            self.sub.post_alloc_changed(b as u32); // created: in the Changed Allocated Namespace List (1Ch), not in 04h
+        }
         #[cfg(feature = "fdp")]
         self.fdp_set_handles(nsid, handles.0, handles.1);
         #[cfg(not(feature = "fdp"))]
@@ -1067,6 +1080,8 @@ impl Ssd {
         for e in targets.iter() {
             if e.attach_count() > 0 {
                 self.ns_note(e.nsid); // the attached set changed
+            } else if let Some(b) = changed_bit(e.nsid) {
+                self.sub.post_alloc_changed(b as u32); // deleted while detached: only 1Ch lists it
             }
         }
         if kv.is_some() {

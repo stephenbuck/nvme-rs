@@ -43,7 +43,8 @@ fn ctratt_advertises_the_granularity_and_uuid_lists() {
         assert_ne!(t & CTRATT_NS_GRANULARITY, 0, "{v:?}");
         assert_ne!(t & CTRATT_UUID_LIST, 0, "{v:?}");
         assert_ne!(t & 8, 0, "{v:?}: read recovery levels still set");
-        assert_eq!(t & 16, 0, "{v:?}: no endurance group support is claimed");
+        // Endurance Groups (bit 4) from 2.0, with Identify list 19h and ENDGID in Identify Namespace
+        assert_eq!(t & 16 != 0, v >= NvmeVersion::V2_0, "{v:?}: endurance groups");
     }
 }
 
@@ -167,7 +168,10 @@ fn allocated_namespace_structure_per_command_set() {
         // 05h wants an active namespace; 1Bh takes an allocated one
         assert_eq!(id(&ssd, CNS_NVM_NAMESPACE, a, nvm).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
         let b = id(&ssd, CNS_ALLOC_NS_CS, a, nvm).await.unwrap();
-        assert!(b.iter().all(|&x| x == 0), "NVM specific data is all zero");
+        // the same NVM specific structure as an attached namespace has: the PI fields (LBSTM, PIC, ELBAF, with `pi`) and the read and
+        // large-deallocate hints (NVM Command Set 1.2 Figure 118); nothing past them
+        assert!(b[288..].iter().all(|&x| x == 0), "nothing past the hints");
+        assert_ne!(u32::from_le_bytes(b[268..272].try_into().unwrap()), 0, "NPDGL");
         // the command set must match the namespace
         assert_eq!(id(&ssd, CNS_ALLOC_NS_CS, a, (CSI_ZNS as u32) << 24).await.unwrap_err(), NvmeStatus::INVALID_FIELD);
         // a managed NSID that is not allocated: zero filled

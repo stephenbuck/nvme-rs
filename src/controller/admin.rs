@@ -380,6 +380,8 @@ pub struct NvmeCtl {
     san_start: Cell<u64>, // running sanitize: [start, end) in ns (empty = none)
     /// The last namespace sanitize: (NSID, its CDW10, no user data written to the namespace since).  NSID 0 = none.
     pub(crate) san_ns: Cell<(u32, u32, bool)>,
+    /// GENCTR of the Sanitize Namespace Status List (7Fh): counts changes of its completed list.
+    pub(crate) san_ns_gen: Cell<u64>,
     pub(crate) san_end: Cell<u64>,
     /// `NVMe` revision this controller claims (fixed for its lifetime).
     pub version: NvmeVersion,
@@ -513,6 +515,7 @@ impl NvmeCtl {
             #[cfg(feature = "sanitize")]
             san_start: Cell::new(0),
             san_ns: Cell::new((0, 0, false)),
+            san_ns_gen: Cell::new(0),
             san_end: Cell::new(0),
             version,
             ts: crate::timestamp::TsState::new(),
@@ -1156,6 +1159,24 @@ impl Ssd {
                 r.ok_or(NvmeStatus::INVALID_FIELD)?
             }
             LID_CHANGED_NS if ver >= NvmeVersion::V2_0 => out(&mut |o| self.ns_changed_into(o)),
+            LID_CHANGED_ALLOC_NS if ver >= NvmeVersion::V2_1 => out(&mut |o| self.ns_alloc_changed_into(o)),
+            // Sanitize Namespace Status List (Base 2.3 section 5.2.12.1.34): LSP bit 0 (CDW10 bit 8) NLT, 0 in progress, 1 completed.
+            // A namespace sanitize finishes before its command completes, so the in-progress list is always empty; the completed
+            // list holds the last sanitized namespace while Namespace Data Erased still holds (no write since).
+            #[cfg(all(feature = "sanitize", feature = "crypto-erase"))]
+            LID_SANITIZE_NS_LIST if ver >= NvmeVersion::V2_3 && crate::optional::admin_opcode_enabled(OP_SANITIZE_NS) => {
+                let (nsid, _, clean) = self.nvme.san_ns.get();
+                let done = cmd.cdw10 >> 8 & 1 != 0 && clean && nsid != 0;
+                let gen = self.nvme.san_ns_gen.get();
+                out(&mut |o| {
+                    put_u64(o, 0, gen); // GENCTR
+                    put_u64(o, 8, u64::from(done)); // NUMNSID
+                    if done {
+                        put_u32(o, 16, nsid);
+                    }
+                    20
+                })
+            }
             LID_CHANGED_ZONE_LIST if cfg!(feature = "zns") && ver >= NvmeVersion::V2_0 => out(&mut |o| self.nvme.zns.zcl_into(self.cix, o)),
             LID_FEATURE_EFFECTS if ver >= NvmeVersion::V2_0 => out(&mut |o| {
                 let n = write_feature_effects(ver, o);
@@ -1222,6 +1243,9 @@ impl Ssd {
         self.telemetry_read_done(lid, rae);
         if !rae && lid == LID_CHANGED_NS {
             self.sub.clear_changed(self.cix); // reading it empties the list
+        }
+        if !rae && lid == LID_CHANGED_ALLOC_NS {
+            self.sub.clear_alloc_changed(self.cix);
         }
         if !rae && lid == LID_CHANGED_ZONE_LIST {
             self.nvme.zns.zcl_clear(self.cix);
@@ -1381,6 +1405,9 @@ impl Ssd {
             return (e, 0);
         }
         self.trace("namespace sanitize (crypto erase)");
+        if self.nvme.san_ns.get() != (nsid, cmd.cdw10, true) {
+            self.nvme.san_ns_gen.set(self.nvme.san_ns_gen.get().wrapping_add(1));
+        }
         self.nvme.san_ns.set((nsid, cmd.cdw10, true));
         (NvmeStatus::SUCCESS, 0)
     }
