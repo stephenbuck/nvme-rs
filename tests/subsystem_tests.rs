@@ -339,6 +339,7 @@ fn fdp_is_one_configuration_for_the_subsystem() {
 fn zone_resources_are_counted_once_for_all_controllers() {
     let (a, b) = pair();
     run2(&a, &b, async {
+        a.ns_create_zns().await.unwrap(); // the zoned namespace is the subsystem's: one create serves both
         let z = |i: u64| i * ZNS_ZONE_SIZE;
         for i in 0..ZNS_MAX_OPEN as u64 {
             a.zns_open(z(i)).await.unwrap();
@@ -402,6 +403,7 @@ fn reachability_logs_need_nvme_2_1() {
 fn zone_changes_made_through_one_controller_are_noticed_by_the_other() {
     let (a, b) = pair();
     run2(&a, &b, async {
+        a.ns_create_zns().await.unwrap(); // the zoned namespace is the subsystem's: one create serves both
         for s in [&a, &b] {
             assert!(s.set_feature(FID_ASYNC_EVENT_CFG, AEC_ZONE_NOTICE).await.status.is_success());
         }

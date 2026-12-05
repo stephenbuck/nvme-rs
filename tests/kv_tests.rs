@@ -75,25 +75,25 @@ fn wire_formats() {
 
 #[test]
 fn discovery() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![1, 2, 3, 4, 5]);
         assert_eq!(ssd.identify_io_ns_list(CSI_KV, 0).await.unwrap(), vec![4]);
         assert!(ssd.identify_io_ns_list(CSI_KV, 4).await.unwrap().is_empty());
-        let d = ssd.identify_ns_descriptors(nvme_rs::ns::FACTORY_KV_NSID).await.unwrap();
+        let d = ssd.identify_ns_descriptors(common::KV_NSID).await.unwrap();
         assert_eq!(d[1], (NIDT_CSI, vec![CSI_KV]));
         // the NGUID of the descriptor list is the one in Identify Namespace
-        let b = ssd.identify_csi(CNS_NVM_NAMESPACE, nvme_rs::ns::FACTORY_KV_NSID, CSI_KV).await.unwrap();
-        assert_eq!(&b[48..58], b"SSDEMU-NS4");
-        assert_eq!(&d[0].1[..10], b"SSDEMU-NS4");
+        let b = ssd.identify_csi(CNS_NVM_NAMESPACE, common::KV_NSID, CSI_KV).await.unwrap();
+        assert_eq!(&b[48..64], &d[0].1[..16]);
+        assert!(b[48..64].starts_with(b"SSDEMU-"), "{:?}", &b[48..64]);
 
         let id = ssd.kv_identify_namespace().await.unwrap();
         assert_eq!((id.nsze, id.nuse), (KV_CAPACITY, 0));
         assert_eq!(id.formats[0].max_key_len, 16);
         // wrong command set for the namespace / nonexistent NSID / NVM-style identify
-        assert_eq!(ssd.identify_csi(CNS_NVM_NAMESPACE, nvme_rs::ns::FACTORY_KV_NSID, CSI_NVM).await.unwrap_err(), NvmeStatus::INVALID_FIELD);
+        assert_eq!(ssd.identify_csi(CNS_NVM_NAMESPACE, common::KV_NSID, CSI_NVM).await.unwrap_err(), NvmeStatus::INVALID_FIELD);
         assert_eq!(ssd.identify_csi(CNS_NVM_NAMESPACE, 17, CSI_KV).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
-        assert_eq!(ssd.identify_namespace(nvme_rs::ns::FACTORY_KV_NSID).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
+        assert_eq!(ssd.identify_namespace(common::KV_NSID).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
         // controller side: no KV specific fields
         assert_eq!(ssd.identify_csi(CNS_NVM_CONTROLLER, 0, CSI_KV).await.unwrap()[..4], KV_SPEC_VERSION.to_le_bytes(), "VER: KV 1.0");
 
@@ -109,17 +109,17 @@ fn discovery() {
 
 #[test]
 fn no_kv_before_nvme_2_0() {
-    let ssd = Ssd::with_version(NvmeVersion::V1_4);
+    let ssd = common::with_kv_zns(Ssd::with_version(NvmeVersion::V1_4));
     run(&ssd, async {
         assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![1]);
         assert_eq!(ssd.kv_store(b"k", b"v").await.unwrap_err(), NvmeStatus::INVALID_OPCODE);
         assert_eq!(ssd.kv_set_ednek(true).await.unwrap_err(), NvmeStatus::INVALID_FIELD);
         assert_eq!(ssd.kv_get_ednek().await.unwrap_err(), NvmeStatus::INVALID_FIELD);
-        assert_eq!(ssd.kv_format(nvme_rs::ns::FACTORY_KV_NSID).await, NvmeStatus::INVALID_NAMESPACE);
-        assert_eq!(ssd.identify_csi(CNS_NVM_NAMESPACE, nvme_rs::ns::FACTORY_KV_NSID, CSI_KV).await.unwrap_err(), NvmeStatus::INVALID_FIELD);
+        assert_eq!(ssd.kv_format(common::KV_NSID).await, NvmeStatus::INVALID_NAMESPACE);
+        assert_eq!(ssd.identify_csi(CNS_NVM_NAMESPACE, common::KV_NSID, CSI_KV).await.unwrap_err(), NvmeStatus::INVALID_FIELD);
     });
     for v in [NvmeVersion::V2_0, NvmeVersion::V2_1, NvmeVersion::V2_2, NvmeVersion::V2_3, NvmeVersion::V2_4] {
-        let ssd = Ssd::with_version(v);
+        let ssd = common::with_kv_zns(Ssd::with_version(v));
         run(&ssd, async {
             ssd.kv_store(b"k", b"v").await.unwrap();
             assert_eq!(ssd.kv_retrieve(b"k").await.unwrap(), b"v");
@@ -132,7 +132,7 @@ fn no_kv_before_nvme_2_0() {
 
 #[test]
 fn store_and_retrieve() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         ssd.kv_store(b"hello", b"world").await.unwrap();
         assert_eq!(ssd.kv_retrieve(b"hello").await.unwrap(), b"world");
@@ -178,7 +178,7 @@ fn store_and_retrieve() {
 
 #[test]
 fn store_options() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         // "do not store if the key does not exist"
         assert_eq!(ssd.kv_store_opt(b"k", b"v1", SO_ONLY_IF_EXISTS).await.unwrap_err(), E_NOKEY);
@@ -204,7 +204,7 @@ fn store_options() {
 
 #[test]
 fn command_errors() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     let hb = ssd.host_alloc(KV_MAX_VALUE + 4096);
     run(&ssd, async {
         assert_eq!(ssd.kv_store(b"", b"v").await.unwrap_err(), NvmeStatus::KV_INVALID_KEY_SIZE);
@@ -244,17 +244,17 @@ fn command_errors() {
         }
         assert!(!ssd.kv_exist(b"x").await.unwrap());
         // and NVM opcodes are not KV opcodes
-        let r = ssd.execute_cmd(1, Op::Read, nvme_rs::ns::FACTORY_KV_NSID, [0; 16], hb).await.unwrap_or_else(|_| panic!());
+        let r = ssd.execute_cmd(1, Op::Read, common::KV_NSID, [0; 16], hb).await.unwrap_or_else(|_| panic!());
         let _ = r; // a Read addressed to NSID 4 is outside the scope of this command set test
 
         // a bad data buffer address is a transfer error and nothing is stored
-        let r = ssd.execute_cmd(1, Op::KvStore, nvme_rs::ns::FACTORY_KV_NSID, kv_cdw(b"dma", 8, 0), 0x10).await.unwrap();
+        let r = ssd.execute_cmd(1, Op::KvStore, common::KV_NSID, kv_cdw(b"dma", 8, 0), 0x10).await.unwrap();
         assert_eq!(r.status, Status::DmaError);
         assert!(!ssd.kv_exist(b"dma").await.unwrap());
 
         // failed commands are logged with the KV namespace and status
         let log = ssd.error_log(true).await.unwrap();
-        assert!(log.iter().any(|e| e.nsid == nvme_rs::ns::FACTORY_KV_NSID && e.status_field == NvmeStatus::KV_KEY_DOES_NOT_EXIST.field()));
+        assert!(log.iter().any(|e| e.nsid == common::KV_NSID && e.status_field == NvmeStatus::KV_KEY_DOES_NOT_EXIST.field()));
     });
 }
 
@@ -262,7 +262,7 @@ fn command_errors() {
 
 #[test]
 fn delete_exist_and_ednek() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         ssd.kv_store(b"k1", &[1u8; 100]).await.unwrap();
         ssd.kv_store(b"k2", &[2u8; 50]).await.unwrap();
@@ -290,7 +290,7 @@ fn delete_exist_and_ednek() {
         // Get Features: current (sel 0) and default (sel 1); other selectors are invalid
         ssd.kv_set_ednek(true).await.unwrap();
         let mut g = AdminCmd::get_features(FID_KV_CONFIG, 0);
-        g.nsid = nvme_rs::ns::FACTORY_KV_NSID;
+        g.nsid = common::KV_NSID;
         g.cdw10 |= 1 << 8;
         let c = ssd.admin(g).await;
         assert!(c.status.is_success() && c.dw0 == 0);
@@ -301,7 +301,7 @@ fn delete_exist_and_ednek() {
         assert_eq!(ssd.admin(s).await.status, NvmeStatus::INVALID_NAMESPACE); // NSID 0
         s.nsid = NSID;
         assert_eq!(ssd.admin(s).await.status, NvmeStatus::INVALID_NAMESPACE);
-        s.nsid = nvme_rs::ns::FACTORY_KV_NSID;
+        s.nsid = common::KV_NSID;
         s.cdw11 = 2;
         assert_eq!(ssd.admin(s).await.status, NvmeStatus::INVALID_FIELD);
     });
@@ -311,7 +311,7 @@ fn delete_exist_and_ednek() {
 
 #[test]
 fn capacity_limits() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         // fill the byte capacity with maximum-size values
         let v = vec![0xA5u8; KV_MAX_VALUE];
@@ -337,7 +337,7 @@ fn capacity_limits() {
         ssd.kv_store(&[201], b"x").await.unwrap();
 
         // key count limit, when the backend has one
-        ssd.kv_format(nvme_rs::ns::FACTORY_KV_NSID).await;
+        ssd.kv_format(common::KV_NSID).await;
         let Some(max_keys) = KV_LIMITS.max_keys else { return };
         for i in 0..max_keys.get() {
             ssd.kv_store(&(i as u16).to_be_bytes(), b"").await.unwrap();
@@ -367,7 +367,7 @@ fn key_successor_is_the_next_key_in_list_order() {
 
 #[test]
 fn list_keys() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         assert!(ssd.kv_list(b"").await.unwrap().is_empty());
         let mut keys: Vec<Vec<u8>> = vec![b"pear".to_vec(), b"apple".to_vec(), b"fig".to_vec(), b"a".to_vec(), b"zz".to_vec(), vec![0xFF; 16]];
@@ -412,7 +412,7 @@ fn list_keys() {
 
 #[test]
 fn list_many_keys_over_pages() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let mut want = Vec::new();
         for i in 0..300u32 {
@@ -433,7 +433,7 @@ fn list_many_keys_over_pages() {
 #[test]
 /// The store survives a power cycle.
 fn power_cycle_keeps_the_store() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         ssd.kv_store(b"persist", b"me").await.unwrap();
         ssd.kv_store(b"other", &[9u8; 3000]).await.unwrap();
@@ -455,7 +455,7 @@ fn power_cycle_keeps_the_store() {
 
 #[test]
 fn format_and_sanitize_erase_keys() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     let hb = ssd.host_alloc(PAGE_SIZE);
     run(&ssd, async {
         let fill = |b: u8| {
@@ -471,7 +471,7 @@ fn format_and_sanitize_erase_keys() {
         // ... Format of the KV namespace deletes the keys and leaves NVM data alone
         fill(0x44);
         assert_eq!(ssd.write(0, 1, hb).await, Status::Success);
-        assert_eq!(ssd.kv_format(nvme_rs::ns::FACTORY_KV_NSID).await, NvmeStatus::SUCCESS);
+        assert_eq!(ssd.kv_format(common::KV_NSID).await, NvmeStatus::SUCCESS);
         assert!(ssd.kv_list(b"").await.unwrap().is_empty());
         assert_eq!(ssd.kv_identify_namespace().await.unwrap().nuse, 0);
         ssd.host_fill(hb, PAGE_SIZE, 0);
@@ -488,7 +488,7 @@ fn format_and_sanitize_erase_keys() {
         ssd.kv_store(b"c", b"3").await.unwrap();
         assert_eq!(ssd.sanitize_block_erase().await, NvmeStatus::SUCCESS);
         assert_eq!(ssd.kv_store(b"d", b"4").await.unwrap_err(), NvmeStatus::SANITIZE_IN_PROGRESS);
-        assert_eq!(ssd.kv_format(nvme_rs::ns::FACTORY_KV_NSID).await, NvmeStatus::SANITIZE_IN_PROGRESS);
+        assert_eq!(ssd.kv_format(common::KV_NSID).await, NvmeStatus::SANITIZE_IN_PROGRESS);
         while ssd.sanitize_log().await.unwrap().status() == SSTAT_IN_PROGRESS {
             embassy_time::Timer::after_millis(5).await;
         }
@@ -503,7 +503,7 @@ fn format_and_sanitize_erase_keys() {
 
 #[test]
 fn concurrent_stores_are_atomic() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     let (ba, bb, br) = (
         ssd.host_alloc(KV_MAX_VALUE),
         ssd.host_alloc(KV_MAX_VALUE),
@@ -541,7 +541,7 @@ fn concurrent_stores_are_atomic() {
 
 #[test]
 fn kv_runs_alongside_normal_io() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     let hb = ssd.host_alloc(8 * PAGE_SIZE);
     run(&ssd, async {
         let io = async {

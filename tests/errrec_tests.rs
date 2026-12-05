@@ -39,7 +39,7 @@ fn advertised_in_identify_and_the_supported_lists() {
     for v in NvmeVersion::ALL {
         let c = build_identify_controller(v);
         assert_ne!(u32::from_le_bytes(c[96..100].try_into().unwrap()) & 8, 0, "{v:?}: CTRATT read recovery levels");
-        let ssd = Ssd::with_version(v);
+        let ssd = common::with_kv_zns(Ssd::with_version(v));
         run(&ssd, async {
             assert_ne!(ssd.identify_namespace(1).await.unwrap().nsfeat & 4, 0, "NSFEAT DULBE");
             if v >= NvmeVersion::V2_0 {
@@ -54,7 +54,7 @@ fn advertised_in_identify_and_the_supported_lists() {
 
 #[test]
 fn read_recovery_level_set_get_and_validation() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         assert_eq!(ssd.get_read_recovery_level(0).await, Ok(15), "default: most recovery");
         assert!(ssd.set_read_recovery_level(1, 4).await.is_success());
@@ -75,7 +75,7 @@ fn read_recovery_level_set_get_and_validation() {
 
 #[test]
 fn error_recovery_set_get_and_validation() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         assert_eq!(ssd.get_error_recovery(1).await, Ok((0, false)));
         assert!(ssd.set_error_recovery(1, 50, true).await.is_success());
@@ -96,7 +96,7 @@ fn error_recovery_set_get_and_validation() {
 
 #[test]
 fn dulbe_turns_deallocated_and_unwritten_blocks_into_an_error() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         write_ns(&ssd, 1, 5, 0x55).await;
         assert_eq!(read_ns(&ssd, 1, 9).await, (Status::Success, 0), "off: zeros");
@@ -122,7 +122,7 @@ fn dulbe_turns_deallocated_and_unwritten_blocks_into_an_error() {
 
 #[test]
 fn dulbe_is_per_namespace_and_nsid_all_sets_every_one() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         two_namespaces(&ssd).await;
         assert!(ssd.set_error_recovery(6, 0, true).await.is_success());
@@ -146,7 +146,7 @@ fn dulbe_is_per_namespace_and_nsid_all_sets_every_one() {
 /// Seconds-scale virtual time of one failing read of `lba`.
 #[test]
 fn an_unrecoverable_read_fails_at_every_recovery_level_and_tler() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         write_ns(&ssd, 1, 3, 0x33).await;
         assert_eq!(ssd.flush().await, Status::Success);
@@ -171,7 +171,7 @@ fn entry(typ: u8, attr: u8, slba: u64, nlb: u64, g: u8) -> LbaRangeEntry {
 
 #[test]
 fn lba_range_type_defaults_to_one_filesystem_range_and_roundtrips() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let nsze = ssd.identify_namespace(1).await.unwrap().nsze;
         assert_eq!(ssd.get_lba_range_type(1).await.unwrap(), vec![entry(1, 1, 0, nsze, 0)]);
@@ -189,7 +189,7 @@ fn lba_range_type_defaults_to_one_filesystem_range_and_roundtrips() {
 
 #[test]
 fn lba_range_type_validation_changes_nothing_when_refused() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let good = vec![entry(1, 1, 0, 100, 1)];
         assert!(ssd.set_lba_range_type(1, &good).await.is_success());
@@ -217,7 +217,7 @@ fn lba_range_type_validation_changes_nothing_when_refused() {
 
 #[test]
 fn lba_ranges_are_per_namespace_and_go_with_it() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         two_namespaces(&ssd).await;
         assert!(ssd.set_lba_range_type(6, &[entry(3, 0, 10, 20, 5)]).await.is_success());

@@ -35,7 +35,7 @@ fn blocks(seed: u8, n: usize) -> Vec<u8> {
 
 /// Run the write workload with a cut at flash operation `cut` of the second Write; whether it returned before the cut, and its operations.
 fn write_with_cut(all: &[u8], cut: Option<u32>) -> (Ssd, bool, u64) {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     let (finished, ops) = run(&ssd, async {
         ssd.zns_write(0, &blocks(1, 5)).await.unwrap();
         let (r, finished, ops) = with_cut(&ssd, cut, ssd.zns_write(5, all)).await;
@@ -89,7 +89,7 @@ fn a_power_cut_during_a_write_leaves_a_prefix_and_a_usable_zone() {
 
 /// A full zone, then a Reset with a cut at its flash operation `cut`; whether it returned before the cut, and its operations.
 fn reset_with_cut(old: &[u8], cut: Option<u32>) -> (Ssd, bool, u64) {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     let (finished, ops) = run(&ssd, async {
         for k in 0..4 {
             ssd.zns_write(k * 14, &old[k as usize * 14 * PAGE_SIZE..(k as usize + 1) * 14 * PAGE_SIZE]).await.unwrap();
@@ -157,7 +157,7 @@ fn a_power_cut_during_a_reset_never_resurrects_old_blocks() {
 /// Format NVM of the zoned namespace is permanent; Offline stays; the block namespace's Format leaves the zones alone.
 #[test]
 fn format_resets_the_zones_for_good() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         ssd.zns_write(0, &blocks(1, 4)).await.unwrap();
         ssd.zns_write(ZNS_ZONE_SIZE, &blocks(2, 4)).await.unwrap();
@@ -168,7 +168,7 @@ fn format_resets_the_zones_for_good() {
     let ssd = ssd.power_cycle();
     run(&ssd, async {
         assert_eq!(ssd.zns_zone(ZNS_ZONE_SIZE).await.unwrap().wp, ZNS_ZONE_SIZE + 4); // (a zone descriptor's WP is an LBA)
-        assert_eq!(ssd.zns_format(nvme_rs::ns::FACTORY_ZNS_NSID).await, nvme_rs::NvmeStatus::SUCCESS);
+        assert_eq!(ssd.zns_format(common::ZNS_NSID).await, nvme_rs::NvmeStatus::SUCCESS);
     });
     let ssd = ssd.power_cycle();
     run(&ssd, async {

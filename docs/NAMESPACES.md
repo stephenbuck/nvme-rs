@@ -6,30 +6,29 @@ layouts and status codes below are from memory of the base specification and wer
 
 ## What can be managed
 
-**NVM command set namespaces**, whose blocks are extents of the one LBA space of the FTL, and the **fixed namespaces** of the
-other command sets, which can be deleted and created again but not multiplied.
+**NVM command set namespaces**, whose blocks are extents of the one LBA space of the FTL, and the **key-value and zoned
+namespaces**, one of each at most, which take an NSID from the same pool.  The compute and memory namespaces (NSIDs 2 and 3) are fixed.
 
 | NSID | Default | Managed |
 |---|---|---|
 | 1 | NVM, `LOGICAL_BLOCKS`, attached | yes: can be deleted and created again |
-| 6 ..= 16 (`NS_DYN_FIRST`, `NS_DYN_COUNT` = 11) | not allocated | yes |
-| 2 Compute, 3 SLM, 4 KV, 5 ZNS | present, always attached | Delete, and Create with their CSI; Attach / Detach return Invalid Field |
+| 2 Compute, 3 SLM | present, always active | no: Delete and Create with their CSI return Invalid Field (SLM 1.2 4.1.8, CP 1.2 4.1.7) |
+| 4 ..= 16 (`NS_DYN_FIRST`, `NS_DYN_COUNT` = 13) | not allocated | yes: NVM namespaces, the key-value namespace and the zoned namespace |
 
-`NN` is 16 at 2.0+. The limit comes from the Changed Namespace List masks (32 bits: one per creatable NSID, then KV, compute,
-SLM and zoned) and from the namespace table having to be one NOR record (`VAL_MAX`, 512 bytes).
+`NN` is 16 at 2.0+. The limit comes from the Changed Namespace List masks (32 bits: one per managed NSID, then compute and SLM)
+and from the namespace table having to be one NOR record (`VAL_MAX`, 640 bytes).
 
-The resources of the fixed namespaces (program slots, the memory, the KV store, the zones) are compiled in, so there is
-at most one of each:
-- **Delete** of NSID 2, 3, 4 or 5 empties it (compute: downloaded programs unloaded, every program inactive, range sets
-  deleted; SLM: zeroed; KV: every key; zoned: every zone Empty) and makes it inactive: it leaves the active and allocated
-  lists, its commands return Invalid Namespace, and it is reported in the Changed Namespace List. Deleting it again is
-  Invalid Namespace.
-- **Create** with CSI 04h (compute), 03h (SLM), 01h (KV) or 02h (zoned) brings it back, empty, with a new NGUID (its
-  generation counter goes up). One of each: Create while it exists returns Namespace Identifier Unavailable. NSZE must be the
-  whole zoned area (`zns::NSZE_BLOCKS`) or the whole memory (`Ssd::slm_size`), larger is Namespace Insufficient Capacity,
-  smaller is Invalid Field; the compute namespace takes any NSZE but 0. FLBAS must be 0, DPS and NMIC 0.
-- Which of them are deleted is part of the namespace table record (a record from an older build, without that part, has
-  all of them).
+The key-value and zoned namespaces take a pool NSID like an NVM namespace, but their resources (the KV store, the zones) are compiled
+in, so there is at most one of each:
+- **Create** with CSI 01h (KV) or 02h (zoned) takes the lowest free NSID (1 included), starts it empty with a new NGUID (its
+  generation counter goes up) and makes it active at once: these namespaces are not attached (Attach / Detach return Invalid Field).
+  Create while one exists returns Namespace Identifier Unavailable.  KV: NSZE = the capacity in bytes of keys + values, up to
+  `KV_CAPACITY_MAX`.  Zoned: NSZE must be the whole zoned area (`zns::NSZE_BLOCKS`); larger is Namespace Insufficient Capacity,
+  smaller is Invalid Field.  FLBAS must be 0, DPS and NMIC 0.
+- **Delete** empties it (KV: every key; zoned: every zone Empty), frees its NSID and reports it in the Changed Namespace List.
+- The table record holds their NSIDs (and the KV capacity).  A record of an older format is not read: the drive starts from the
+  factory table (NSID 1 only).  Host: `ns_create_kv`, `ns_create_zns`, `kv_nsid`, `zns_nsid`, `ns_kind`; shell: `ns create <bytes> kv`,
+  `ns create zns`.
 
 Creating with a CSI whose command set is not compiled in, or not enabled (CC.CSS, FID 19h), returns Invalid I/O Command Set.
 
@@ -40,10 +39,10 @@ Creating with a CSI whose command set is not compiled in, or not enabled (CC.CSS
   FLBAS (26: format 0, or with feature `pi` 1 or 2; bit 4 = extended LBAs), DPS (29: protection type and
   location, checked as Format NVM checks them), NMIC (30, 0 or 1), ANAGRPID (92-95), NVMSETID (100-101) and ENDGID
   (102-103) must be 0. NSZE must equal NCAP (smaller NCAP returns Thin Provisioning Not Supported, 0 or NCAP > NSZE is Invalid
-  Field). Allocates the lowest free NSID of {1, 6 ..= 16} (none: Namespace Identifier Unavailable) and the first
+  Field). Allocates the lowest free NSID of {1, 4 ..= 16} (none: Namespace Identifier Unavailable) and the first
   contiguous hole that fits (none: Namespace Insufficient Capacity). The NSID is returned in CQE DW0. A new namespace is
   **detached**.
-- *Delete* (SEL 1): a managed NSID, a fixed one (above), or FFFFFFFFh for every namespace, the fixed ones included. Holds host I/O off (as Format does), lets
+- *Delete* (SEL 1): a managed NSID, or FFFFFFFFh for every namespace (not compute and SLM). Holds host I/O off (as Format does), lets
   running commands finish, deallocates every block of the extent, then removes the namespace (implicitly detaching it).
   The next namespace that gets the extent reads zeros.
 
@@ -79,7 +78,7 @@ a namespace spanning all the media format as before.
 With NOR attached the table (extents, attachment, generations) is key 0x30 of the NOR log, and **a management command
 completes only when the table is durable**; a NOR failure returns Internal Error (the in-RAM table has already changed,
 as for saved features). Without NOR it survives `Ssd::power_cycle` like the other media state. A stored table that is
-malformed, overlaps or names a fixed NSID is ignored and the default is used. Tested with a power cut at every step of a
+malformed, overlaps, names a fixed NSID or puts two namespaces on one NSID is ignored and the default is used. Tested with a power cut at every step of a
 five-command sequence: each time the table after restart is one the sequence passes through.
 
 ## Gaps
@@ -90,5 +89,5 @@ five-command sequence: each time the table after restart is one the sequence pas
 - Deleting a namespace holds host I/O off while its blocks are deallocated.
 - No Namespace Management *Get* or Capabilities, no Format on creation (CDW10 field reserved bits are not rejected).
 - No per-namespace wear or write-amplification accounting: the FTL is shared.
-- One each of the KV, zoned, compute and memory namespaces: they can be deleted and created again, not duplicated or resized.
+- One each of the KV and zoned namespaces (created and deleted, not duplicated or resized); compute and memory are fixed.
 - Vendor commands and the SMART log are controller wide.

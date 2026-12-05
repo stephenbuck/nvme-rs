@@ -144,8 +144,9 @@ nvme_set_temperature aer_outstanding critical_warning   (test hooks)
 
 ## 5. Computational command sets (2.0+)
 
-From revision 2.0 the controller also has NSID 4 (Key Value, see `docs/KV.md`), NSID 2 (Computational Programs, CSI 04h) and
-NSID 3 (Subsystem Local Memory, CSI 03h) and NSID 5 (Zoned Namespace, CSI 02h, see `docs/ZNS.md`), so NN = 5 and CNS 02h lists 1 to 5 in the default state (from 2.0 NN is 8: NSIDs 6-8 are creatable, see `docs/NAMESPACES.md`).  New admin opcodes
+From revision 2.0 the controller also has NSID 2 (Computational Programs, CSI 04h) and NSID 3 (Subsystem Local Memory, CSI 03h), fixed,
+and NN = 16: NSIDs 4..=16 are a pool that Namespace Management fills with NVM namespaces, the key-value namespace (CSI 01h, see
+`docs/KV.md`) and the zoned namespace (CSI 02h, see `docs/ZNS.md`); a new drive has none of them, so CNS 02h lists 1 to 3.  New admin opcodes
 85h / 88h / 89h, log pages 82h-84h, I/O commands per command set, CNS 07h, per-CSI Identify and
 Commands Supported and Effects.  Full description, assumptions and gaps: **`docs/COMPUTE.md`**.
 In 1.4 none of it exists (NN = 1).

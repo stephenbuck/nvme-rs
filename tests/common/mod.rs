@@ -50,3 +50,25 @@ pub async fn activate(ssd: &Ssd) {
 pub async fn admin1(ssd: &Ssd) -> nvme_rs::opal::TcgSession {
     ssd.opal_start_session(nvme_rs::opal::UID_LOCKING_SP, true, Some((nvme_rs::opal::UID_AUTH_ADMIN1, SID))).await.unwrap()
 }
+
+/// Where [`kv_zns`] puts the key-value and zoned namespaces on a fresh drive (the first pool NSIDs).
+pub const KV_NSID: u32 = nvme_rs::nvme::NS_DYN_FIRST;
+pub const ZNS_NSID: u32 = nvme_rs::nvme::NS_DYN_FIRST + 1;
+
+/// Create the key-value namespace (`KV_CAPACITY`) and then the zoned one, where the build and the revision have them: on a fresh
+/// drive they get [`KV_NSID`] and [`ZNS_NSID`].
+pub async fn kv_zns(ssd: &Ssd) {
+    if ssd.nvme_version() < nvme_rs::nvme::NvmeVersion::V2_0 {
+        return;
+    }
+    #[cfg(feature = "kv")]
+    let _ = ssd.ns_create_kv(nvme_rs::config::KV_CAPACITY).await;
+    #[cfg(feature = "zns")]
+    let _ = ssd.ns_create_zns().await;
+}
+
+/// `ssd` with the key-value and zoned namespaces created ([`kv_zns`]): the drive the command set tests start from.
+pub fn with_kv_zns(ssd: Ssd) -> Ssd {
+    run(&ssd, kv_zns(&ssd));
+    ssd
+}

@@ -81,7 +81,7 @@ test-sed:
     cargo test --release --no-default-features --features {{sed_bare}} --lib -- crypto::
     cargo test --release --features sim,cipher-null --test encryption_tests
 
-# Standalone key-value server: NVMe/TCP target (NSID 4 = key-value namespace) + telnet console; backend = redb-file | nand | stub
+# Standalone key-value server: NVMe/TCP target (a key-value namespace is created if the drive has none) + telnet console; backend = redb-file | nand | stub
 kv-server backend="redb-file" listen="127.0.0.1:4420" console="127.0.0.1:2323":
     cargo run --release --features sim,tcp,telnet,kv-{{backend}} --bin nvmf-server -- --listen {{listen}} --telnet {{console}}
 

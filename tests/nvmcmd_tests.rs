@@ -42,7 +42,7 @@ async fn get(ssd: &Ssd, lba: u64, hb: u64) -> Result<u8, Status> {
 
 #[test]
 fn write_uncorrectable_fails_reads_until_rewritten() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     let hb = ssd.host_alloc(16 * PAGE_SIZE);
     run(&ssd, async {
         put(&ssd, 0, 16, 0x11, hb).await;
@@ -82,7 +82,7 @@ fn write_uncorrectable_fails_reads_until_rewritten() {
 
 #[test]
 fn uncorrectable_survives_power_cycle_and_is_cleared_by_format() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     let hb = ssd.host_alloc(PAGE_SIZE);
     run(&ssd, async {
         put(&ssd, 9, 1, 0x33, hb).await;
@@ -101,7 +101,7 @@ fn uncorrectable_survives_power_cycle_and_is_cleared_by_format() {
 
 #[test]
 fn compare_matches_and_mismatches() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     let hb = ssd.host_alloc(16 * PAGE_SIZE);
     let hb2 = ssd.host_alloc(16 * PAGE_SIZE);
     run(&ssd, async {
@@ -143,7 +143,7 @@ fn compare_matches_and_mismatches() {
 
 #[test]
 fn verify_reads_media_without_data_transfer() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     let hb = ssd.host_alloc(16 * PAGE_SIZE);
     run(&ssd, async {
         put(&ssd, 0, 16, 0x77, hb).await;
@@ -165,7 +165,7 @@ fn verify_reads_media_without_data_transfer() {
 
 #[test]
 fn write_zeroes_both_ways() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     let hb = ssd.host_alloc(16 * PAGE_SIZE);
     run(&ssd, async {
         put(&ssd, 0, 16, 0x55, hb).await;
@@ -203,7 +203,7 @@ fn write_zeroes_both_ways() {
 
 #[test]
 fn copy_ranges_to_a_destination() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     let hb = ssd.host_alloc(16 * PAGE_SIZE);
     let desc = ssd.host_alloc(PAGE_SIZE);
     run(&ssd, async {
@@ -238,7 +238,7 @@ fn copy_ranges_to_a_destination() {
 
 #[test]
 fn copy_limits_and_errors() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     let hb = ssd.host_alloc(16 * PAGE_SIZE);
     let desc = ssd.host_alloc(PAGE_SIZE);
     run(&ssd, async {
@@ -295,7 +295,7 @@ async fn put_ns(ssd: &Ssd, nsid: u32, lba: u64, byte: u8, hb: u64) {
 
 #[test]
 fn copy_across_namespaces() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     let hb = ssd.host_alloc(PAGE_SIZE);
     let desc = ssd.host_alloc(PAGE_SIZE);
     run(&ssd, async {
@@ -323,7 +323,7 @@ fn copy_across_namespaces() {
 
 #[test]
 fn copy_across_namespaces_errors() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     let hb = ssd.host_alloc(PAGE_SIZE);
     let desc = ssd.host_alloc(PAGE_SIZE);
     run(&ssd, async {
@@ -344,7 +344,7 @@ fn copy_across_namespaces_errors() {
         assert_eq!(ssd.copy_across(a, 999, &[(p, 0, 2)], desc).await, Status::InvalidField);
     });
     // before 2.1, format 2 does not exist (and is not advertised)
-    let ssd = Ssd::with_version(NvmeVersion::V2_0);
+    let ssd = common::with_kv_zns(Ssd::with_version(NvmeVersion::V2_0));
     let desc = ssd.host_alloc(PAGE_SIZE);
     run(&ssd, async {
         assert_eq!(ssd.identify_controller().await.unwrap().ocfs, OCFS_FMT0 | if cfg!(feature = "pi") { OCFS_FMT1 } else { 0 });
@@ -354,7 +354,7 @@ fn copy_across_namespaces_errors() {
 
 #[test]
 fn not_offered_before_2_0_for_copy() {
-    let ssd = Ssd::with_version(NvmeVersion::V1_4);
+    let ssd = common::with_kv_zns(Ssd::with_version(NvmeVersion::V1_4));
     let hb = ssd.host_alloc(PAGE_SIZE);
     let desc = ssd.host_alloc(PAGE_SIZE);
     run(&ssd, async {
@@ -374,7 +374,7 @@ fn not_offered_before_2_0_for_copy() {
 
 #[test]
 fn advertised_in_identify_and_effects() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let id = ssd.identify_controller().await.unwrap();
         for (bit, what) in [(0, "Compare"), (1, "Write Uncorrectable"), (2, "Dataset Management"), (3, "Write Zeroes"), (7, "Verify"), (8, "Copy")] {
@@ -397,7 +397,7 @@ fn advertised_in_identify_and_effects() {
 
 #[test]
 fn work_inside_a_created_namespace_and_not_outside_it() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     let hb = ssd.host_alloc(16 * PAGE_SIZE);
     let desc = ssd.host_alloc(PAGE_SIZE);
     run(&ssd, async {

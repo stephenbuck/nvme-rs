@@ -163,7 +163,7 @@ fn log_page_wire_formats() {
 
 #[test]
 fn discovery_and_identify() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![1, 2, 3, 4, 5]);
         // CNS 07h: the active namespaces of one I/O command set
@@ -216,7 +216,7 @@ fn discovery_and_identify() {
 
 #[test]
 fn nothing_exists_before_nvme_2_0() {
-    let ssd = Ssd::with_version(NvmeVersion::V1_4);
+    let ssd = common::with_kv_zns(Ssd::with_version(NvmeVersion::V1_4));
     run(&ssd, async {
         assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![1]);
         assert_eq!(ssd.identify_ns_descriptors(2).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
@@ -239,7 +239,7 @@ fn nothing_exists_before_nvme_2_0() {
 #[test]
 fn every_2x_version_has_the_command_sets() {
     for v in [NvmeVersion::V2_0, NvmeVersion::V2_1, NvmeVersion::V2_2, NvmeVersion::V2_3, NvmeVersion::V2_4] {
-        let ssd = Ssd::with_version(v);
+        let ssd = common::with_kv_zns(Ssd::with_version(v));
         run(&ssd, async {
             assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![1, 2, 3, 4, 5], "{}", v.name());
             ssd.slm_write(0, &[1, 2, 3, 4]).await.unwrap();
@@ -261,7 +261,7 @@ fn every_2x_version_has_the_command_sets() {
 
 #[test]
 fn log_pages_and_effects() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let lids = ssd.supported_log_pages().await.unwrap();
         for l in [LID_PROGRAM_LIST, LID_PROGRAM_TYPES, LID_MEMORY_RANGE_SETS, LID_HOST_ADDRESSABLE_NS] {
@@ -305,7 +305,7 @@ fn log_pages_and_effects() {
         assert!(ops(&io_n).contains(&0x02) && ops(&io_n).contains(&0x01));
         assert_eq!(ssd.commands_effects_csi(9).await.unwrap_err(), NvmeStatus::INVALID_FIELD);
     });
-    let ssd = Ssd::with_version(NvmeVersion::V1_4);
+    let ssd = common::with_kv_zns(Ssd::with_version(NvmeVersion::V1_4));
     run(&ssd, async {
         assert_eq!(ssd.commands_effects_csi(CSI_COMPUTE).await.unwrap_err(), NvmeStatus::INVALID_FIELD);
         let (a, _) = ssd.commands_effects_csi(CSI_NVM).await.unwrap();
@@ -317,7 +317,7 @@ fn log_pages_and_effects() {
 
 #[test]
 fn program_lifecycle_chunked_load() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         // more than one admin transfer: needs several Load Program commands (eBPF jumps are relative: the prefix moves nothing)
         let mut code = vec![mov64_reg(7, 7); ADMIN_BUF_SIZE / 8 + 100];
@@ -366,7 +366,7 @@ fn program_lifecycle_chunked_load() {
 
 #[test]
 fn load_program_errors() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let img = image(&ret(7));
         let n = img.len() as u32;
@@ -424,7 +424,7 @@ fn load_program_errors() {
 
 #[test]
 fn activation_limits_and_errors() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         for p in 0..CP_MAX_ACTIVE as u16 {
             ssd.cp_activate(p).await.unwrap();
@@ -456,7 +456,7 @@ fn activation_limits_and_errors() {
 
 #[test]
 fn memory_range_set_management() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let a = ssd.cp_create_range_set(&[(0, 64), (4096, 32)]).await.unwrap();
         let b = ssd.cp_create_range_set(&[(128, 16)]).await.unwrap();
@@ -513,7 +513,7 @@ fn memory_range_set_management() {
 
 #[test]
 fn builtin_programs_match_reference() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         for p in 0..CP_DEVICE_PROGRAMS as u16 {
             ssd.cp_activate(p).await.unwrap();
@@ -572,7 +572,7 @@ fn builtin_programs_match_reference() {
 
 #[test]
 fn downloaded_programs_compute() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         install(&ssd, 4, &prog_sum_bytes()).await;
         ssd.slm_write(0, &[10, 20, 30, 40]).await.unwrap();
@@ -633,7 +633,7 @@ fn downloaded_programs_compute() {
 
 #[test]
 fn program_faults_fail_the_command_and_leave_the_engine_usable() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         // reads mem[len]: one past the end
         install(&ssd, 4, &[ldx(DW, 2, 1, CTX_MEM), ldx(DW, 3, 1, CTX_MEM_LEN), alu64_reg(ADD, 2, 3), ldx(B, 0, 2, 0), exit()]).await;
@@ -675,7 +675,7 @@ fn program_faults_fail_the_command_and_leave_the_engine_usable() {
 
 #[test]
 fn execute_validation() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         ssd.cp_activate(DP_SUM32 as u16).await.unwrap();
         async fn ex(ssd: &Ssd, p: u16, sel: RangeSel<'_>) -> Result<u64, NvmeStatus> {
@@ -722,7 +722,7 @@ fn execute_validation() {
 
 #[test]
 fn in_use_resources_cannot_change_while_a_program_runs() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         install(&ssd, 4, &forever()).await;
         let set = ssd.cp_create_range_set(&[(0, 8)]).await.unwrap();
@@ -752,7 +752,7 @@ fn in_use_resources_cannot_change_while_a_program_runs() {
 
 #[test]
 fn slm_read_write_fill() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         // starts zeroed
         assert!(ssd.slm_read(0, 4096).await.unwrap().iter().all(|&b| b == 0));
@@ -809,7 +809,7 @@ fn slm_read_write_fill() {
 
 #[test]
 fn slm_copy() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         // the formats must be enabled in Host Behavior Support first (SLM 1.2 section 3.2.1)
         assert_eq!(ssd.slm_copy(4096, &[(0, 8)]).await.unwrap_err(), NvmeStatus::INVALID_FIELD);
@@ -868,7 +868,7 @@ fn slm_copy() {
 
 #[test]
 fn counters_and_the_compute_shell_command() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         ssd.slm_enable_copy_formats().await.unwrap();
         assert_eq!(ssd.cs_stats(), CsStats::default());
@@ -904,7 +904,7 @@ fn counters_and_the_compute_shell_command() {
 
 #[test]
 fn sanitize_deletes_downloaded_programs_and_clears_slm() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         ssd.cp_activate(DP_SUM32 as u16).await.unwrap();
         install(&ssd, 4, &ret(5)).await;
@@ -948,7 +948,7 @@ fn sanitize_deletes_downloaded_programs_and_clears_slm() {
 /// A Sanitize that starts while a program is running deletes the program under it: the Execute still completes and the slot is clean afterwards.
 #[test]
 fn sanitize_while_a_program_runs() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         install(&ssd, 4, &prog_sum_bytes()).await;
         let set = ssd.cp_create_range_set(&[(0, 4096)]).await.unwrap();
@@ -980,7 +980,7 @@ fn sanitize_while_a_program_runs() {
 
 #[test]
 fn power_cycle_loses_all_computational_state() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         install(&ssd, 4, &ret(0)).await;
         ssd.cp_activate(0).await.unwrap();
@@ -1003,7 +1003,7 @@ fn power_cycle_loses_all_computational_state() {
 
 #[test]
 fn compute_runs_alongside_normal_io() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     let hb = ssd.host_alloc(8 * PAGE_SIZE);
     run(&ssd, async {
         ssd.cp_activate(DP_CRC32 as u16).await.unwrap();
@@ -1039,7 +1039,7 @@ fn compute_runs_alongside_normal_io() {
 
 #[test]
 fn long_programs_do_not_hold_the_workers() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         install(&ssd, 4, &forever()).await;
         let buf = ssd.host_alloc(4096);
@@ -1066,7 +1066,7 @@ fn long_programs_do_not_hold_the_workers() {
 
 #[test]
 fn abort_cancels_an_execute_on_the_engine() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         install(&ssd, 4, &forever()).await;
         let buf = ssd.host_alloc(4096);
@@ -1100,7 +1100,7 @@ async fn set_profile(ssd: &Ssd, idx: u32) -> NvmeStatus {
 
 #[test]
 fn the_io_command_set_profile_enables_and_disables_command_sets() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![1, 2, 3, 4, 5]);
         // combination 1: everything but the computational sets
@@ -1163,7 +1163,7 @@ async fn run_plan(ssd: &Ssd, plan: &[u16], n: u32) -> Vec<u16> {
 
 #[test]
 fn execute_commands_of_different_queues_take_turns_on_the_engine() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         install(&ssd, 4, &prog_sum_bytes()).await;
         queue(&ssd, 2, 0).await;
@@ -1175,7 +1175,7 @@ fn execute_commands_of_different_queues_take_turns_on_the_engine() {
 
 #[test]
 fn weighted_round_robin_puts_a_high_priority_queue_ahead_of_a_low_one_and_urgent_first() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         ssd.ctrl_disable().await.unwrap();
         let asq = ssd.host_alloc(8 * 64);
@@ -1194,7 +1194,7 @@ fn weighted_round_robin_puts_a_high_priority_queue_ahead_of_a_low_one_and_urgent
 
 #[test]
 fn an_aborted_execute_leaves_the_others_in_order() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         install(&ssd, 4, &prog_sum_bytes()).await;
         ssd.cs_hold_engine(true);
@@ -1230,7 +1230,7 @@ mod shared {
 
     #[test]
     fn the_compute_and_slm_namespaces_are_one_for_all_controllers() {
-        let a = Ssd::new();
+        let a = common::with_kv_zns(Ssd::new());
         let b = a.add_controller().expect("a second controller");
         run2(&a, &b, async {
             install(&a, 4, &prog_sum_bytes()).await; // loaded through A, run through B
@@ -1298,7 +1298,7 @@ fn programs_run_through_the_runtime_trait() {
     assert_eq!(f.value, Err(RunFault::StepLimit), "a runaway program faults, and says why");
     assert!(runtime::run(&Loaded::None, &mut mem, &ctx).is_none());
 
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let types = ssd.cp_program_types().await.unwrap();
         assert_eq!(types, RUNTIMES.iter().map(|&(t, info)| (t, 0, info)).collect::<Vec<_>>());
@@ -1354,7 +1354,7 @@ fn window(len: usize, poison: Option<usize>) -> (SlmBackend, std::rc::Rc<core::c
 
 #[test]
 fn an_external_slm_backend_serves_the_commands_and_sets_the_size() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         ssd.slm_enable_copy_formats().await.unwrap();
         assert_eq!((ssd.slm_backend(), ssd.slm_size()), ("ram", SLM_SIZE as u64));
@@ -1387,7 +1387,7 @@ fn an_external_slm_backend_serves_the_commands_and_sets_the_size() {
 
 #[test]
 fn a_backend_fault_fails_the_command_that_met_it() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         ssd.slm_enable_copy_formats().await.unwrap();
         let (w, _) = window(16 * 1024, Some(512));
@@ -1420,7 +1420,7 @@ fn device_programs_come_from_the_registry() {
         assert!(!p.about.is_empty() && !p.name.contains(' '), "{}", p.name);
     }
     assert_eq!(index_of("no-such-program"), None);
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let list = ssd.cp_program_list().await.unwrap();
         for (i, slot) in list.iter().enumerate().take(REGISTRY.len()) {
@@ -1443,7 +1443,7 @@ fn device_programs_come_from_the_registry() {
 #[cfg(feature = "hbs")]
 #[test]
 fn memory_copy_from_logical_blocks_and_its_source_checks() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         // two blocks of NSID 1 with known bytes
         let buf = ssd.host_alloc(2 * PAGE_SIZE);
@@ -1475,7 +1475,7 @@ fn memory_copy_from_logical_blocks_and_its_source_checks() {
 /// Identify Controller reports the SLM version and CDFS format 4h; reservations apply to the memory commands.
 #[test]
 fn the_memory_namespace_takes_flush_format_and_reservations() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         ssd.slm_write(0, &[9; 64]).await.unwrap();
         assert_eq!(ssd.execute_cmd(1, Op::Flush, NSID_SLM, [0; 16], 0).await.unwrap().status, Status::Success);
@@ -1496,7 +1496,7 @@ fn the_memory_namespace_takes_flush_format_and_reservations() {
 #[test]
 fn reservations_cover_the_memory_commands() {
     use nvme_rs::rsv::RT_EA;
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         ssd.create_io_queue_pair(2, 16).await.unwrap();
         ssd.rsv_bind_queue(1, Some(0xA));

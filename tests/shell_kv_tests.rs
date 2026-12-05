@@ -5,13 +5,15 @@
 
 use nvme_rs::{sim, Ssd};
 
+mod common;
+
 fn run<R>(ssd: &Ssd, body: impl std::future::Future<Output = R>) -> R {
     sim::run(ssd.drive(body))
 }
 
 #[test]
 fn put_get_exists_delete_roundtrip() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         assert!(ssd.shell_exec("kv put greeting hello  big world").await.contains("stored 15 B"));
         let g = ssd.shell_exec("kv get greeting").await;
@@ -27,7 +29,7 @@ fn put_get_exists_delete_roundtrip() {
 
 #[test]
 fn binary_keys_and_values_and_store_options() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         assert!(ssd.shell_exec("kv putx 0x0102ff deadbeef").await.contains("stored 4 B"));
         let g = ssd.shell_exec("kv get 0x0102ff").await;
@@ -46,7 +48,7 @@ fn binary_keys_and_values_and_store_options() {
 
 #[test]
 fn patterned_values_list_fill_and_clear() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         assert!(ssd.shell_exec("kv putp big inc 3000").await.contains("stored 3000 B"));
         let g = ssd.shell_exec("kv get big").await;
@@ -66,7 +68,7 @@ fn patterned_values_list_fill_and_clear() {
 
 #[test]
 fn list_with_values_and_paging() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         ssd.shell_exec("kv put apple red fruit").await;
         ssd.shell_exec("kv putx 0x01 00ff10").await;
@@ -97,7 +99,7 @@ fn list_with_values_and_paging() {
 /// `kv` and `nand` name the backends they report on.
 #[test]
 fn kv_and_nand_name_their_backends() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let k = ssd.shell_exec("kv").await;
         assert!(k.starts_with(&format!("backend: {}\n", nvme_rs::kv::KV_BACKEND)), "{k}");
@@ -111,7 +113,7 @@ fn kv_and_nand_name_their_backends() {
 /// another value length than was stored counts the size mismatch as errors.
 #[test]
 fn kv_bench_stores_then_retrieves() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         assert!(ssd.shell_exec("kv bench put 1 32 8").await.to_string().starts_with("usage"), "put without confirm");
         assert!(ssd.shell_exec("kv bench nope 1").await.to_string().starts_with("usage"));

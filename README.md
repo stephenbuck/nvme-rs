@@ -50,15 +50,16 @@ compute engine.  Design, my assumptions and what is not implemented:
 
 ## Key Value command set (NVMe 2.0+)
 
-NSID 4 / CSI 01h per the KV Command Set 1.0e: Store, Retrieve, List, Delete, Exist, Identify, Key Value
-Configuration feature; Namespace Management deletes and creates it with a capacity.  The store is a compile-time backend: redb in a host
+CSI 01h per the KV Command Set 1.0e: Store, Retrieve, List, Delete, Exist, Identify, Key Value
+Configuration feature.  A new drive has no key-value namespace: Namespace Management creates one (at most one) with a capacity, at the
+lowest free NSID, and deletes it.  The store is a compile-time backend: redb in a host
 file (`kv-redb-file`, the `sim` default), a record log on the drive's own flash
 (`kv-nand`: survives power cuts, compacted as it fills), or a stub (`kv-stub`); its limits on key and
 value length and key count are the backend's.  Erased by Format / Sanitize. See **`docs/KV.md`**.
 
 ## Zoned Namespace command set (NVMe 2.0+)
 
-NSID 5 / CSI 02h per the ZNS Command Set 1.2: 16 zones of 64 blocks (capacity 56), max 6 active / 4 open,
+CSI 02h per the ZNS Command Set 1.2, one zoned namespace that Namespace Management creates (none on a new drive): 16 zones of 64 blocks (capacity 56), max 6 active / 4 open,
 Zone Management Send / Receive, Zone Append, full zone state machine with implicit close, Read Only / Offline
 zones, persistence across power cycles, Format / Sanitize. See **`docs/ZNS.md`** (incl. what is not implemented).
 

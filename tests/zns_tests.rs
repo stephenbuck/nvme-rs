@@ -84,25 +84,25 @@ fn wire_formats() {
 
 #[test]
 fn discovery() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![1, 2, 3, 4, 5]);
         assert_eq!(ssd.identify_io_ns_list(CSI_ZNS, 0).await.unwrap(), vec![5]);
-        assert_eq!(ssd.identify_ns_descriptors(nvme_rs::ns::FACTORY_ZNS_NSID).await.unwrap()[1], (NIDT_CSI, vec![CSI_ZNS]));
+        assert_eq!(ssd.identify_ns_descriptors(common::ZNS_NSID).await.unwrap()[1], (NIDT_CSI, vec![CSI_ZNS]));
 
         // Identify Namespace (NVM structure) of the zoned namespace
-        let n = ssd.identify_namespace(nvme_rs::ns::FACTORY_ZNS_NSID).await.unwrap();
+        let n = ssd.identify_namespace(common::ZNS_NSID).await.unwrap();
         assert_eq!(n.nsze, NSZE_BLOCKS);
         assert_eq!(n.ncap, ZNS_ZONES as u64 * ZNS_ZONE_CAP);
         assert_eq!(n.nuse, 0);
         ssd.zns_write(0, &blk(1, 3)).await.unwrap();
-        assert_eq!(ssd.identify_namespace(nvme_rs::ns::FACTORY_ZNS_NSID).await.unwrap().nuse, 3);
+        assert_eq!(ssd.identify_namespace(common::ZNS_NSID).await.unwrap().nuse, 3);
         // command set specific structures
         let id = ssd.zns_identify_namespace().await.unwrap();
         assert_eq!((id.mar, id.mor, id.zsze), (5, 3, 64));
         assert_eq!(ssd.zns_identify_controller().await.unwrap(), (ZNS_ZASL_LOG2, 0x0001_0200));
         assert_eq!(
-            ssd.identify_csi(CNS_NVM_NAMESPACE, nvme_rs::ns::FACTORY_ZNS_NSID, CSI_NVM).await.unwrap_err(),
+            ssd.identify_csi(CNS_NVM_NAMESPACE, common::ZNS_NSID, CSI_NVM).await.unwrap_err(),
             NvmeStatus::INVALID_FIELD
         );
 
@@ -116,7 +116,7 @@ fn discovery() {
 
 #[test]
 fn no_zones_before_nvme_2_0() {
-    let ssd = Ssd::with_version(NvmeVersion::V1_4);
+    let ssd = common::with_kv_zns(Ssd::with_version(NvmeVersion::V1_4));
     run(&ssd, async {
         assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![1]);
         assert_eq!(ssd.zns_write(0, &blk(1, 1)).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
@@ -124,10 +124,10 @@ fn no_zones_before_nvme_2_0() {
         assert_eq!(ssd.zns_append(0, &blk(1, 1)).await.unwrap_err(), NvmeStatus::INVALID_OPCODE);
         assert_eq!(ssd.zns_open(0).await.unwrap_err(), NvmeStatus::INVALID_OPCODE);
         assert_eq!(ssd.zns_report(0, 0, false).await.unwrap_err(), NvmeStatus::INVALID_OPCODE);
-        assert_eq!(ssd.zns_format(nvme_rs::ns::FACTORY_ZNS_NSID).await, NvmeStatus::INVALID_NAMESPACE);
+        assert_eq!(ssd.zns_format(common::ZNS_NSID).await, NvmeStatus::INVALID_NAMESPACE);
     });
     for v in [NvmeVersion::V2_0, NvmeVersion::V2_2, NvmeVersion::V2_4] {
-        let ssd = Ssd::with_version(v);
+        let ssd = common::with_kv_zns(Ssd::with_version(v));
         run(&ssd, async {
             assert_eq!(ssd.zns_append(0, &blk(9, 2)).await.unwrap(), 0, "{}", v.name());
             assert_eq!(ssd.zns_read(0, 2).await.unwrap(), blk(9, 2));
@@ -139,7 +139,7 @@ fn no_zones_before_nvme_2_0() {
 
 #[test]
 fn write_read_and_boundaries() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let d = ssd.zns_zone(0).await.unwrap();
         assert_eq!((d.zt, d.state, d.zcap, d.zslba, d.wp), (2, ZoneState::Empty, ZNS_ZONE_CAP, 0, 0));
@@ -186,7 +186,7 @@ fn write_read_and_boundaries() {
 
 #[test]
 fn zone_state_transitions() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let z3 = z(3);
         ssd.zns_open(z3).await.unwrap();
@@ -232,7 +232,7 @@ fn zone_state_transitions() {
 
 #[test]
 fn zone_management_send_validation() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         assert_eq!(ssd.zns_open(1).await.unwrap_err(), NvmeStatus::INVALID_FIELD); // not a zone start
         assert_eq!(ssd.zns_open(z(1) + 63).await.unwrap_err(), NvmeStatus::INVALID_FIELD);
@@ -259,7 +259,7 @@ fn zone_management_send_validation() {
 
 #[test]
 fn open_and_active_limits_explicit() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         for i in 0..ZNS_MAX_OPEN as u64 {
             ssd.zns_open(z(i)).await.unwrap();
@@ -289,7 +289,7 @@ fn open_and_active_limits_explicit() {
 
 #[test]
 fn implicitly_open_zones_are_closed_to_make_room() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         for i in 0..ZNS_MAX_OPEN as u64 {
             ssd.zns_write(z(i), &blk(i as u8 + 1, 1)).await.unwrap();
@@ -319,7 +319,7 @@ fn implicitly_open_zones_are_closed_to_make_room() {
 
 #[test]
 fn select_all() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         ssd.zns_open(z(0)).await.unwrap();
         ssd.zns_open(z(1)).await.unwrap();
@@ -356,7 +356,7 @@ fn select_all() {
 
 #[test]
 fn zone_append() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let z4 = z(4);
         assert_eq!(ssd.zns_append(z4, &blk(1, 2)).await.unwrap(), z4);
@@ -396,7 +396,7 @@ fn zone_append() {
 
 #[test]
 fn concurrent_appends_get_distinct_addresses_and_writes_are_ordered_by_the_pointer() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     let bufs: Vec<u64> = (0..4).map(|_| ssd.host_alloc(4 * PAGE_SIZE)).collect();
     run(&ssd, async {
         let z7 = z(7);
@@ -448,7 +448,7 @@ fn concurrent_appends_get_distinct_addresses_and_writes_are_ordered_by_the_point
 
 #[test]
 fn report_zones() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         ssd.zns_write(z(0), &blk(1, 3)).await.unwrap(); // ImpOpen
         ssd.zns_open(z(1)).await.unwrap(); // ExpOpen
@@ -511,7 +511,7 @@ fn report_zones() {
 
 #[test]
 fn read_only_and_offline_zones() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         ssd.zns_write(z(0), &blk(5, 4)).await.unwrap();
         ssd.zns_write(z(1), &blk(6, 2)).await.unwrap();
@@ -555,7 +555,7 @@ fn read_only_and_offline_zones() {
 
 #[test]
 fn power_cycle_keeps_zones_and_closes_open_ones() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         ssd.zns_write(z(0), &blk(1, 5)).await.unwrap(); // ImpOpen, data
         ssd.zns_open(z(1)).await.unwrap(); // ExpOpen, nothing written
@@ -601,7 +601,7 @@ fn power_cycle_keeps_zones_and_closes_open_ones() {
 
 #[test]
 fn format_and_sanitize_reset_zones() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     let hb = ssd.host_alloc(PAGE_SIZE);
     run(&ssd, async {
         ssd.host_fill(hb, PAGE_SIZE, 0x77);
@@ -616,7 +616,7 @@ fn format_and_sanitize_reset_zones() {
         // ... Format of the zoned namespace resets them (Offline stays) and leaves the NVM data
         ssd.host_fill(hb, PAGE_SIZE, 0x66);
         assert_eq!(ssd.write(0, 1, hb).await, Status::Success);
-        assert_eq!(ssd.zns_format(nvme_rs::ns::FACTORY_ZNS_NSID).await, NvmeStatus::SUCCESS);
+        assert_eq!(ssd.zns_format(common::ZNS_NSID).await, NvmeStatus::SUCCESS);
         assert_eq!(state(&ssd, 0).await, ZoneState::Empty);
         assert_eq!(state(&ssd, 1).await, ZoneState::Empty);
         assert_eq!(state(&ssd, 9).await, ZoneState::Offline);
@@ -624,7 +624,7 @@ fn format_and_sanitize_reset_zones() {
         ssd.host_fill(hb, PAGE_SIZE, 0);
         assert_eq!(ssd.read(0, 1, hb).await, Status::Success);
         assert!(ssd.host_copy_out(hb, PAGE_SIZE).iter().all(|&b| b == 0x66));
-        assert_eq!(ssd.identify_namespace(nvme_rs::ns::FACTORY_ZNS_NSID).await.unwrap().nuse, 0);
+        assert_eq!(ssd.identify_namespace(common::ZNS_NSID).await.unwrap().nuse, 0);
 
         // FFFFFFFFh formats everything
         ssd.zns_write(z(0), &blk(1, 1)).await.unwrap();
@@ -650,11 +650,11 @@ fn format_and_sanitize_reset_zones() {
 
 #[test]
 fn other_namespaces_and_commands() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     let hb = ssd.host_alloc(4 * PAGE_SIZE);
     run(&ssd, async {
         // NVM commands for a namespace that is neither the NVM nor the zoned one
-        for nsid in [NSID_COMPUTE, NSID_SLM, nvme_rs::ns::FACTORY_KV_NSID, 9] {
+        for nsid in [NSID_COMPUTE, NSID_SLM, common::KV_NSID, 9] {
             let r = ssd.execute_cmd(1, Op::Write, nsid, [0; 16], hb).await.unwrap();
             assert_eq!(r.status.to_nvme(), NvmeStatus::INVALID_NAMESPACE, "NSID {nsid}");
         }
@@ -672,13 +672,13 @@ fn other_namespaces_and_commands() {
         // failures are logged with the zoned namespace
         assert_eq!(ssd.zns_write(5, &blk(1, 1)).await.unwrap_err(), NvmeStatus::ZONE_INVALID_WRITE);
         let log = ssd.error_log(true).await.unwrap();
-        assert!(log.iter().any(|e| e.nsid == nvme_rs::ns::FACTORY_ZNS_NSID && e.status_field == NvmeStatus::ZONE_INVALID_WRITE.field()));
+        assert!(log.iter().any(|e| e.nsid == common::ZNS_NSID && e.status_field == NvmeStatus::ZONE_INVALID_WRITE.field()));
     });
 }
 
 #[test]
 fn zones_alongside_normal_io() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     let hb = ssd.host_alloc(8 * PAGE_SIZE);
     run(&ssd, async {
         let io = async {
@@ -709,7 +709,7 @@ fn zones_alongside_normal_io() {
 fn zrwa_identify_and_descriptor_attribute() {
     let id = parse_zns_identify_namespace(&build_zns_identify_namespace());
     assert_eq!((id.numzrwa, id.zrwas, id.zrwafg), (ZNS_MAX_ZRWA as u32, ZNS_ZRWAS as u32, ZNS_ZRWAFG as u32));
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         assert_eq!(ssd.zns_zone(z(1)).await.unwrap().za & ZA_ZRWAV, 0);
         ssd.zns_open_zrwa(z(1)).await.unwrap();
@@ -722,7 +722,7 @@ fn zrwa_identify_and_descriptor_attribute() {
 
 #[test]
 fn zrwa_accepts_random_writes_and_overwrites_inside_the_window() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         ssd.zns_open_zrwa(z(2)).await.unwrap();
         ssd.zns_write(z(2) + 3, &blk(7, 1)).await.unwrap(); // not at the write pointer
@@ -741,7 +741,7 @@ fn zrwa_accepts_random_writes_and_overwrites_inside_the_window() {
 
 #[test]
 fn zrwa_explicit_flush_commits_to_the_flash() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         ssd.zns_open_zrwa(z(0)).await.unwrap();
         ssd.zns_write(z(0), &blk(3, 6)).await.unwrap();
@@ -758,7 +758,7 @@ fn zrwa_explicit_flush_commits_to_the_flash() {
 
 #[test]
 fn zrwa_implicit_flush_when_a_write_goes_past_the_window() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         ssd.zns_open_zrwa(z(0)).await.unwrap();
         ssd.zns_write(z(0), &blk(1, ZNS_ZRWAS as usize)).await.unwrap(); // fills the window exactly
@@ -773,7 +773,7 @@ fn zrwa_implicit_flush_when_a_write_goes_past_the_window() {
 
 #[test]
 fn zrwa_resources_are_limited_and_close_commits_what_was_written() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         for i in 0..ZNS_MAX_ZRWA as u64 {
             ssd.zns_open_zrwa(z(i)).await.unwrap();
@@ -800,7 +800,7 @@ fn zrwa_resources_are_limited_and_close_commits_what_was_written() {
 
 #[test]
 fn zrwa_a_power_cut_loses_only_the_window() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         ssd.zns_open_zrwa(z(1)).await.unwrap();
         ssd.zns_write(z(1), &blk(8, 4)).await.unwrap();
@@ -817,7 +817,7 @@ fn zrwa_a_power_cut_loses_only_the_window() {
 
 #[test]
 fn zrwa_a_zone_can_be_filled_through_the_window() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         ssd.zns_open_zrwa(z(0)).await.unwrap();
         for i in (0..ZNS_ZONE_CAP).step_by(ZNS_ZRWAFG as usize) {
@@ -845,7 +845,7 @@ fn changed_list(log: &[u8]) -> Vec<u64> {
 
 #[test]
 fn zone_descriptor_changed_notice_and_changed_zone_list() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         assert!(ssd.set_feature(FID_ASYNC_EVENT_CFG, AEC_ZONE_NOTICE).await.status.is_success());
         assert!(ssd.get_log_page(LID_CHANGED_ZONE_LIST, 4096, true).await.is_ok());
@@ -872,7 +872,7 @@ fn zone_descriptor_changed_notice_and_changed_zone_list() {
 
 #[test]
 fn no_zone_notice_unless_enabled_and_the_log_is_listed() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let p = ssd.admin_submit(AdminCmd { opcode: OP_ASYNC_EVENT_REQUEST, ..Default::default() }).unwrap();
         ssd.zns_inject_read_only(4).await;
@@ -887,7 +887,7 @@ fn no_zone_notice_unless_enabled_and_the_log_is_listed() {
 #[cfg(feature = "zns-die-map")]
 #[test]
 fn zones_stay_on_their_die() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         for zone in 0..4u64 {
             ssd.zns_write(z(zone), &blk(zone as u8 + 1, 6)).await.unwrap();

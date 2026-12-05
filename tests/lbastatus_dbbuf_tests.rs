@@ -21,7 +21,7 @@ async fn wr(ssd: &Ssd, lba: u64, n: u32) {
 
 #[test]
 fn a_fresh_drive_is_one_deallocated_run() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let s = ssd.get_lba_status(1, 0, 0, 64).await.unwrap();
         assert!(!s.more);
@@ -33,7 +33,7 @@ fn a_fresh_drive_is_one_deallocated_run() {
 
 #[test]
 fn written_blocks_are_mapped_runs_and_trim_deallocates_again() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         wr(&ssd, 10, 3).await;
         wr(&ssd, 20, 1).await;
@@ -50,7 +50,7 @@ fn written_blocks_are_mapped_runs_and_trim_deallocates_again() {
 
 #[test]
 fn the_buffer_limit_truncates_and_says_so() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         for l in [2u64, 4, 6, 8] {
             wr(&ssd, l, 1).await;
@@ -69,7 +69,7 @@ fn the_buffer_limit_truncates_and_says_so() {
 
 #[test]
 fn more_runs_than_one_page_holds() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         // every other LBA written: 600 runs of one block, 9.4 KiB of descriptors (one page holds 255 after the header)
         for l in (1..600u64).step_by(2) {
@@ -94,7 +94,7 @@ fn more_runs_than_one_page_holds() {
 
 #[test]
 fn bad_arguments() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let nsze = ssd.identify_namespace(1).await.unwrap().nsze;
         assert_eq!(ssd.get_lba_status(0, 0, 0, 64).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
@@ -113,7 +113,7 @@ fn bad_arguments() {
 
 #[test]
 fn oacs_advertises_both_commands_and_the_effects_log_lists_them() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let id = ssd.identify_controller().await.unwrap();
         assert_ne!(id.oacs & 0x100, 0, "Doorbell Buffer Config");
@@ -138,7 +138,7 @@ fn need_event_matches_the_driver_formula() {
 
 #[test]
 fn configuration_checks_and_without_it_nothing_is_counted() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         assert!(!ssd.dbbuf_stats().enabled);
         let (a, b) = (ssd.host_alloc(4096), ssd.host_alloc(4096));
@@ -155,7 +155,7 @@ fn configuration_checks_and_without_it_nothing_is_counted() {
 
 #[test]
 fn a_serial_host_rings_every_time_and_the_shadow_pages_follow_the_queues() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let (sh, ev) = (ssd.host_alloc(4096), ssd.host_alloc(4096));
         assert!(ssd.dbbuf_config(sh, ev).await.is_success());
@@ -178,7 +178,7 @@ fn a_serial_host_rings_every_time_and_the_shadow_pages_follow_the_queues() {
 
 #[test]
 fn a_burst_skips_doorbells_while_the_controller_is_behind() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let (sh, ev) = (ssd.host_alloc(4096), ssd.host_alloc(4096));
         assert!(ssd.dbbuf_config(sh, ev).await.is_success());
@@ -198,7 +198,7 @@ fn a_burst_skips_doorbells_while_the_controller_is_behind() {
 
 #[test]
 fn admin_commands_use_queue_zero_and_a_reset_turns_it_off() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let (sh, ev) = (ssd.host_alloc(4096), ssd.host_alloc(4096));
         assert!(ssd.dbbuf_config(sh, ev).await.is_success());
@@ -217,7 +217,7 @@ fn admin_commands_use_queue_zero_and_a_reset_turns_it_off() {
 
 #[test]
 fn software_progress_marker_reads_back_what_was_set() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         assert!(ssd.set_feature(0x80, 3).await.status.is_success());
         assert_eq!(ssd.get_feature(0x80).await.dw0, 3);
@@ -228,7 +228,7 @@ fn software_progress_marker_reads_back_what_was_set() {
 
 #[test]
 fn the_lba_status_log_lists_uncorrectable_ranges_and_clears_with_writes() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         assert!(ssd.supported_log_pages().await.unwrap().contains(&LID_LBA_STATUS));
         let l = ssd.lba_status_log(0, false).await.unwrap();
@@ -258,7 +258,7 @@ fn the_lba_status_log_lists_uncorrectable_ranges_and_clears_with_writes() {
 
 #[test]
 fn the_lba_status_log_is_per_namespace_and_namespace_relative() {
-    let ssd = Ssd::with_version(NvmeVersion::V2_0);
+    let ssd = common::with_kv_zns(Ssd::with_version(NvmeVersion::V2_0));
     run(&ssd, async {
         ssd.ns_delete(1).await.unwrap();
         for _ in 0..2 {
@@ -275,7 +275,7 @@ fn the_lba_status_log_is_per_namespace_and_namespace_relative() {
 
 #[test]
 fn a_write_uncorrectable_raises_the_alert_when_enabled_and_once_until_the_log_is_read() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         assert!(ssd.set_feature(FID_ASYNC_EVENT_CFG, AEC_LBA_STATUS_NOTICE).await.status.is_success());
         let aer = ssd.async_event_request().unwrap();
@@ -296,7 +296,7 @@ fn a_write_uncorrectable_raises_the_alert_when_enabled_and_once_until_the_log_is
 
 #[test]
 fn the_alert_is_off_unless_enabled() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let _aer = ssd.async_event_request().unwrap();
         assert_eq!(ssd.write_uncorrectable(5, 1).await, Status::Success);

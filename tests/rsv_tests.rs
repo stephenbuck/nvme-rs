@@ -663,7 +663,7 @@ fn report_reflects_the_generation_and_holder_flags() {
 #[test]
 fn the_key_value_namespace_takes_reservations() {
     use nvme_rs::kv::kv_cdw;
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         three_hosts(&ssd).await;
         let buf = ssd.host_alloc(PAGE_SIZE);
@@ -671,7 +671,7 @@ fn the_key_value_namespace_takes_reservations() {
         let kv = |q: u16, op: Op, len: u32| {
             let ssd = &ssd;
             async move {
-                match ssd.execute_cmd(q, op, nvme_rs::ns::FACTORY_KV_NSID, kv_cdw(b"key", len, 0), buf).await {
+                match ssd.execute_cmd(q, op, common::KV_NSID, kv_cdw(b"key", len, 0), buf).await {
                     Ok(c) => c.status,
                     Err(e) => panic!("{e:?}"),
                 }
@@ -679,8 +679,8 @@ fn the_key_value_namespace_takes_reservations() {
         };
         assert_eq!(kv(2, Op::KvStore, 8).await, Status::Success, "no reservation yet");
         assert_eq!(kv(2, Op::Flush, 0).await, Status::Success, "Flush on the key-value namespace");
-        assert_eq!(ssd.rsv_register(1, nvme_rs::ns::FACTORY_KV_NSID, 0, false, 0, 0, KA).await, Status::Success);
-        assert_eq!(ssd.rsv_acquire(1, nvme_rs::ns::FACTORY_KV_NSID, 0, RT_EA, false, KA, 0).await, Status::Success);
+        assert_eq!(ssd.rsv_register(1, common::KV_NSID, 0, false, 0, 0, KA).await, Status::Success);
+        assert_eq!(ssd.rsv_acquire(1, common::KV_NSID, 0, RT_EA, false, KA, 0).await, Status::Success);
         // the holder goes on; another host is refused the data commands, not Exist / List / Flush
         assert_eq!(kv(1, Op::KvStore, 8).await, Status::Success);
         assert_eq!(kv(1, Op::KvRetrieve, 8).await, Status::Success);
@@ -691,10 +691,10 @@ fn the_key_value_namespace_takes_reservations() {
         assert_eq!(kv(3, Op::KvList, 64).await, Status::Success);
         assert_eq!(kv(3, Op::Flush, 0).await, Status::Success);
         // released: everyone again
-        assert_eq!(ssd.rsv_release(1, nvme_rs::ns::FACTORY_KV_NSID, 0, RT_EA, false, KA).await, Status::Success);
+        assert_eq!(ssd.rsv_release(1, common::KV_NSID, 0, RT_EA, false, KA).await, Status::Success);
         assert_eq!(kv(3, Op::KvDelete, 0).await, Status::Success);
         // Identify Namespace (CSI 01h) byte 27: RESCAP
-        let id = ssd.identify_csi(nvme_rs::nvme::CNS_NVM_NAMESPACE, nvme_rs::ns::FACTORY_KV_NSID, nvme_rs::nvme::CSI_KV).await.unwrap();
+        let id = ssd.identify_csi(nvme_rs::nvme::CNS_NVM_NAMESPACE, common::KV_NSID, nvme_rs::nvme::CSI_KV).await.unwrap();
         assert_eq!(id[27], RESCAP_VALUE);
     });
 }

@@ -54,6 +54,7 @@ fn block_kv_and_zones_come_back_when_the_drive_is_reopened() {
         let ssd = open(&d);
         assert!(d.files().flash.exists() && d.files().otp.exists());
         on_files(&ssd, &d, async {
+            common::kv_zns(&ssd).await;
             let hb = ssd.host_alloc(2 * PAGE_SIZE);
             ssd.host_fill(hb, 2 * PAGE_SIZE, 0x5A);
             assert_eq!(ssd.write(10, 2, hb).await, Status::Success);
@@ -107,6 +108,7 @@ fn the_kv_store_lives_in_kv_and_the_zones_in_the_flash_image() {
         let ssd = open(&d);
         before = std::fs::read(&d.files().flash).unwrap();
         on_files(&ssd, &d, async {
+            common::kv_zns(&ssd).await;
             ssd.kv_store(b"key", &[0xC3u8; 4000]).await.unwrap();
             ssd.zns_write(0, &vec![0xD4u8; PAGE_SIZE]).await.unwrap();
         });
@@ -116,7 +118,7 @@ fn the_kv_store_lives_in_kv_and_the_zones_in_the_flash_image() {
     // the zone's data is in the image: as written, or (encryption) only as ciphertext, never in the clear
     let plain = after.windows(512).any(|w| w.iter().all(|&b| b == 0xD4));
     assert_eq!(plain, !cfg!(feature = "encryption") || cfg!(feature = "cipher-null"), "the zone's data in the image, in the clear: {plain}");
-    let db = std::fs::read(d.files().kv.join("ns4.g0.redb")).expect("the KV namespace's database is in kv/");
+    let db = std::fs::read(d.files().kv.join("ns4.g1.redb")).expect("the KV namespace's database is in kv/");
     assert!(db.windows(512).any(|w| w.iter().all(|&b| b == 0xC3)), "the key's value is in its database");
     assert!(!after.windows(512).any(|w| w.iter().all(|&b| b == 0xC3)), "and not in the image");
 }

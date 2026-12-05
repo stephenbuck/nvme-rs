@@ -8,9 +8,9 @@ All of these are on by default.  Turn them off with `default-features = false` a
 | `vendor` | vendor opcodes C0h-FFh / 80h-FFh, log pages, features, incl. the OTP / RoT admin commands (`src/cmdset/vendor/real.rs`) | **compiled out**: stand-in returns Invalid Opcode / Field / Log Page |
 | `cs-wasm` | the WebAssembly program type of Computational Storage (`docs/WASM.md`: the `wasmi` interpreter, a WASI subset); implies `cs` | the `wasmi` dependency is not built; Load Program of type F0h is Invalid Program Type; the Program Types log lists what is built |
 | `cs-ebpf` | the eBPF program type of Computational Storage; implies `cs` | the interpreter is **compiled out**; only the 4 built-in device programs exist and Load Program is Invalid Program Type; the Program Types log lists what is built |
-| `kv` | Key Value command set: NSID 4, FID 20h, `src/cmdset/kv/real.rs` | module replaced by a stub; the namespace, feature id and commands do not exist |
+| `kv` | Key Value command set: one namespace created with Namespace Management, FID 20h, `src/cmdset/kv/real.rs` | module replaced by a stub; the namespace, feature id and commands do not exist |
 | `cs` | Computational Storage: NSID 2 (Compute), NSID 3 (SLM), Load Program, Program Activation, Memory Range Set Management, program / range log pages, Execute Program (eBPF) | absent at run time (see below) |
-| `zns` | Zoned Namespace: NSID 5, Zone Append, Zone Management Send / Receive | absent at run time |
+| `zns` | Zoned Namespace: one namespace created with Namespace Management, Zone Append, Zone Management Send / Receive | absent at run time |
 | `zns-die-map` | Zone-to-die mapping for the zoned namespace (implies `zns`; in `full`, `enterprise`) | zone blocks stripe over the dies like any other write |
 | `tcg` | TCG Opal: Security Send / Receive, range locking on I/O | the commands are Invalid Opcode, I/O is never range locked, OACS bit 0 clear |
 | `mctp` | MCTP / NVMe-MI endpoint and the admin NVMe-MI Send / Receive tunnel | packets are dropped, the tunnel is Invalid Opcode, OACS bit 6 clear |

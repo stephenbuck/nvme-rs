@@ -2738,9 +2738,23 @@ impl Ssd {
     // ---- namespaces ----
 
     async fn sh_ns_manage(&self, a: &[&str], o: &mut ShellOut) {
-        let usage = "usage: ns | ns wp | ns create <blocks> [shared] [group N] | ns create <bytes> kv | ns delete <nsid> confirm | ns attach <nsid> | ns detach <nsid>\n";
+        let usage = "usage: ns | ns wp | ns create <blocks> [shared] [group N] | ns create <bytes> kv | ns create zns | ns delete <nsid> confirm | ns attach <nsid> | ns detach <nsid>\n";
         let id = a.get(1).and_then(|s| num(s));
         match (a[0], id) {
+            // the zoned namespace: always the whole zoned area
+            ("create", None) if a.get(1) == Some(&"zns") => {
+                let n = crate::zns::NSZE_BLOCKS;
+                let buf = self.admin_buf();
+                self.host_copy_in(buf, &crate::ns::build_ns_create_data(n, n));
+                let mut cmd = AdminCmd::ns_create(buf);
+                cmd.cdw11 = u32::from(CSI_ZNS) << 24;
+                let c = self.admin(cmd).await;
+                if c.status.is_success() {
+                    w!(o, "created zoned namespace {} ({n} blocks)\n", c.dw0);
+                } else {
+                    w!(o, "create failed: {}\n", c.status);
+                }
+            }
             ("create", Some(blocks)) if blocks > 0 => self.sh_ns_create_opts(blocks, &a[2..], o).await,
             ("delete", Some(n)) if a.get(2) == Some(&"confirm") => match self.ns_delete(n as u32).await {
                 Ok(()) => w!(o, "deleted namespace {n}\n"),
@@ -3281,9 +3295,9 @@ impl Ssd {
                 "shared" => shared = true,
                 "group" => match it.next().and_then(|s| num(s)) {
                     Some(g) => group = g as u32,
-                    None => return o.push_str("usage: ns create <blocks> [shared] [group N] | ns create <bytes> kv\n"),
+                    None => return o.push_str("usage: ns create <blocks> [shared] [group N] | ns create <bytes> kv | ns create zns\n"),
                 },
-                _ => return o.push_str("usage: ns create <blocks> [shared] [group N] | ns create <bytes> kv\n"),
+                _ => return o.push_str("usage: ns create <blocks> [shared] [group N] | ns create <bytes> kv | ns create zns\n"),
             }
         }
         let mut d = crate::ns::build_ns_create_data(blocks, blocks);

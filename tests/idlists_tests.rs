@@ -51,7 +51,7 @@ fn ctratt_advertises_the_granularity_and_uuid_lists() {
 #[test]
 fn namespace_granularity_list() {
     for v in NvmeVersion::ALL {
-        let ssd = Ssd::with_version(v);
+        let ssd = common::with_kv_zns(Ssd::with_version(v));
         run(&ssd, async {
             // the page is zero filled apart from the descriptor (the helper pre-fills with 0xAA)
             let b = id(&ssd, CNS_NS_GRANULARITY, 0, 0).await.unwrap();
@@ -67,7 +67,7 @@ fn namespace_granularity_list() {
 #[test]
 fn uuid_list() {
     for v in NvmeVersion::ALL {
-        let ssd = Ssd::with_version(v);
+        let ssd = common::with_kv_zns(Ssd::with_version(v));
         run(&ssd, async {
             let b = id(&ssd, CNS_UUID_LIST, 0, 0).await.unwrap();
             for (i, u) in UUIDS.iter().enumerate() {
@@ -83,7 +83,7 @@ fn uuid_list() {
 #[test]
 fn domain_and_endurance_group_lists_exist_from_2_0() {
     for v in NvmeVersion::ALL {
-        let ssd = Ssd::with_version(v);
+        let ssd = common::with_kv_zns(Ssd::with_version(v));
         run(&ssd, async {
             if v < NvmeVersion::V2_0 {
                 for cns in [CNS_DOMAIN_LIST, CNS_ENDURANCE_GROUP_LIST, CNS_ALLOC_NS_LIST_CS, CNS_ALLOC_NS_CS, CNS_IO_CMD_SET] {
@@ -120,7 +120,7 @@ fn domain_and_endurance_group_lists_exist_from_2_0() {
 
 #[test]
 fn allocated_namespace_lists_per_command_set() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         ssd.ns_delete(1).await.unwrap();
         let a = ssd.ns_create(100).await.unwrap();
@@ -160,7 +160,7 @@ fn allocated_namespace_lists_per_command_set() {
 
 #[test]
 fn allocated_namespace_structure_per_command_set() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         ssd.ns_delete(1).await.unwrap();
         let a = ssd.ns_create(100).await.unwrap(); // allocated, not attached
@@ -199,7 +199,7 @@ fn allocated_namespace_structure_per_command_set() {
 
 #[test]
 fn io_command_set_data_structure() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let b = id(&ssd, CNS_IO_CMD_SET, 0, 0).await.unwrap();
         let v0 = u64_at(&b, 0);

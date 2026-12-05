@@ -171,7 +171,7 @@ pub fn build_kv_identify_namespace(nuse: u64) -> Vec<u8> {
 
 /// build_kv_identify_namespace into `out` (zero filled, at least 4096 bytes): the factory namespace.
 pub fn write_kv_identify_namespace(nuse: u64, out: &mut [u8]) {
-    write_kv_identify_namespace_of(crate::ns::FACTORY_KV_NSID, KV_CAPACITY, 0, nuse, out);
+    write_kv_identify_namespace_of(crate::nvme::NS_DYN_FIRST, KV_CAPACITY, 0, nuse, out);
 }
 
 /// Identify Namespace (CSI 01h) of KV namespace `nsid` of `cap` bytes, generation `gen`, into `out` (zero filled, at least 4096 bytes).

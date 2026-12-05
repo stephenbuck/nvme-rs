@@ -69,7 +69,7 @@ async fn col(ssd: &Ssd, s: &TcgSession, n: usize, c: u64) -> V {
 
 #[test]
 fn rows_start_on_their_default_namespaces_and_discovery_advertises_cnl() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let l = ssd.opal_discovery().await.unwrap();
         assert!(l.features.contains(&0x0403));
@@ -84,7 +84,7 @@ fn rows_start_on_their_default_namespaces_and_discovery_advertises_cnl() {
 
 #[test]
 fn namespaces_lock_independently_and_lbas_are_namespace_relative() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         two_namespaces(&ssd).await;
         for ns in [6, 7] {
@@ -112,7 +112,7 @@ fn namespaces_lock_independently_and_lbas_are_namespace_relative() {
 
 #[test]
 fn a_range_of_one_namespace_can_overlap_a_range_of_another_but_not_its_own() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         two_namespaces(&ssd).await;
         let s = activate(&ssd).await;
@@ -129,7 +129,7 @@ fn a_range_of_one_namespace_can_overlap_a_range_of_another_but_not_its_own() {
 
 #[test]
 fn binding_rules() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         two_namespaces(&ssd).await;
         let s = activate(&ssd).await;
@@ -167,7 +167,7 @@ fn binding_rules() {
 
 #[test]
 fn deleting_a_namespace_clears_its_rows_and_a_new_one_starts_unlocked() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         two_namespaces(&ssd).await;
         put(&ssd, 6, 5, 0x11).await;
@@ -203,7 +203,7 @@ fn deleting_a_namespace_clears_its_rows_and_a_new_one_starts_unlocked() {
 
 #[test]
 fn genkey_erases_only_the_blocks_of_its_namespace() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         two_namespaces(&ssd).await;
         for ns in [6, 7] {
@@ -232,7 +232,7 @@ fn genkey_erases_only_the_blocks_of_its_namespace() {
 
 #[test]
 fn reverting_the_locking_sp_erases_every_namespace_and_unbinds_the_rows() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         two_namespaces(&ssd).await;
         for ns in [6, 7] {
@@ -251,7 +251,7 @@ fn reverting_the_locking_sp_erases_every_namespace_and_unbinds_the_rows() {
 
 #[test]
 fn locks_on_reset_hold_for_every_namespace_after_a_power_cycle() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         two_namespaces(&ssd).await;
         put(&ssd, 6, 5, 0x66).await;
@@ -276,7 +276,7 @@ fn locks_on_reset_hold_for_every_namespace_after_a_power_cycle() {
 
 #[test]
 fn namespaces_without_locking_rows_are_never_locked() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let s = activate(&ssd).await;
         ssd.opal_set(&s, uid_range(0), &[(5, V::Int(1)), (6, V::Int(1)), (7, V::Int(1)), (8, V::Int(1))]).await.unwrap();
@@ -290,7 +290,7 @@ fn namespaces_without_locking_rows_are_never_locked() {
 /// namespace has one; the other namespaces are not held up by it, and read locks alone do not bar either.
 #[test]
 fn a_cross_namespace_copy_needs_its_source_range_read_unlocked() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     let desc = ssd.host_alloc(4096);
     run(&ssd, async {
         ssd.hbs_enable_copy_formats().await.unwrap(); // cross-namespace Copy formats need CDFE
@@ -312,7 +312,7 @@ fn a_cross_namespace_copy_needs_its_source_range_read_unlocked() {
 
 #[test]
 fn format_and_sanitize_respect_the_locks() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         two_namespaces(&ssd).await;
         for ns in [6, 7] {
@@ -358,7 +358,7 @@ fn format_and_sanitize_respect_the_locks() {
 #[cfg(all(feature = "cs", feature = "kv", feature = "zns"))]
 #[test]
 fn the_other_command_sets_namespaces_have_locking_rows() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let s = activate(&ssd).await;
         let denied = NvmeStatus::ACCESS_DENIED;

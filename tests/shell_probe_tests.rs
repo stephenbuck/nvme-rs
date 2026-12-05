@@ -4,6 +4,7 @@
 
 use nvme_rs::heapstat::Counting;
 use nvme_rs::{sim, Ssd};
+mod common;
 
 #[global_allocator]
 static A: Counting<std::alloc::System> = Counting(std::alloc::System);
@@ -74,7 +75,7 @@ fn diff_compares_two_snapshots() {
 #[cfg(feature = "zns")]
 #[test]
 fn zones_changed_and_die() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         assert!(ssd.shell_exec("zones changed").await.contains("nothing to report"));
         ssd.shell_exec("inject zone 3 ro").await;

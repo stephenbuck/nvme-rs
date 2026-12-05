@@ -108,8 +108,10 @@ blocks are also deallocated (reads return zeros).  Level 0 reports media encrypt
 Locking rows are bound to namespaces, so each namespace locks independently.  This follows the crate's reading of CNL **from memory,
 unchecked against the specification**; the table layout and the feature descriptor are not verified.
 
-* **Rows** (`opal::ROWS` = 24): 0 = NS 1 global range; 1..=8 = ranges (default NS 1); 9..=11 = the global ranges of NSIDs 6..8; 12..=19
-  = spare rows, not bound; 20..=23 = the global ranges of NSIDs 2..=5 (compute, SLM, KV, ZNS; no ranges can be set on them: the row locks the whole namespace).  Column 0x0E is the row's namespace (NSID), 0x0F "Global" (read-only; set for the global rows).
+* **Rows** (`opal::ROWS` = 32): 0 = NS 1 global range; 1..=8 = ranges (default NS 1); 9..=21 = the global ranges of the pool NSIDs
+  4..=16; 22..=29 = spare rows, not bound; 30..=31 = the global ranges of NSIDs 2 and 3 (compute, SLM).  A namespace without LBAs
+  (compute, SLM, and the key-value and zoned namespaces at whatever pool NSID they have) takes no ranges: its global row locks the whole
+  namespace.  Column 0x0E is the row's namespace (NSID), 0x0F "Global" (read-only; set for the global rows).
 * **Rebinding** a row (setting column 0x0E) needs Admin1, a non-global row and an existing namespace (or 0 to unbind).  It resets
   the row (no range, no locks) and bumps the row's key generation.
 * **Checks** use the NSID of the command; LBAs are relative to the namespace.  A namespace with no rows (an unattached or unmade one)
@@ -123,7 +125,7 @@ unchecked against the specification**; the table layout and the feature descript
 
 Tests: `tests/opal_cnl_tests.rs` (`format_and_sanitize_respect_the_locks`).  Trim and Copy keep the conservative "any enabled range" check (see Enforcement), which with CNL is evaluated for the command's namespace only if rows exist for it.
 
-## Other command sets' namespaces (rows 20..=23)
+## Other command sets' namespaces (rows 30–31, and the pool rows of the KV and zoned NSIDs)
 A read lock denies Read/Compare/Verify, Memory Read, KV Retrieve/Exist/List and Zone Receive on the namespace; a write lock denies Write, Write Zeroes, Trim, Memory Write/Fill, KV Store/Delete, Zone Append and Zone Send; Memory Copy and Copy need both.  Execute needs the compute **and** the SLM namespace open (programs read and write the SLM).  Checked before dispatch, so the command returns Access Denied (SCT 0, SC 86h) without running.  GenKey on such a row erases the namespace (compute: downloaded programs; SLM: zero fill; KV: all keys; ZNS: all zones reset); Revert erases all four.  From memory, unchecked: the TCG text does not define locking rows for these command sets, so this is the crate's own extension.  Test: `the_other_command_sets_namespaces_have_locking_rows`.
 
 ## Transactions

@@ -4,12 +4,13 @@ Implemented from **NVM Express Key Value Command Set Specification 1.0e**
 (<https://nvmexpress.org/wp-content/uploads/NVM-Express-Key-Value-Command-Set-Specification-1.0e-2024.07.01-Ratified.pdf>).
 Code: `src/cmdset/kv/real.rs` (the commands), `backend.rs` (the backend trait and the compile-time choice), `client.rs` (backends over a
 `KvClient`, and the stub), `redb.rs` (the redb clients), `nand.rs` (the log on the drive's flash); tests: `tests/kv_tests.rs`, `tests/kv_persist_tests.rs`, `tests/kv_stub_tests.rs`.  Present from NVMe 2.0 on;
-with `NvmeVersion::V1_4` NSID 4 does not exist and KV opcodes are Invalid Opcode.
+with `NvmeVersion::V1_4` there is no key-value namespace and KV opcodes are Invalid Opcode.
 
 ## What exists
-NSID 4, CSI 01h; Identify Namespace (CNS 05h/CSI 01h) with one KV format
+One key-value namespace at most, CSI 01h, at the NSID Namespace Management gave it (none on a new drive); Identify Namespace (CNS 05h/CSI 01h) with one KV format
 (max key length, max value length and max keys = the backend's `KV_LIMITS`, see below), NSZE = the capacity in bytes of keys + values
-(`KV_CAPACITY`, 1 MiB, for the factory namespace), NUSE = bytes in use, NOVG = 4 KiB, NGUID `SSDEMU-NS4` (`SSDEMU-4.<gen>` once re-created).
+as created (`KV_CAPACITY`, 1 MiB, is what the tests and `nvmf-server` use), NUSE = bytes in use, NOVG = 4 KiB, NGUID
+`SSDEMU-<nsid>.<gen>` (a new one for each create).
 
 ## Backends
 The keys and values are kept by one backend, chosen at compile time (`cmdset/kv/backend.rs`; the shell's `kv` and `ns` name it):
@@ -31,7 +32,7 @@ redb-file); with none, the stub.  The redb backend and the stub are both `Client
 store is connected by implementing `KvClient` for it (`open` / `destroy` name the namespace: NSID and generation).
 
 **One redb database per namespace.**  Each key-value namespace (NSID and generation) has its own database, `ns<nsid>.g<gen>`
-(`ns4.g0` for the factory namespace), holding two tables: the keys -> values (named like the database) and `cfg` (EDNEK).  Deleting the
+(`ns4.g1` for the first one created on a new drive), holding two tables: the keys -> values (named like the database) and `cfg` (EDNEK).  Deleting the
 namespace closes and removes its database; creating it again makes a new, empty one; Format NVM / Sanitize empty its key table.  The
 file backend holds only the open namespace's file open.  Each Store / Delete is one redb write transaction, committed before the command
 completes.  redb is built `no_std` (its `std` feature off) unless our `std` is on: it then needs `panic = "abort"`, which host tests
@@ -51,7 +52,8 @@ namespace's generation are never read back.  Limits: keys of 1-16 bytes, values 
 shell's `kv` shows the ring and what the last mount found.  Tests: `tests/kv_persist_tests.rs` (the cut sweeps count flash operations).
 
 ## Standalone key-value server
-`nvmf-server` serves the whole drive over NVMe/TCP, NSID 4 included, with the shell on a telnet console:
+`nvmf-server` serves the whole drive over NVMe/TCP with the shell on a telnet console.  It creates a key-value namespace
+(`KV_CAPACITY`) when the drive has none and prints its NSID:
 
 | Recipe | What |
 |---|---|
@@ -64,12 +66,13 @@ shell's `kv` shows the ring and what the last mount found.  Tests: `tests/kv_per
 The server prints its backend at start.  The console has no authentication: keep it on loopback.
 
 ## Namespace Management
-There is one key-value namespace, NSID 4, and Namespace Management can delete it (on its own, or with NSID FFFFFFFFh) and create it
-again: Create with CSI 01h in CDW11, NSZE of the create data = the capacity in bytes of keys + values (NCAP 0 or equal, FLBAS / DPS /
+A new drive has no key-value namespace.  Namespace Management creates one (at most one) at the lowest free NSID (1, or the pool
+4..=16) and deletes it (on its own, or with NSID FFFFFFFFh): Create with CSI 01h in CDW11, NSZE of the create data = the capacity in bytes of keys + values (NCAP 0 or equal, FLBAS / DPS /
 NMIC 0), at most `KV_CAPACITY_MAX` (64 MiB; else NS Insufficient Capacity).  It takes no LBAs (the backend holds the data) and is
 active as soon as it exists (no Namespace Attachment).  Create while it exists is NS ID Unavailable.  A new namespace starts empty with
-EDNEK 0 (each creation is a new generation: a new redb database).  Its capacity and generation are in the namespace table, which NOR
-keeps; a table record without them is read as the factory namespace.  Shell: `ns create <bytes> kv`.
+EDNEK 0 (each creation is a new generation: a new redb database).  Its NSID, capacity and generation are in the namespace table, which
+NOR keeps; a table record of an older format is not read (the drive starts from the factory table).  Shell: `ns create <bytes> kv`.
+With the `kv-stub` backend the create succeeds and the namespace answers Namespace Not Ready.
 
 | Command | Opcode | Behaviour |
 |---|---|---|
@@ -80,7 +83,7 @@ keeps; a table record without them is read as the factory namespace.  Shell: `ns
 | Exist | 14h | success / 87h, no data |
 
 Key = CDW2 (bytes 0-3), CDW3 (4-7), CDW14 (8-11), CDW15 (12-15), little endian; KL = CDW11[7:0].
-Keys of different length are different keys.  Feature **20h** (Key Value Configuration, NSID 4): bit 0 EDNEK,
+Keys of different length are different keys.  Feature **20h** (Key Value Configuration, the key-value NSID): bit 0 EDNEK,
 persistent across power cycles.  Status codes (SCT 0): 81h Capacity Exceeded, 85h Invalid Value Size,
 86h Invalid Key Size, 87h Key Does Not Exist, 89h Key Exists, 0Bh invalid namespace, 02h invalid field
 (KL > 16, reserved bits).  Commands Supported and Effects for CSI 01h lists the five opcodes.
@@ -88,7 +91,7 @@ persistent across power cycles.  Status codes (SCT 0): 81h Capacity Exceeded, 85
 ## Persistence
 Whether keys survive a power cycle is the backend's: the redb file does (the `Ssd` hands the directory to the next one, which reopens
 the generation's database; the EDNEK setting is kept in it), the NAND log does (it is replayed from the flash), RAM does not.  The store is opened by a firmware task when the controller
-starts and again, as a no-op, before any KV command; `Ssd::kv_mounted()` tells whether it has been.  Format NVM of NSID 4 or
+starts and again, as a no-op, before any KV command; `Ssd::kv_mounted()` tells whether it has been.  Format NVM of the key-value NSID or
 FFFFFFFFh and Sanitize delete every key (Format of NSID 1 does not touch them); Sanitize refuses KV commands while it runs.
 
 No time is modelled: a command completes when the backend has done its work (a Store or Delete is durable by then).  None of the
@@ -101,7 +104,7 @@ backend's work goes through the FTL.  `KV_CAPACITY` shrinks for `size-psram` (25
 4. 81h-89h are generic status values (SCT 0): KV 1.0e 3.1.2, "No command specific status values are defined".
 5. Key bytes beyond KL are ignored.  Format 0 only; compression not supported.
 
-Flush (00h) on NSID 4 succeeds at once: every Store and Delete is durable when it completes.  Reservations (feature `rsv`) work on NSID 4
+Flush (00h) on the key-value namespace succeeds at once: every Store and Delete is durable when it completes.  Reservations (feature `rsv`) work on the key-value namespace
 as on the NVM namespaces: Register / Report / Acquire / Release, Reservation Conflict (83h) on Store, Delete and Retrieve (not Exist or
 List), RESCAP in Identify byte 27.  The KV Identify Controller (CNS 06h, CSI 01h) reports VER 1.0.0 (`KV_SPEC_VERSION`, KV 1.3 Figure 44).  A Set Features of FID 20h is a Set Feature event in the Persistent Event Log (feature `pel`).
 

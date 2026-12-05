@@ -106,7 +106,7 @@ Sanitize In Progress while a sanitize runs.
 
 ## 6. Assumptions I made (the specifications leave them open or I could not confirm them)
 
-1. NSIDs 2 and 3 and their fixed roles; NN = 4 (2.0+, NSID 4 is the Key Value namespace).  CP logs accept NSID 2
+1. NSIDs 2 and 3 and their fixed roles (2.0+; NN = 16, NSIDs 4..=16 are the Namespace Management pool).  CP logs accept NSID 2
    or 0 / FFFFFFFFh and reject others.
 2. The *number* of programs, limits, granularity and the four device-defined
    programs are this emulator's own choices (the specification only defines the

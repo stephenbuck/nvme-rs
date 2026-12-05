@@ -188,7 +188,7 @@ fn identify_controller() {
 
 #[test]
 fn identify_namespace_and_list() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     let hb = ssd.host_alloc(8 * PAGE_SIZE);
     run(&ssd, async {
         let ns = ssd.identify_namespace(NSID).await.unwrap();
@@ -1110,7 +1110,7 @@ fn version_register_values() {
 #[test]
 fn every_version_boots_and_works() {
     for v in NvmeVersion::ALL {
-        let ssd = fresh(v);
+        let ssd = common::with_kv_zns(fresh(v));
         assert_eq!(ssd.nvme_version(), v);
         let hb = ssd.host_alloc(8 * PAGE_SIZE);
         run(&ssd, async {
@@ -1295,7 +1295,7 @@ fn version_survives_power_cycle() {
 
 #[test]
 fn feature_effects_log_lists_what_get_features_accepts() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let fx = ssd.feature_effects().await.unwrap();
         let fids: Vec<u8> = fx.iter().map(|e| e.0).collect();
@@ -1313,7 +1313,7 @@ fn feature_effects_log_lists_what_get_features_accepts() {
         for fid in 0..=255u8 {
             let mut cmd = AdminCmd::get_features(fid, 0);
             if fid == FID_KV_CONFIG {
-                cmd.nsid = nvme_rs::ns::FACTORY_KV_NSID;
+                cmd.nsid = common::KV_NSID;
             }
             if fid == 0x83 || fid == 0x84 {
                 cmd.nsid = NSID; // Reservation Persistence and Write Protection are per namespace

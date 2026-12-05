@@ -60,7 +60,7 @@ async fn dump(ssd: &Ssd) -> BTreeMap<Vec<u8>, Vec<u8>> {
 /// controller's.
 #[test]
 fn keys_survive_a_controller_reset() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         ssd.kv_store(b"alpha", b"1").await.unwrap();
         ssd.kv_store(b"beta", &val(5, 9000)).await.unwrap();
@@ -85,7 +85,7 @@ fn keys_survive_a_controller_reset() {
 
 #[test]
 fn setting_and_keys_come_back_after_a_power_cycle() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         ssd.kv_store(b"alpha", b"1").await.unwrap();
         ssd.kv_store(b"beta", &val(5, 9000)).await.unwrap(); // more than a page
@@ -110,7 +110,7 @@ fn setting_and_keys_come_back_after_a_power_cycle() {
 
 #[test]
 fn a_random_workload_survives_every_power_cycle() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     let mut rng = Rng(7);
     let mut model: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
     let mut ssd = ssd;
@@ -148,7 +148,7 @@ fn a_random_workload_survives_every_power_cycle() {
 
 #[test]
 fn format_of_the_kv_namespace_is_permanent_and_format_nvm_leaves_the_keys() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     let hb = ssd.host_alloc(PAGE_SIZE);
     run(&ssd, async {
         ssd.kv_store(b"a", &val(1, 5000)).await.unwrap();
@@ -162,7 +162,7 @@ fn format_of_the_kv_namespace_is_permanent_and_format_nvm_leaves_the_keys() {
     let ssd = ssd.power_cycle();
     run(&ssd, async {
         assert_eq!(ssd.kv_retrieve(b"a").await.unwrap(), val(1, 5000), "after Format NVM and a power cycle");
-        assert_eq!(ssd.kv_format(nvme_rs::ns::FACTORY_KV_NSID).await, NvmeStatus::SUCCESS);
+        assert_eq!(ssd.kv_format(common::KV_NSID).await, NvmeStatus::SUCCESS);
         assert!(ssd.kv_list(b"").await.unwrap().is_empty());
         ssd.kv_store(b"c", b"3").await.unwrap();
     });
@@ -196,7 +196,7 @@ fn a_power_cut_during_a_store_never_leaves_half_a_record() {
     let (mut saw_old, mut saw_new) = (false, false);
     let mut k = 0;
     loop {
-        let ssd = Ssd::new();
+        let ssd = common::with_kv_zns(Ssd::new());
         let big = val(99, 10 * PAGE_SIZE + 123);
         let finished = run(&ssd, async {
             ssd.kv_store(b"base", &val(1, 6000)).await.unwrap();
@@ -254,7 +254,7 @@ mod nand {
     /// back after each power cycle, and a mount replays no more than the ring holds.
     #[test]
     fn the_nand_log_is_compacted_and_stays_within_its_ring() {
-        let mut ssd = Ssd::new();
+        let mut ssd = common::with_kv_zns(Ssd::new());
         let mut model: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
         let mut max_in_use = 0;
         let mut written = 0usize;
@@ -294,7 +294,7 @@ mod nand {
     /// finished before the cut, whether the mount saw an aborted snapshot, whether the new key is there, and the Store's flash operations.
     fn compaction_with_cut(cut: Option<u32>) -> (bool, bool, bool, u64) {
         let need = |bytes: usize| bytes.div_ceil(KV_LOG_PAYLOAD) + 1;
-        let ssd = Ssd::new();
+        let ssd = common::with_kv_zns(Ssd::new());
         let mut model: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
         let last = val(4242, 20_000);
         let (finished, ops) = run(&ssd, async {
@@ -372,7 +372,7 @@ mod nand {
     /// a power cycle exactly the Stores that succeeded are there (the failed records left nothing a mount would apply).
     #[test]
     fn running_out_of_flash_fails_the_store_but_not_the_log() {
-        let mut ssd = Ssd::new();
+        let mut ssd = common::with_kv_zns(Ssd::new());
         ssd.ftl.borrow_mut().set_endurance(3);
         let hb = ssd.host_alloc(PAGE_SIZE);
         let mut model: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
@@ -419,7 +419,7 @@ mod nand {
     fn out_of_flash_at_every_page_rolls_the_record_back() {
         let big = 3 * KV_LOG_PAYLOAD + 100; // four pages of log
         for n in 0..6u32 {
-            let mut ssd = Ssd::new();
+            let mut ssd = common::with_kv_zns(Ssd::new());
             let mut model: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
             run(&ssd, async {
                 for i in 0..3u64 {
@@ -452,7 +452,7 @@ mod nand {
     /// Stores that run out of flash at random points, across several compactions of the ring, with successful Stores in between.
     #[test]
     fn out_of_flash_across_compactions() {
-        let mut ssd = Ssd::new();
+        let mut ssd = common::with_kv_zns(Ssd::new());
         let mut model: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
         let (mut failed, mut ok) = (0, 0);
         run(&ssd, async {

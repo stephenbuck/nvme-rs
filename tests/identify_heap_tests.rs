@@ -10,6 +10,8 @@ use nvme_rs::ns::{ns_name, NS_SLOTS};
 use nvme_rs::nvme::*;
 use nvme_rs::{sim, AdminCmd, Ssd};
 
+mod common;
+
 thread_local! {
     static COUNT: Cell<u64> = const { Cell::new(0) };
     static ON: Cell<bool> = const { Cell::new(false) };
@@ -421,6 +423,7 @@ fn io_workload_stays_off_the_heap() {
 fn nvm_allocs(op: nvme_rs::Op, nsid: u32, lba: u64, n: u32, cdw: [u32; 16], payload: &[u8]) -> (String, u64) {
     let ssd = Ssd::new();
     sim::run(ssd.drive(async {
+        common::kv_zns(&ssd).await;
         let buf = ssd.host_alloc(64 * 4096);
         ssd.host_copy_in(buf, payload);
         let _ = ssd.write(0, 16, buf).await; // something on the media for Compare / Verify / Copy to read
@@ -453,7 +456,7 @@ fn nvm_commands_stay_off_the_heap() {
         ("write uncorrectable", Op::WriteUncorrectable, 1, 20, 2, [0; 16], page.clone()),
         ("compare", Op::Compare, 1, 0, 8, [0; 16], vec![0u8; 16 * 4096]),
         ("copy", Op::Copy, 1, 32, 0, one, copy),
-        ("zns read", Op::Read, nvme_rs::ns::FACTORY_ZNS_NSID, 0, 1, [0; 16], page.clone()),
+        ("zns read", Op::Read, common::ZNS_NSID, 0, 1, [0; 16], page.clone()),
     ];
     let mut bad = Vec::new();
     for (name, op, nsid, lba, n, cdw, payload) in &cases {
@@ -488,6 +491,7 @@ fn command_sets_stay_off_the_heap() {
         let val = vec![7u8; 512];
         let blk = vec![3u8; 4096];
         let buf = ssd.host_alloc(64 * 4096);
+        common::kv_zns(&ssd).await;
         let _ = ssd.kv_store(key, &val).await; // buffers set up
         let _ = ssd.kv_retrieve(key).await;
         m!("kv store (inserting)", ssd.kv_store(key, &val));
@@ -760,12 +764,6 @@ fn namespace_processing_stays_off_the_heap() {
             }};
         }
         let _ = ssd.set_feature(FID_ASYNC_EVENT_CFG, 0xFFFF).await;
-        // the key-value namespace's store is the backend's (redb allocates): out of the way first, so "delete every namespace" measures the table
-        #[cfg(feature = "kv")]
-        let _ = ssd.ns_delete(nvme_rs::ns::FACTORY_KV_NSID).await;
-        // and the zoned one: it holds a pool NSID the table needs
-        #[cfg(feature = "zns")]
-        let _ = ssd.ns_delete(nvme_rs::ns::FACTORY_ZNS_NSID).await;
         let r = m!("delete the default namespace", ssd.ns_delete(1));
         assert!(r.is_ok(), "{r:?}");
         let mut ids = Vec::new();

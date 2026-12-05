@@ -111,10 +111,6 @@ impl NsKind {
     }
 }
 
-/// Where the factory puts the key-value and zoned namespaces (the first pool NSIDs).
-pub const FACTORY_KV_NSID: u32 = 4;
-pub const FACTORY_ZNS_NSID: u32 = 5;
-
 /// NGUID text of a namespace (stand-in for a real unique identifier): at most 28 bytes, on the stack.
 #[derive(Clone, Copy, Debug)]
 pub struct NsName {
@@ -292,8 +288,6 @@ impl NsState {
     pub fn new() -> Self {
         let mut t = NsTable::empty();
         t.put(NsEntry { nsid: NSID, base: 0, nsze: LOGICAL_BLOCKS as u64, ncap: LOGICAL_BLOCKS as u64, attached: true, extra: 0, shared: false, gen: 0 });
-        t.kv = cfg!(feature = "kv").then_some(KvExt { nsid: FACTORY_KV_NSID, cap: KV_CAPACITY });
-        t.zns = cfg!(feature = "zns").then_some(FACTORY_ZNS_NSID);
         NsState { t: RefCell::new(t), gens: RefCell::new([0; NS_SLOTS]) }
     }
     pub fn get(&self, nsid: u32) -> Option<NsEntry> {
@@ -922,8 +916,8 @@ impl Ssd {
         };
         self.ns.gens.borrow_mut()[gen_idx(nsid)] += 1;
         self.ns.t.borrow_mut().kv = Some(KvExt { nsid, cap: nsze });
-        // an empty store
-        if let Err(s) = self.kv_start().await {
+        // an empty store; one that is not connected (kv-stub: Not Ready) leaves a namespace whose commands answer Not Ready
+        if let Err(s) = self.kv_start().await.or_else(|s| if s == NvmeStatus::NAMESPACE_NOT_READY { Ok(()) } else { Err(s) }) {
             self.ns.t.borrow_mut().kv = None;
             return (s, 0);
         }
@@ -1191,6 +1185,13 @@ impl Ssd {
         d[26] = lbaf;
         d[29] = pit | u8::from(pi_last) << 3;
         self.ns_create_raw(&d, CSI_NVM).await
+    }
+
+    #[cfg(feature = "host")]
+    /// Create the zoned namespace (the whole zoned area).  Returns its NSID.
+    pub async fn ns_create_zns(&self) -> Result<u32, NvmeStatus> {
+        let n = crate::zns::NSZE_BLOCKS;
+        self.ns_create_raw(&build_ns_create_data(n, n), CSI_ZNS).await
     }
 
     #[cfg(feature = "host")]

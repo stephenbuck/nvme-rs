@@ -135,7 +135,7 @@ fn bad_enable_values_set_the_fatal_status() {
 
 #[test]
 fn css_zero_hides_the_other_command_sets_from_2_0() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![1, 2, 3, 4, 5], "every command set with CSS = 6");
         ssd.ctrl_disable().await.unwrap();
@@ -149,7 +149,8 @@ fn css_zero_hides_the_other_command_sets_from_2_0() {
             embassy_time::Timer::after_millis(1).await;
         }
         assert!(ssd.identify_namespace(1).await.is_ok());
-        assert!(ssd.identify_namespace(4).await.is_err(), "KV namespace is not active with CSS = 0");
+        // the KV namespace's pool NSID is not active: an error, or the zero-filled structure of an inactive NSID
+        assert!(ssd.identify_namespace(4).await.map_or(true, |n| n.nsze == 0), "KV namespace is not active with CSS = 0");
         assert!(ssd.identify_namespace(2).await.is_err());
         let list = ssd.identify_ns_list(0).await.unwrap();
         assert_eq!(list, vec![1]);

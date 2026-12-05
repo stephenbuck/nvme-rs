@@ -1,6 +1,6 @@
 # Zoned Namespace Command Set (CSI 02h)
 
-NVMe 2.0 and later only (in 1.4 NSID 5 does not exist: Read/Write → Invalid Namespace, zone opcodes → Invalid Opcode).
+NVMe 2.0 and later only (in 1.4 there is no zoned namespace: zone opcodes → Invalid Opcode).
 Reference: NVMe Zoned Namespace Command Set Specification 1.2
 <https://nvmexpress.org/wp-content/uploads/NVM-Express-Zoned-Namespace-Command-Set-Specification-Revision-1.2-2024.08.05-Ratified.pdf>
 
@@ -10,7 +10,9 @@ offsets were cross-checked against my memory of the Linux kernel's layout rather
 `build_zone_report` / `build_zns_identify_*` against the spec before relying on them.
 
 ## Namespace
-NSID 5, CSI 02h, 16 zones x 64 blocks, zone capacity 56 (so the capacity is smaller than the size), all zones
+One zoned namespace at most, CSI 02h.  A new drive has none: Namespace Management creates it (CSI 02h in CDW11, NSZE = the whole
+zoned area, `zns::NSZE_BLOCKS`, NCAP 0 or equal, FLBAS / DPS / NMIC 0) at the lowest free NSID, active at once, and deletes it;
+host `ns_create_zns()`, shell `ns create zns`.  16 zones x 64 blocks, zone capacity 56 (so the capacity is smaller than the size), all zones
 "sequential write required". Max active 6, max open 4 (reported 0's based in MAR / MOR). ZASL = 3 (Zone Append
 at most 8 blocks); normal Write at most 16 blocks. Data is RAM-backed (4 MiB); no time is modelled.
 
@@ -35,7 +37,7 @@ Status codes (SCT 1): B6 invalid zone op, B8 boundary, B9 full, BA read only, BB
 active, BE too many open, BF invalid state transition (e.g. Open on a Full zone).
 
 Power cycle: open zones come back Closed (Empty if the write pointer is at the start); Full / Read Only / Offline stay.
-Format of NSID 5 or FFFFFFFFh and Sanitize reset all zones to Empty (Offline stays on Format); Format NSID 1 leaves them
+Format of the zoned NSID or FFFFFFFFh and Sanitize reset all zones to Empty (Offline stays on Format); Format NSID 1 leaves them
 alone. During Sanitize zoned commands return Sanitize in Progress.
 
 Emulator hooks: `zns_inject_read_only(zone)`, `zns_inject_offline(zone)`.

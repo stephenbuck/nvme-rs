@@ -24,7 +24,7 @@ async fn ns_log(ssd: &Ssd, nsid: u32) -> SanitizeLog {
 
 #[test]
 fn a_namespace_sanitize_erases_one_namespace_and_reports_it() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let buf = ssd.host_alloc(PAGE_SIZE);
         ssd.host_fill(buf, PAGE_SIZE, 0x5A);
@@ -44,9 +44,9 @@ fn a_namespace_sanitize_erases_one_namespace_and_reports_it() {
         assert_eq!(ssd.write(0, 1, buf).await, Status::Success);
         assert_eq!(ns_log(&ssd, NSID).await.sstat & SSTAT_NDE, 0);
         // the key-value namespace on its own
-        assert_eq!(ssd.admin(san_ns(nvme_rs::ns::FACTORY_KV_NSID, 4)).await.status, NvmeStatus::SUCCESS);
+        assert_eq!(ssd.admin(san_ns(common::KV_NSID, 4)).await.status, NvmeStatus::SUCCESS);
         assert_eq!(ssd.kv_exist(b"key").await, Ok(false));
-        assert_eq!(ns_log(&ssd, nvme_rs::ns::FACTORY_KV_NSID).await.stnsid, nvme_rs::ns::FACTORY_KV_NSID);
+        assert_eq!(ns_log(&ssd, common::KV_NSID).await.stnsid, common::KV_NSID);
         // the memory namespace is zeroed
         ssd.slm_write(0, &[7; 16]).await.unwrap();
         assert_eq!(ssd.admin(san_ns(NSID_SLM, 4)).await.status, NvmeStatus::SUCCESS);

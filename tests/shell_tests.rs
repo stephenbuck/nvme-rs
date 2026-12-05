@@ -5,6 +5,7 @@
 use embassy_futures::join::join;
 use embassy_time::Timer;
 use nvme_rs::adc::*;
+mod common;
 use nvme_rs::config::*;
 use nvme_rs::fwupdate::*;
 use nvme_rs::nor::*;
@@ -395,7 +396,7 @@ fn smbus_command() {
 
 #[test]
 fn read_only_state_commands() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         let h = ssd.shell_exec("help").await;
         for c in ["hmb", "rsv", "gc", "aer", "zones", "kv", "dma", "sanitize", "reset", "inject"] {
@@ -422,7 +423,7 @@ fn read_only_state_commands() {
 
 #[test]
 fn reset_and_inject_commands() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         assert!(ssd.shell_exec("reset").await.contains("usage"));
         assert!(ssd.shell_exec("inject").await.contains("usage"));

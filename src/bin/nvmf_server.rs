@@ -103,6 +103,15 @@ fn main() {
     eprintln!("key-value namespace: {}", nvme_rs::kv::KV_BACKEND);
     let mut stream = StdTelnet { listener: tl, sock: None };
     sim::run_realtime(ssd.drive(async {
+        // a key-value server: the drive gets a key-value namespace if it has none (a new drive has none; one kept in --dir may)
+        #[cfg(feature = "kv")]
+        match ssd.kv_nsid() {
+            Some(n) => eprintln!("key-value namespace: NSID {n}"),
+            None => match ssd.ns_create_kv(nvme_rs::config::KV_CAPACITY).await {
+                Ok(n) => eprintln!("key-value namespace: NSID {n}, created ({} bytes)", nvme_rs::config::KV_CAPACITY),
+                Err(e) => eprintln!("no key-value namespace: create failed: {e}"),
+            },
+        }
         select(bridge.run(), ssd.telnet_shell_task(&mut stream)).await;
     }));
 }

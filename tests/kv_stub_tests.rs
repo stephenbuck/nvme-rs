@@ -14,7 +14,7 @@ use common::run;
 
 #[test]
 fn every_command_answers_not_ready() {
-    let ssd = Ssd::new();
+    let ssd = common::with_kv_zns(Ssd::new());
     run(&ssd, async {
         assert!(KV_BACKEND.starts_with("stub"), "{KV_BACKEND}");
         assert_eq!(KV_LIMITS, KvLimits { max_key_len: KV_MAX_KEY_LEN, max_value_len: KV_MAX_VALUE, max_keys: None });
@@ -32,7 +32,9 @@ fn every_command_answers_not_ready() {
         // Format and Sanitize have nothing to erase: they succeed (a Format of every namespace is not held up by the stub)
         assert!(ssd.admin(AdminCmd::format_nvm(NSID_ALL, 0, 0)).await.status.is_success());
         // the namespace itself is managed as usual
-        assert_eq!(ssd.ns_delete(nvme_rs::ns::FACTORY_KV_NSID).await, Ok(()));
-        assert_eq!(ssd.ns_create_kv(4096).await, Err(nr), "creating it needs the store");
+        assert_eq!(ssd.ns_delete(common::KV_NSID).await, Ok(()));
+        // creating it works without a store: the new namespace answers Not Ready like the first
+        assert_eq!(ssd.ns_create_kv(4096).await, Ok(common::KV_NSID));
+        assert_eq!(ssd.kv_store(b"k", b"v").await, Err(nr));
     });
 }
