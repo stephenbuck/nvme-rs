@@ -572,3 +572,38 @@ fn a_shared_store_limits_the_namespaces_together() {
         ssd.ns_delete(b).await.unwrap();
     });
 }
+
+/// A namespace deleted before the log was mounted (the delete reaching the store ahead of the mount task) leaves the other namespaces'
+/// keys: the store replays the log before it rewrites it.  A second, unmounted `NandKv` over the same flash plays the store at power-up.
+#[cfg(feature = "kv-nand")]
+#[test]
+fn a_delete_before_the_mount_keeps_the_other_namespaces_keys() {
+    use nvme_rs::kv::backend::KvBackend;
+    use nvme_rs::kv::nand::NandKv;
+
+    let cap = KV_CAPACITY / 2;
+    let ssd = Ssd::new();
+    let (a, b) = run(&ssd, async {
+        let a = ssd.ns_create_kv(cap).await.unwrap();
+        let b = ssd.ns_create_kv(cap).await.unwrap();
+        ssd.kv_select(Some(a));
+        ssd.kv_store(b"small", b"1").await.unwrap();
+        ssd.kv_store(b"large", &val(7, 9000)).await.unwrap(); // more than a page
+        ssd.kv_select(Some(b));
+        ssd.kv_store(b"b-key", b"2").await.unwrap();
+        (a, b)
+    });
+    let ssd = ssd.power_cycle();
+    let unmounted = NandKv::new();
+    assert!(!unmounted.mounted());
+    common::bo(unmounted.stop(&ssd, ssd.kv_ns_of(b).expect("b is a key-value namespace")));
+    run(&ssd, async {
+        ssd.kv_select(Some(a));
+        let m = dump(&ssd).await;
+        assert_eq!(m.len(), 2, "a's keys: {:?}", m.keys().collect::<Vec<_>>());
+        assert_eq!(m[&b"small".to_vec()], b"1");
+        assert_eq!(m[&b"large".to_vec()], val(7, 9000));
+        ssd.kv_select(Some(b));
+        assert!(ssd.kv_list(b"").await.unwrap().is_empty(), "b's keys went with the stop");
+    });
+}

@@ -192,7 +192,7 @@ const _: () = assert!(NS_SLOTS + 2 <= 32, "too many namespace slots for the chan
 
 /// Slot of a managed NSID in per-namespace tables (`None` for the others).
 pub(crate) fn ns_slot(nsid: u32) -> Option<usize> {
-    ns_managed(nsid).then(|| gen_idx(nsid))
+    if nsid == NSID { Some(0) } else { pool_index(nsid).map(|i| 1 + i) }
 }
 
 /// Bit of `nsid` in the changed-namespace masks: its slot, then `NS_SLOTS` for the compute and `NS_SLOTS + 1` for the memory namespace.
@@ -1162,7 +1162,8 @@ impl Ssd {
         let all = cmd.nsid == NSID_ALL;
         let snap = self.ns.list();
         // (the ones this build serves: a namespace of a compiled-out command set is not active, as for I/O)
-        let kv: Vec<u32> = snap.kvs().map(|k| k.nsid).filter(|&n| (all || n == cmd.nsid) && self.kv_active(n)).collect();
+        // ("all" removes every one from the table, so each store is told, served or not)
+        let kv: Vec<u32> = snap.kvs().map(|k| k.nsid).filter(|&n| all || (n == cmd.nsid && self.kv_active(n))).collect();
         let zns: Vec<(u32, ZoneRun)> = snap.zoned().filter(|&(n, _)| (all || n == cmd.nsid) && self.zns_active(n)).collect();
         let others = || kv.iter().copied().chain(zns.iter().map(|z| z.0));
         let targets: NsTable = if all {

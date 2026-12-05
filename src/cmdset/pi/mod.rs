@@ -221,13 +221,7 @@ struct ErrAt {
 const ERR_AT_SLOTS: usize = SSD_NUM_CTX;
 
 fn ns_slot(nsid: u32) -> Option<usize> {
-    if nsid == NSID {
-        Some(0)
-    } else if (NS_DYN_FIRST..NS_DYN_FIRST + NS_DYN_COUNT).contains(&nsid) {
-        Some(1 + (nsid - NS_DYN_FIRST) as usize)
-    } else {
-        None
-    }
+    crate::ns::ns_slot(nsid)
 }
 
 impl MdState {

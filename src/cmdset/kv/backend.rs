@@ -1,7 +1,7 @@
-//! The store behind the key-value namespace, chosen at compile time.
+//! The store behind the key-value namespaces, chosen at compile time.
 //!
 //! `real.rs` speaks NVMe: it decodes the commands, checks the key length and the store options' combination, moves values between host memory
-//! and the worker's staging buffer, keeps the timing model, and answers Identify and Feature 20h.  A [`KvBackend`] only keeps keys and values:
+//! and the worker's staging buffer, and answers Identify and Feature 20h.  A [`KvBackend`] only keeps keys and values:
 //!
 //! | Cargo feature | backend | where the data is |
 //! |---|---|---|
@@ -55,6 +55,48 @@ impl KvNs {
     }
 }
 
+/// When a Store may write its value: the Store command's option bits (CDW11 bits 9:8), of which at most one may be set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoreIf {
+    /// Whether or not the key exists.
+    Always,
+    /// Only over a key that exists (`SO_ONLY_IF_EXISTS`).
+    Exists,
+    /// Only a key that does not exist (`SO_ONLY_IF_NEW`).
+    New,
+}
+
+impl StoreIf {
+    /// The condition CDW11 `so` asks for; `None` when it asks for both, which no store could satisfy.
+    #[must_use]
+    pub const fn from_cdw11(so: u32) -> Option<Self> {
+        match (so & super::SO_ONLY_IF_EXISTS != 0, so & super::SO_ONLY_IF_NEW != 0) {
+            (false, false) => Some(StoreIf::Always),
+            (true, false) => Some(StoreIf::Exists),
+            (false, true) => Some(StoreIf::New),
+            (true, true) => None,
+        }
+    }
+    /// May the Store go ahead, given whether the key `exists`?
+    ///
+    /// # Errors
+    ///
+    /// Key Does Not Exist or Key Exists when the condition does not hold.
+    pub fn check(self, exists: bool) -> Result<(), NvmeStatus> {
+        match (self, exists) {
+            (StoreIf::Exists, false) => Err(NvmeStatus::KV_KEY_DOES_NOT_EXIST),
+            (StoreIf::New, true) => Err(NvmeStatus::KV_KEY_EXISTS),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// The pool index (`nvme::pool_index`) of the NSID in a [`KvNs::tag`]; `None` when it is no pool NSID.
+#[must_use]
+pub fn tag_index(tag: u32) -> Option<usize> {
+    crate::nvme::pool_index(tag >> 24)
+}
+
 /// The stores of the key-value namespaces.
 pub trait KvBackend: Sized {
     /// What it is (the shell's `kv`).
@@ -74,22 +116,24 @@ pub trait KvBackend: Sized {
     /// Be ready to serve the key-value namespaces the table holds now: at power-up, and again whenever the table changed under the store
     /// (restored from NOR).  A no-op when already ready.  Sets each namespace's EDNEK (`ssd.nvme.kv`) from what was stored.
     async fn mount(&self, ssd: &Ssd);
-    /// `ns` was just created (it is in the table): its store starts empty.
+    /// `ns` was just created (it is in the table): its store starts empty.  On an error the create fails, and nothing of `ns` may be
+    /// left in the store.
     async fn start(&self, ssd: &Ssd, ns: KvNs) -> Result<(), NvmeStatus>;
-    /// `ns` is being deleted (host I/O drained): forget everything it held.
+    /// `ns` is being deleted (host I/O drained): forget everything it held.  May come before any mount: a store that keeps its data on
+    /// the media mounts first, so that it never rewrites a log it has not read.
     async fn stop(&self, ssd: &Ssd, ns: KvNs);
     /// Format NVM / Sanitize of `ns`: delete every key.
     async fn clear(&self, ssd: &Ssd, ns: KvNs) -> Result<(), NvmeStatus>;
     /// Make `ns`'s configuration byte (bit 0: EDNEK) durable.  Returns when it is.
     async fn save_config(&self, ssd: &Ssd, ns: KvNs, cfg: u8) -> Result<(), NvmeStatus>;
 
-    /// Store the value in `val` under `key` in `ns`.  `so` = the Store's option bits (`SO_ONLY_IF_EXISTS`, `SO_ONLY_IF_NEW`; both set was
-    /// refused already).  Keys + values may not exceed `ns.cap` bytes, nor the keys `kv::KV_LIMITS.max_keys`.  Returns when the value is durable.
-    async fn put(&self, ssd: &Ssd, ns: KvNs, key: &[u8], val: Stage, so: u32) -> Result<(), NvmeStatus>;
+    /// Store the value in `val` under `key` in `ns`, if `cond` holds.  Keys + values may not exceed `ns.cap` bytes, nor the keys `kv::KV_LIMITS.max_keys`.  Returns when the value is durable.
+    async fn put(&self, ssd: &Ssd, ns: KvNs, key: &[u8], val: Stage, cond: StoreIf) -> Result<(), NvmeStatus>;
     /// Copy at most `dst.len` bytes of `key`'s value into `dst`.  Returns the value's full length.
     async fn get(&self, ssd: &Ssd, ns: KvNs, key: &[u8], dst: Stage) -> Result<usize, NvmeStatus>;
     /// Delete `key`: `Ok(false)` = it was not there, `Ok(true)` = deleted (durable when it returns).
     async fn delete(&self, ssd: &Ssd, ns: KvNs, key: &[u8]) -> Result<bool, NvmeStatus>;
+    /// Whether `ns` holds `key`.
     async fn exists(&self, ssd: &Ssd, ns: KvNs, key: &[u8]) -> Result<bool, NvmeStatus>;
     /// The keys of `ns` from `from` on (the key itself first, if it exists; all keys when it is empty) in ascending byte-string order,
     /// until `each` returns `false`.
@@ -100,9 +144,9 @@ pub trait KvBackend: Sized {
     fn bytes_used(&self, nsid: u32) -> u64;
     /// Has `mount` run?
     fn mounted(&self) -> bool;
-    /// The media keys changed under the store (restored from NOR after start-up): mount again at the next use.  Nothing to do for a
-    /// store that does not keep its data on the media.
-    fn remount(&self) {}
+    /// The namespace table or the media keys were replaced under the store (restored from NOR after start-up): mount again at the
+    /// next use, and a mount running now does not count.
+    fn remount(&self);
     /// A write failed and the store refuses writes until the next power cycle.
     fn failed(&self) -> bool {
         false
@@ -117,3 +161,48 @@ pub type Backend = super::client::ClientKv<super::client::NullClient>;
 pub type Backend = super::nand::NandKv;
 #[cfg(all(feature = "kv-redb-file", not(any(feature = "kv-stub", feature = "kv-nand"))))]
 pub type Backend = super::client::ClientKv<super::redb::RedbFileClient>;
+
+#[cfg(test)]
+mod tests {
+    use super::{tag_index, KvNs, StoreIf};
+    use crate::kv::{SO_NO_COMPRESS, SO_ONLY_IF_EXISTS, SO_ONLY_IF_NEW};
+    use crate::nvme::NvmeStatus;
+    use crate::nvme::{pool_index, pool_nsid, NS_DYN_COUNT, NS_DYN_FIRST};
+
+    /// Only pool NSIDs have an index; the others (NSID 0 and 1, the fixed namespaces, past the pool) get none instead of an overflow.
+    #[test]
+    fn pool_index_covers_exactly_the_pool() {
+        for i in 0..NS_DYN_COUNT as usize {
+            assert_eq!(pool_index(pool_nsid(i)), Some(i));
+        }
+        for nsid in [0, 1, NS_DYN_FIRST - 1, NS_DYN_FIRST + NS_DYN_COUNT, u32::MAX] {
+            assert_eq!(pool_index(nsid), None, "nsid {nsid}");
+        }
+    }
+
+    /// The option bits decode to one condition (other bits do not matter; both conditions at once is no condition at all), and each
+    /// condition lets through exactly the Stores it names.
+    #[test]
+    fn store_options_decode_to_one_condition() {
+        assert_eq!(StoreIf::from_cdw11(0), Some(StoreIf::Always));
+        assert_eq!(StoreIf::from_cdw11(SO_ONLY_IF_EXISTS | SO_NO_COMPRESS | 0xFF), Some(StoreIf::Exists));
+        assert_eq!(StoreIf::from_cdw11(SO_ONLY_IF_NEW), Some(StoreIf::New));
+        assert_eq!(StoreIf::from_cdw11(SO_ONLY_IF_EXISTS | SO_ONLY_IF_NEW), None);
+        for exists in [false, true] {
+            assert_eq!(StoreIf::Always.check(exists), Ok(()));
+        }
+        assert_eq!(StoreIf::Exists.check(false), Err(NvmeStatus::KV_KEY_DOES_NOT_EXIST));
+        assert_eq!(StoreIf::Exists.check(true), Ok(()));
+        assert_eq!(StoreIf::New.check(true), Err(NvmeStatus::KV_KEY_EXISTS));
+        assert_eq!(StoreIf::New.check(false), Ok(()));
+    }
+
+    /// A tag gives back its NSID's pool index, whatever the generation.
+    #[test]
+    fn a_tag_knows_its_pool_index() {
+        for gen in [0, 1, 0x00FF_FFFF, u32::MAX] {
+            let ns = KvNs { nsid: pool_nsid(3), gen, cap: 1 };
+            assert_eq!(tag_index(ns.tag()), Some(3), "gen {gen}");
+        }
+    }
+}

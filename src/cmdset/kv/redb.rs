@@ -29,7 +29,9 @@ const REDB_LIMITS: KvLimits = KvLimits { max_key_len: usize::MAX, max_value_len:
 /// redb's page cache, per open database: the store is small and the board's RAM is not.
 const CACHE_BYTES: usize = 256 * 1024;
 
-fn io<E>(_: E) -> ClientError {
+/// A redb failure: logged (with redb's own message), then reported as the store failing.
+fn io<E: core::fmt::Display>(e: E) -> ClientError {
+    warn!("kv redb: {}", e);
     ClientError::Io
 }
 
@@ -66,16 +68,13 @@ impl Redb {
         let d = self.dbs.iter().find(|d| d.ns == ns).ok_or(ClientError::Unavailable)?;
         Ok((&d.db, &d.name))
     }
-    /// Make `ns` the open namespace: its database (opened or made with `make`, given its name) with both tables.  `keep_others`: the
-    /// other namespaces' databases stay open (RAM: closing would lose them); otherwise they are closed.
-    fn open(&mut self, ns: NsId, keep_others: bool, make: impl FnOnce(&str) -> Result<Database, ClientError>) -> Result<(), ClientError> {
+    /// Make `ns` the open namespace: its database (opened, or made with `make` given its name) with both tables.  The other
+    /// namespaces' databases stay open.
+    fn open(&mut self, ns: NsId, make: impl FnOnce(&str) -> Result<Database, ClientError>) -> Result<(), ClientError> {
         if self.open == Some(ns) {
             return Ok(());
         }
         self.open = None;
-        if !keep_others {
-            self.dbs.retain(|d| d.ns == ns);
-        }
         if !self.dbs.iter().any(|d| d.ns == ns) {
             let name = db_name(ns);
             let db = make(&name)?;
@@ -330,7 +329,7 @@ impl core::fmt::Debug for RedbFileClient {
         fn open(&self, ns: NsId) -> Result<(), ClientError> {
             let path = self.path(ns)?;
             // every key-value namespace's file stays open (at most one per pool NSID): commands switch between them
-            self.r.borrow_mut().open(ns, true, |_| Database::builder().set_cache_size(CACHE_BYTES).create(&path).map_err(io))
+            self.r.borrow_mut().open(ns, |_| Database::builder().set_cache_size(CACHE_BYTES).create(&path).map_err(io))
         }
         fn destroy(&self, ns: NsId) -> Result<(), ClientError> {
             self.r.borrow_mut().close(ns);

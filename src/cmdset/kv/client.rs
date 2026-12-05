@@ -11,14 +11,11 @@
 
 use core::cell::Cell;
 
-use crate::nvme::NvmeStatus;
+use crate::nvme::{pool_index, pool_nsid, NvmeStatus, NS_DYN_COUNT};
 use crate::system::Ssd;
 
-use crate::nvme::{NS_DYN_COUNT, NS_DYN_FIRST};
-
-use super::backend::{KvBackend, KvLimits, KvNs, Stage};
+use super::backend::{KvBackend, KvLimits, KvNs, Stage, StoreIf};
 use super::KV_LIMITS;
-use super::{SO_ONLY_IF_EXISTS, SO_ONLY_IF_NEW};
 
 /// Why a client call failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +58,12 @@ impl From<ClientError> for NvmeStatus {
 pub struct NsId {
     pub nsid: u32,
     pub gen: u32,
+}
+
+impl From<KvNs> for NsId {
+    fn from(ns: KvNs) -> Self {
+        NsId { nsid: ns.nsid, gen: ns.gen }
+    }
 }
 
 /// A connection to a third-party key-value store.  Keys compare as byte strings; keys and values stay within the client's `LIMITS`.
@@ -114,27 +117,26 @@ struct PerNs {
 #[derive(Debug)]
 pub struct ClientKv<C: KvClient> {
     c: C,
-    /// Per pool NSID (`nsid - NS_DYN_FIRST`).
+    /// Per pool NSID (`pool_index`).
     ns: [Cell<PerNs>; NS_DYN_COUNT as usize],
-    /// A mount has run since power-up.
+    /// A mount has run since power-up (or since `remount`).
     mounted: Cell<bool>,
 }
 
-fn ix(nsid: u32) -> usize {
-    (nsid - NS_DYN_FIRST) as usize // a key-value namespace is at a pool NSID
-}
-
 impl<C: KvClient> ClientKv<C> {
+    /// What is known of `nsid`'s store (nothing, for an NSID outside the pool, where no key-value namespace can be).
     fn per(&self, nsid: u32) -> PerNs {
-        self.ns[ix(nsid)].get()
+        pool_index(nsid).map_or_else(PerNs::default, |i| self.ns[i].get())
     }
     fn set_per(&self, nsid: u32, p: PerNs) {
-        self.ns[ix(nsid)].set(p);
+        if let Some(i) = pool_index(nsid) {
+            self.ns[i].set(p);
+        }
     }
 
     /// Reach `ns`'s store and count what it holds (emptying it first if it was created while the store was away).
     fn mount_one(&self, ssd: &Ssd, ns: KvNs) -> Result<(), ClientError> {
-        self.c.open(NsId { nsid: ns.nsid, gen: ns.gen })?;
+        self.c.open(ns.into())?;
         if self.per(ns.nsid).fresh {
             self.c.clear()?;
             self.c.set_config(0)?;
@@ -145,7 +147,7 @@ impl<C: KvClient> ClientKv<C> {
             n += 1;
             true
         })?;
-        ssd.nvme.kv.set_ednek(ns.nsid, self.c.config().unwrap_or(0) & 1 != 0);
+        ssd.nvme.kv.set_ednek(ns.nsid, self.c.config()? & 1 != 0);
         self.set_per(ns.nsid, PerNs { gen: Some(ns.gen), fresh: false, used, n });
         Ok(())
     }
@@ -153,7 +155,7 @@ impl<C: KvClient> ClientKv<C> {
     /// Make `ns`'s store the open one, mounting it if no mount has reached it yet: Not Ready while it does not answer.
     fn use_ns(&self, ssd: &Ssd, ns: KvNs) -> Result<(), NvmeStatus> {
         if self.per(ns.nsid).gen == Some(ns.gen) {
-            self.c.open(NsId { nsid: ns.nsid, gen: ns.gen }).map_err(|_| NvmeStatus::NAMESPACE_NOT_READY)
+            self.c.open(ns.into()).map_err(|_| NvmeStatus::NAMESPACE_NOT_READY)
         } else {
             self.mount_one(ssd, ns).map_err(|_| NvmeStatus::NAMESPACE_NOT_READY)
         }
@@ -176,18 +178,22 @@ impl<C: KvClient> KvBackend for ClientKv<C> {
     }
 
     async fn mount(&self, ssd: &Ssd) {
-        // forget the namespaces the table no longer holds (or holds again, created anew)
-        for (k, cell) in self.ns.iter().enumerate() {
-            let nsid = NS_DYN_FIRST + k as u32;
-            let p = cell.get();
-            if p.gen.is_some() && ssd.kv_ns_of(nsid).is_none_or(|n| Some(n.gen) != p.gen) {
-                cell.set(PerNs { fresh: p.fresh, ..PerNs::default() });
-            }
+        // once: from then on start / stop keep the per-namespace state in step with the table (`remount` asks again)
+        if self.mounted.get() {
+            return;
         }
-        for ns in ssd.kv_namespaces() {
-            if self.per(ns.nsid).gen != Some(ns.gen) {
-                ssd.nvme.kv.set_ednek(ns.nsid, false);
-                let _ = self.mount_one(ssd, ns); // one that does not answer is tried again at its next use
+        // each pool NSID as the table has it now: a store counted for another generation (or none) is forgotten, and one not yet
+        // counted is reached and counted (one that does not answer is tried again at its next use)
+        for (i, cell) in self.ns.iter().enumerate() {
+            let p = cell.get();
+            match ssd.kv_ns_of(pool_nsid(i)) {
+                Some(ns) if p.gen == Some(ns.gen) => {}
+                Some(ns) => {
+                    cell.set(PerNs { fresh: p.fresh, ..PerNs::default() });
+                    ssd.nvme.kv.set_ednek(ns.nsid, false);
+                    let _ = self.mount_one(ssd, ns);
+                }
+                None => cell.set(PerNs { fresh: p.fresh, ..PerNs::default() }),
             }
         }
         self.mounted.set(true);
@@ -202,7 +208,7 @@ impl<C: KvClient> KvBackend for ClientKv<C> {
     }
 
     async fn stop(&self, _ssd: &Ssd, ns: KvNs) {
-        let _ = self.c.destroy(NsId { nsid: ns.nsid, gen: ns.gen });
+        let _ = self.c.destroy(ns.into());
         self.set_per(ns.nsid, PerNs::default());
     }
 
@@ -221,14 +227,10 @@ impl<C: KvClient> KvBackend for ClientKv<C> {
         Ok(self.c.set_config(cfg)?)
     }
 
-    async fn put(&self, ssd: &Ssd, ns: KvNs, key: &[u8], val: Stage, so: u32) -> Result<(), NvmeStatus> {
+    async fn put(&self, ssd: &Ssd, ns: KvNs, key: &[u8], val: Stage, cond: StoreIf) -> Result<(), NvmeStatus> {
         self.use_ns(ssd, ns)?;
         let old = self.c.value_len(key)?;
-        match old {
-            None if so & SO_ONLY_IF_EXISTS != 0 => return Err(NvmeStatus::KV_KEY_DOES_NOT_EXIST),
-            Some(_) if so & SO_ONLY_IF_NEW != 0 => return Err(NvmeStatus::KV_KEY_EXISTS),
-            _ => {}
-        }
+        cond.check(old.is_some())?;
         let mut p = self.per(ns.nsid);
         let old_bytes = old.map_or(0, |v| (key.len() + v) as u64);
         let nu = p.used - old_bytes + (key.len() + val.len) as u64;
@@ -286,6 +288,9 @@ impl<C: KvClient> KvBackend for ClientKv<C> {
     }
     fn mounted(&self) -> bool {
         self.mounted.get()
+    }
+    fn remount(&self) {
+        self.mounted.set(false);
     }
 }
 

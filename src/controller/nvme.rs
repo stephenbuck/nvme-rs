@@ -82,6 +82,18 @@ pub const KV_SPEC_VERSION: u32 = 0x0001_0000;
 pub const NS_DYN_FIRST: u32 = 4;
 pub const NS_DYN_COUNT: u32 = 13;
 
+/// Index of pool NSID `nsid` in a per-pool-NSID array of `NS_DYN_COUNT` entries; `None` for an NSID outside the pool.
+#[must_use]
+pub fn pool_index(nsid: u32) -> Option<usize> {
+    nsid.checked_sub(NS_DYN_FIRST).filter(|&i| i < NS_DYN_COUNT).map(|i| i as usize)
+}
+
+/// The pool NSID at index `i` of such an array (`i < NS_DYN_COUNT`).
+#[must_use]
+pub const fn pool_nsid(i: usize) -> u32 {
+    NS_DYN_FIRST + i as u32
+}
+
 /// Number of namespaces (Identify Controller NN).
 #[must_use]
 pub fn num_namespaces(ver: NvmeVersion) -> u32 {

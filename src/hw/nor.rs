@@ -1209,6 +1209,7 @@ impl Ssd {
         self.nvme_err_import(count.max(entries.last().map_or(0, |e| e.error_count)), entries);
         if let Some(t) = st.get(KEY_NS).and_then(crate::ns::NsState::from_bytes) {
             self.ns.restore(t);
+            self.kv_remount(); // the key-value stores follow the table they had not seen
         }
         if let Some(p) = st.get(KEY_ANA).and_then(crate::ana::AnaPersist::from_bytes) {
             self.sub.ana.restore(p);

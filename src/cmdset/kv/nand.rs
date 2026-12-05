@@ -36,16 +36,14 @@ use core::cell::{Cell, RefCell};
 
 use crate::config::*;
 use crate::ftl::FtlError;
-use crate::nvme::NvmeStatus;
-use crate::sync::FifoLock;
+use crate::nvme::{pool_index, NvmeStatus, NS_DYN_COUNT};
+use crate::sync::{FifoGuard, FifoLock};
 use crate::system::Ssd;
 use crate::util::bytes::{get_u32, get_u64, put_u32, put_u64};
 use crate::util::crc::crc32c;
 
-use crate::nvme::{NS_DYN_COUNT, NS_DYN_FIRST};
 
-use super::backend::{KvBackend, KvLimits, KvNs, Stage};
-use super::{SO_ONLY_IF_EXISTS, SO_ONLY_IF_NEW};
+use super::backend::{tag_index, KvBackend, KvLimits, KvNs, Stage, StoreIf};
 
 const MAGIC: u32 = 0x4B56_4C32; // "KVL2": the shared log (pages of the one-namespace log, "KVLG", are not read)
 /// `snap_from` of a page written outside a snapshot.
@@ -109,11 +107,29 @@ impl Slot {
 struct Index {
     slots: Box<[Slot]>,
     n: usize,
+    /// Per pool NSID (`tag_index` of a slot's tag): its keys and their bytes of keys + values, and the bytes of all.  Kept as keys
+    /// come and go, so a Store and `publish` read them instead of walking the index; exact once a mount has left one generation per NSID.
+    keys: [usize; NS_DYN_COUNT as usize],
+    bytes: [u64; NS_DYN_COUNT as usize],
+    total: u64,
+}
+
+/// Bytes a slot's key + value take.
+fn slot_bytes(s: &Slot) -> u64 {
+    u64::from(s.klen) + u64::from(s.vlen)
 }
 
 impl Index {
     fn new() -> Self {
-        Index { slots: alloc::vec![Slot::EMPTY; KV_NAND_MAX_KEYS].into_boxed_slice(), n: 0 }
+        const N: usize = NS_DYN_COUNT as usize;
+        Index { slots: alloc::vec![Slot::EMPTY; KV_NAND_MAX_KEYS].into_boxed_slice(), n: 0, keys: [0; N], bytes: [0; N], total: 0 }
+    }
+    /// Forget every key.
+    fn clear(&mut self) {
+        self.n = 0;
+        self.keys.fill(0);
+        self.bytes.fill(0);
+        self.total = 0;
     }
     /// `key`'s slot in namespace `ns`.
     fn get(&self, ns: u32, key: &[u8]) -> Option<&Slot> {
@@ -135,7 +151,11 @@ impl Index {
     /// Bind `key` of `ns` to the `len`-byte value at stream position `pos`.  The caller has checked there is room for a new key.
     fn commit(&mut self, ns: u32, key: &[u8], pos: u64, len: usize) {
         let i = match self.find(ns, key) {
-            Ok(i) => i,
+            Ok(i) => {
+                let old = self.slots[i];
+                self.count_out(&old); // the old value goes
+                i
+            }
             Err(i) => {
                 self.slots.copy_within(i..self.n, i + 1);
                 self.n += 1;
@@ -149,10 +169,32 @@ impl Index {
         };
         self.slots[i].pos = pos;
         self.slots[i].vlen = len as u32; // at most KV_MAX_VALUE
+        let new = self.slots[i];
+        self.count_in(&new);
     }
     fn remove(&mut self, i: usize) {
+        let s = self.slots[i];
+        self.count_out(&s);
         self.slots.copy_within(i + 1..self.n, i);
         self.n -= 1;
+    }
+    /// Count slot `s` into its namespace's counters and the total.
+    fn count_in(&mut self, s: &Slot) {
+        let b = slot_bytes(s);
+        if let Some(i) = tag_index(s.ns) {
+            self.keys[i] += 1;
+            self.bytes[i] += b;
+        }
+        self.total += b;
+    }
+    /// Take slot `s` out of the counters (it was counted in).
+    fn count_out(&mut self, s: &Slot) {
+        let b = slot_bytes(s);
+        if let Some(i) = tag_index(s.ns) {
+            self.keys[i] -= 1;
+            self.bytes[i] -= b;
+        }
+        self.total -= b;
     }
     /// Forget every key of `ns`.
     fn drop_ns(&mut self, ns: u32) {
@@ -162,20 +204,23 @@ impl Index {
     fn keep(&mut self, keep: impl Fn(u32) -> bool) {
         let mut w = 0;
         for r in 0..self.n {
-            if keep(self.slots[r].ns) {
-                self.slots[w] = self.slots[r];
+            let s = self.slots[r];
+            if keep(s.ns) {
+                self.slots[w] = s;
                 w += 1;
+            } else {
+                self.count_out(&s);
             }
         }
         self.n = w;
     }
     /// Bytes of keys + values of `ns`.
     fn used(&self, ns: u32) -> u64 {
-        self.of(ns).iter().map(|s| u64::from(s.klen) + u64::from(s.vlen)).sum()
+        tag_index(ns).map_or(0, |i| self.bytes[i])
     }
     /// Bytes of keys + values of every namespace.
     fn used_all(&self) -> u64 {
-        self.live().iter().map(|s| u64::from(s.klen) + u64::from(s.vlen)).sum()
+        self.total
     }
 }
 
@@ -251,9 +296,10 @@ fn parse_hdr(p: &[u8]) -> Option<Hdr> {
 
 fn rec_hdr(tag: u8, ns: u32, klen: usize, vlen: usize) -> [u8; REC_HDR] {
     // klen is at most KV_MAX_KEY_LEN and vlen at most KV_MAX_VALUE: neither cast truncates
-    let v = (vlen as u32).to_le_bytes();
-    let n = ns.to_le_bytes();
-    [tag, klen as u8, v[0], v[1], v[2], v[3], n[0], n[1], n[2], n[3]]
+    let mut h = [tag, klen as u8, 0, 0, 0, 0, 0, 0, 0, 0];
+    put_u32(&mut h, 2, vlen as u32);
+    put_u32(&mut h, 6, ns);
+    h
 }
 
 /// Pages a record of `bytes` can touch.
@@ -281,44 +327,32 @@ async fn read_page(m: &mut crate::media::SealedMedia, seq: u64, buf: &mut [u8]) 
 /// The namespaces whose records the log holds, by tag, with their configuration bytes: at most one per pool NSID.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Cfgs {
-    e: [(u32, u8); NS_DYN_COUNT as usize],
-    n: usize,
+    /// Per pool NSID (`pool_index` of the tag's NSID byte): the tag the log holds there and its configuration byte.
+    e: [Option<(u32, u8)>; NS_DYN_COUNT as usize],
 }
 
 impl Cfgs {
+    /// `(tag, cfg)` of each namespace, in tag order (= NSID order).
     fn iter(&self) -> impl Iterator<Item = (u32, u8)> + '_ {
-        self.e[..self.n].iter().copied()
+        self.e.iter().flatten().copied()
     }
     fn get(&self, ns: u32) -> Option<u8> {
-        self.iter().find(|e| e.0 == ns).map(|e| e.1)
+        self.e[tag_index(ns)?].filter(|e| e.0 == ns).map(|e| e.1)
     }
-    /// Set `ns`'s byte (adding it, in tag order); `false` = no room.
-    fn set(&mut self, ns: u32, v: u8) -> bool {
-        if let Some(e) = self.e[..self.n].iter_mut().find(|e| e.0 == ns) {
-            e.1 = v;
-            return true;
+    /// Set `ns`'s byte, replacing an older generation of its NSID (a tag of no pool NSID has no slot: replay refuses such records).
+    fn set(&mut self, ns: u32, v: u8) {
+        if let Some(i) = tag_index(ns) {
+            self.e[i] = Some((ns, v));
         }
-        if self.n == self.e.len() {
-            return false;
-        }
-        let i = self.e[..self.n].partition_point(|e| e.0 < ns);
-        self.e.copy_within(i..self.n, i + 1);
-        self.e[i] = (ns, v);
-        self.n += 1;
-        true
     }
     fn remove(&mut self, ns: u32) {
-        if let Some(i) = self.e[..self.n].iter().position(|e| e.0 == ns) {
-            self.e.copy_within(i + 1..self.n, i);
-            self.n -= 1;
-        }
+        self.retain(|t| t != ns);
     }
     fn retain(&mut self, keep: impl Fn(u32) -> bool) {
-        let all = *self;
-        self.n = 0;
-        for (t, v) in all.iter().filter(|e| keep(e.0)) {
-            self.e[self.n] = (t, v);
-            self.n += 1;
+        for e in &mut self.e {
+            if e.is_some_and(|(t, _)| !keep(t)) {
+                *e = None;
+            }
         }
     }
 }
@@ -366,8 +400,8 @@ impl<'a> Replay<'a> {
     fn begin(&mut self) -> bool {
         self.tag = self.hdr[0];
         self.klen = self.hdr[1] as usize;
-        self.vlen = u32::from_le_bytes([self.hdr[2], self.hdr[3], self.hdr[4], self.hdr[5]]) as usize;
-        self.ns = u32::from_le_bytes([self.hdr[6], self.hdr[7], self.hdr[8], self.hdr[9]]);
+        self.vlen = get_u32(&self.hdr, 2) as usize;
+        self.ns = get_u32(&self.hdr, 6);
         let key_ok = (1..=KV_MAX_KEY_LEN).contains(&self.klen);
         let ok = match self.tag {
             R_PUT => key_ok && self.vlen <= KV_MAX_VALUE,
@@ -375,7 +409,7 @@ impl<'a> Replay<'a> {
             R_CFG => self.klen == 0 && self.vlen == 1,
             R_DROP => self.klen == 0 && self.vlen == 0,
             _ => false,
-        };
+        } && tag_index(self.ns).is_some(); // every record is a pool NSID's
         (self.kn, self.vn, self.field) = (0, 0, Field::Key);
         ok
     }
@@ -447,9 +481,8 @@ impl<'a> Replay<'a> {
                 Field::Value => {
                     // a value stays on the flash: only its position matters (the CFG byte is read)
                     let n = (self.vlen - self.vn).min(b.len() - pos);
-                    if self.tag == R_CFG && !self.cfgs.set(self.ns, b[pos]) {
-                        self.bad = true; // more namespaces than the pool has NSIDs
-                        return last;
+                    if self.tag == R_CFG {
+                        self.cfgs.set(self.ns, b[pos]);
                     }
                     self.vn += n;
                     pos += n;
@@ -490,19 +523,16 @@ pub struct NandKv {
     st: RefCell<LogState>,
     /// Held by every path that writes the log or reads values from it.
     lock: FifoLock,
-    /// A mount has run since power-up (or since the media keys changed).
+    /// A mount has run since power-up (or since `remount`).
     mounted: Cell<bool>,
+    /// Counts `remount`s: a mount that saw it change while it replayed read a table that was replaced meanwhile, and replays again.
+    epoch: Cell<u32>,
     failed: Cell<bool>,
-    /// Per pool NSID: keys and bytes used, as of the end of the last locked operation.
-    keys: [Cell<usize>; NS_DYN_COUNT as usize],
-    used: [Cell<u64>; NS_DYN_COUNT as usize],
+    /// Per pool NSID: keys and bytes used (the index's counters), as of the end of the last locked operation.
+    keys: Cell<[usize; NS_DYN_COUNT as usize]>,
+    used: Cell<[u64; NS_DYN_COUNT as usize]>,
     pages_in_use: Cell<u64>,
     stats: Cell<KvMountStats>,
-}
-
-/// Index of a pool NSID in the per-namespace counters.
-fn ix(nsid: u32) -> Option<usize> {
-    nsid.checked_sub(NS_DYN_FIRST).map(|i| i as usize).filter(|&i| i < NS_DYN_COUNT as usize)
 }
 
 impl NandKv {
@@ -604,7 +634,7 @@ impl NandKv {
         // and value; the index has the namespaces in the same tag order)
         {
             let mut idx = self.idx.borrow_mut();
-            idx.keep(|t| cfgs.get(t).is_some());
+            debug_assert!(idx.live().iter().all(|s| cfgs.get(s.ns).is_some()), "every key's namespace has its settings");
             let mut p = k * PAY;
             let mut last: Option<u32> = None;
             let n = idx.n;
@@ -706,7 +736,7 @@ impl NandKv {
         let mut ms = KvMountStats::default();
         let mut idx = self.idx.borrow_mut();
         let mut cfgs = self.cfgs.borrow_mut();
-        idx.n = 0;
+        idx.clear();
         *cfgs = Cfgs::default();
         st.reset();
 
@@ -765,7 +795,12 @@ impl NandKv {
         idx.keep(is_live);
         cfgs.retain(is_live);
         for ns in live {
-            ssd.nvme.kv.set_ednek(ns.nsid, cfgs.get(ns.tag()).is_some_and(|c| c & 1 != 0));
+            // one the log has no record of (created, and its first record lost) is there, empty, with its settings at 0
+            let cfg = cfgs.get(ns.tag()).unwrap_or_else(|| {
+                cfgs.set(ns.tag(), 0);
+                0
+            });
+            ssd.nvme.kv.set_ednek(ns.nsid, cfg & 1 != 0);
         }
         drop((idx, cfgs));
 
@@ -792,18 +827,19 @@ impl NandKv {
 
     /// Bring the counters the lock-free readers see up to date.  Called with the lock held and no borrow of `idx` or `st` outstanding.
     fn publish(&self) {
-        for (k, u) in self.keys.iter().zip(&self.used) {
-            k.set(0);
-            u.set(0);
-        }
-        let idx = self.idx.borrow();
-        for (t, _) in self.cfgs.borrow().iter() {
-            if let Some(i) = ix(t >> 24) {
-                self.keys[i].set(idx.of(t).len());
-                self.used[i].set(idx.used(t));
-            }
+        {
+            let idx = self.idx.borrow();
+            self.keys.set(idx.keys);
+            self.used.set(idx.bytes);
         }
         self.pages_in_use.set(self.st.borrow().pages_in_use());
+    }
+
+    /// Mount (a no-op once mounted), then hold the lock.  Every operation on the log begins so: one that ran on a log it has not replayed
+    /// would append at, or rewrite from, sequence 0 over the pages that hold the stores.
+    async fn locked(&self, ssd: &Ssd) -> FifoGuard<'_> {
+        self.mount(ssd).await;
+        self.lock.lock().await
     }
 
     /// The log's mount statistics and how full its ring is.  Never borrows the log, so it is safe while an operation is in flight.
@@ -815,7 +851,7 @@ impl NandKv {
 
 impl core::fmt::Debug for NandKv {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let keys: usize = self.keys.iter().map(Cell::get).sum();
+        let keys: usize = self.keys.get().iter().sum();
         f.debug_struct("NandKv").field("keys", &keys).field("failed", &self.failed.get()).field("log", &self.log_stats()).finish_non_exhaustive()
     }
 }
@@ -835,9 +871,10 @@ impl KvBackend for NandKv {
             st: RefCell::new(LogState::new()),
             lock: FifoLock::new(),
             mounted: Cell::new(false),
+            epoch: Cell::new(0),
             failed: Cell::new(false),
-            keys: core::array::from_fn(|_| Cell::new(0)),
-            used: core::array::from_fn(|_| Cell::new(0)),
+            keys: Cell::new([0; NS_DYN_COUNT as usize]),
+            used: Cell::new([0; NS_DYN_COUNT as usize]),
             pages_in_use: Cell::new(1),
             stats: Cell::new(KvMountStats::default()),
         }
@@ -846,23 +883,22 @@ impl KvBackend for NandKv {
     fn restore(&self, _p: ()) {}
 
     async fn mount(&self, ssd: &Ssd) {
-        // ready when the namespaces the log serves are the ones the table holds
-        // (no allocation: this runs before every command)
-        let same = |c: &Cfgs| c.n == ssd.kv_namespaces().count() && ssd.kv_namespaces().all(|n| c.get(n.tag()).is_some());
-        if self.mounted.get() && same(&self.cfgs.borrow()) {
+        // once: from then on start / stop keep the log in step with the table (and `remount` asks again when the table is restored)
+        if self.mounted.get() {
             return;
         }
         let _l = self.lock.lock().await;
-        if self.mounted.get() && same(&self.cfgs.borrow()) {
+        if self.mounted.get() {
             return;
         }
-        let live: alloc::vec::Vec<KvNs> = ssd.kv_namespaces().collect();
-        self.replay(ssd, &live).await;
-        // a namespace the table holds that the log has no record of (created, and its first record lost) is there, empty
-        for ns in &live {
-            let mut c = self.cfgs.borrow_mut();
-            if c.get(ns.tag()).is_none() {
-                c.set(ns.tag(), 0);
+        // the table can be replaced while the replay waits on the flash (the NOR boot restores it, and calls `remount`): replay again
+        // with the new one until a replay ends with the table it began with
+        loop {
+            let epoch = self.epoch.get();
+            let live: alloc::vec::Vec<KvNs> = ssd.kv_namespaces().collect();
+            self.replay(ssd, &live).await;
+            if self.epoch.get() == epoch {
+                break;
             }
         }
         self.mounted.set(true);
@@ -870,9 +906,10 @@ impl KvBackend for NandKv {
     }
 
     async fn start(&self, ssd: &Ssd, ns: KvNs) -> Result<(), NvmeStatus> {
-        self.mount(ssd).await;
-        let _l = self.lock.lock().await;
-        self.idx.borrow_mut().drop_ns(ns.tag());
+        let _l = self.locked(ssd).await;
+        // whatever any generation of this NSID left goes, as its settings slot is taken over: the index then holds only namespaces with
+        // settings, which the snapshot's layout counts on
+        self.idx.borrow_mut().keep(|t| tag_index(t) != tag_index(ns.tag()));
         self.cfgs.borrow_mut().set(ns.tag(), 0);
         // a DROP (whatever a namespace of this tag left) and its settings; a store that refuses writes is rewritten instead, which clears that
         let r = if self.failed.get() {
@@ -882,12 +919,15 @@ impl KvBackend for NandKv {
             let c = rec_hdr(R_CFG, ns.tag(), 0, 1);
             self.record(ssd, &[Part::Bytes(&h), Part::Bytes(&c), Part::Bytes(&[0])], 2 * REC_HDR + 1, 0).await.map(|_| ())
         };
+        if r.is_err() {
+            self.cfgs.borrow_mut().remove(ns.tag()); // the create fails: the namespace never was
+        }
         self.publish();
         r
     }
 
     async fn stop(&self, ssd: &Ssd, ns: KvNs) {
-        let _l = self.lock.lock().await;
+        let _l = self.locked(ssd).await;
         self.idx.borrow_mut().drop_ns(ns.tag());
         self.cfgs.borrow_mut().remove(ns.tag());
         // the rewrite trims the pages that held its keys (a failed one leaves them to the next mount, which drops them)
@@ -896,7 +936,7 @@ impl KvBackend for NandKv {
     }
 
     async fn clear(&self, ssd: &Ssd, ns: KvNs) -> Result<(), NvmeStatus> {
-        let _l = self.lock.lock().await;
+        let _l = self.locked(ssd).await;
         if self.cfgs.borrow().get(ns.tag()).is_none() {
             return Ok(()); // no such namespace in the log
         }
@@ -907,7 +947,7 @@ impl KvBackend for NandKv {
     }
 
     async fn save_config(&self, ssd: &Ssd, ns: KvNs, cfg: u8) -> Result<(), NvmeStatus> {
-        let _l = self.lock.lock().await;
+        let _l = self.locked(ssd).await;
         let r = self.record(ssd, &[Part::Bytes(&rec_hdr(R_CFG, ns.tag(), 0, 1)), Part::Bytes(&[cfg])], REC_HDR + 1, 0).await;
         if r.is_ok() {
             self.cfgs.borrow_mut().set(ns.tag(), cfg);
@@ -916,18 +956,14 @@ impl KvBackend for NandKv {
         r.map(|_| ())
     }
 
-    async fn put(&self, ssd: &Ssd, ns: KvNs, key: &[u8], val: Stage, so: u32) -> Result<(), NvmeStatus> {
-        let _l = self.lock.lock().await;
+    async fn put(&self, ssd: &Ssd, ns: KvNs, key: &[u8], val: Stage, cond: StoreIf) -> Result<(), NvmeStatus> {
+        let _l = self.locked(ssd).await;
         let t = ns.tag();
         let (old, used, all, n) = {
             let idx = self.idx.borrow();
             (idx.get(t, key).map(|s| s.vlen as usize), idx.used(t), idx.used_all(), idx.n)
         };
-        match old {
-            None if so & SO_ONLY_IF_EXISTS != 0 => return Err(NvmeStatus::KV_KEY_DOES_NOT_EXIST),
-            Some(_) if so & SO_ONLY_IF_NEW != 0 => return Err(NvmeStatus::KV_KEY_EXISTS),
-            _ => {}
-        }
+        cond.check(old.is_some())?;
         let old_bytes = old.map_or(0, |v| (key.len() + v) as u64);
         let new_bytes = (key.len() + val.len) as u64;
         // the namespace's own capacity, and what the ring holds for all of them
@@ -945,7 +981,7 @@ impl KvBackend for NandKv {
 
     #[allow(clippy::await_holding_refcell_ref)] // `st` / `idx` stay borrowed across the flash awaits: the caller holds `lock`
     async fn get(&self, ssd: &Ssd, ns: KvNs, key: &[u8], dst: Stage) -> Result<usize, NvmeStatus> {
-        let _l = self.lock.lock().await; // no compaction moves the value meanwhile
+        let _l = self.locked(ssd).await; // no compaction moves the value meanwhile
         let (pos, vlen) = {
             let idx = self.idx.borrow();
             let sl = idx.get(ns.tag(), key).ok_or(NvmeStatus::KV_KEY_DOES_NOT_EXIST)?;
@@ -967,7 +1003,7 @@ impl KvBackend for NandKv {
     }
 
     async fn delete(&self, ssd: &Ssd, ns: KvNs, key: &[u8]) -> Result<bool, NvmeStatus> {
-        let _l = self.lock.lock().await;
+        let _l = self.locked(ssd).await;
         let t = ns.tag();
         if self.idx.borrow().get(t, key).is_none() {
             return Ok(false);
@@ -1001,16 +1037,17 @@ impl KvBackend for NandKv {
     }
 
     fn len(&self, nsid: u32) -> usize {
-        ix(nsid).map_or(0, |i| self.keys[i].get())
+        pool_index(nsid).map_or(0, |i| self.keys.get()[i])
     }
     fn bytes_used(&self, nsid: u32) -> u64 {
-        ix(nsid).map_or(0, |i| self.used[i].get())
+        pool_index(nsid).map_or(0, |i| self.used.get()[i])
     }
     fn mounted(&self) -> bool {
         self.mounted.get()
     }
 
     fn remount(&self) {
+        self.epoch.set(self.epoch.get().wrapping_add(1));
         self.mounted.set(false);
         self.failed.set(false); // a log read with the wrong keys looked damaged: the replay decides again
     }

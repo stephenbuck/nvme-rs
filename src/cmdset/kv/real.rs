@@ -1,18 +1,18 @@
 //! NVMe **Key Value command set** (CSI 01h), specification revision 1.0e.
 //!
-//! One key-value namespace (NVMe 2.0 on), at the pool NSID Namespace Management gave it.  Keys are 1-16
+//! Key-value namespaces (NVMe 2.0 on), each at the pool NSID Namespace Management gave it, each with its own keys.  Keys are 1-16
 //! bytes (keys of different length are different keys), values 0-`KV_MAX_VALUE`
-//! bytes, both within what the backend takes (`KV_LIMITS`), at most its number of keys, and the namespace's capacity (its NSZE, `KV_CAPACITY` for the factory one; Namespace Management can
-//! delete it and create it again with another) in bytes of keys + values.
+//! bytes, both within what the backend takes (`KV_LIMITS`), at most its number of keys, and the namespace's capacity (its NSZE, set
+//! at create) in bytes of keys + values.
 //!
 //! Commands (I/O): Store 01h, Retrieve 02h, List 06h, Delete 10h, Exist 14h;
 //! Identify Namespace (CNS 05h, CSI 01h) with KV format 0; Set/Get Features
 //! FID 20h (Key Value Configuration, EDNEK).
 //!
-//! Storage: the build's backend (`backend.rs`, chosen at compile time): redb in a host file, redb in RAM, or
+//! Storage: the build's backend (`backend.rs`, chosen at compile time): redb in a host file, a record log on the drive's NAND, or
 //! the stub.  This file is the NVMe side: it decodes the commands, moves values between host memory and the
 //! worker's staging buffer, and answers Identify and Feature 20h.  Format NVM of its NSID (or FFFFFFFFh) and
-//! Sanitize delete every key; whether keys survive a power cycle is the backend's (the file does, RAM does not).
+//! Sanitize delete every key; whether keys survive a power cycle is the backend's (the file and the NAND log do, the stub keeps none).
 //!
 //! No time is modelled: a command completes when the backend has done its work (a Store or Delete is durable then).
 
@@ -28,7 +28,7 @@ pub mod nand;
 pub mod redb;
 
 use backend::{Backend, KvBackend, Stage};
-pub use backend::KvNs;
+pub use backend::{KvNs, StoreIf};
 
 #[cfg(feature = "host")]
 use alloc::vec::Vec;
@@ -68,7 +68,7 @@ pub struct KvPersist(<Backend as KvBackend>::Persist);
 pub struct KvState {
     /// The store.
     be: Backend,
-    /// Feature 20h bit 0, per key-value namespace (`nsid - NS_DYN_FIRST`): Error on Delete of Non-Existent Key.
+    /// Feature 20h bit 0, per key-value namespace (`pool_index`): Error on Delete of Non-Existent Key.
     ednek: [Cell<bool>; NS_DYN_COUNT as usize],
     #[cfg_attr(not(feature = "host"), allow(dead_code))]
     host_buf: Cell<Option<u64>>,
@@ -131,7 +131,7 @@ impl KvState {
         }
     }
     fn ednek_cell(&self, nsid: u32) -> Option<&Cell<bool>> {
-        self.ednek.get(nsid.checked_sub(NS_DYN_FIRST)? as usize)
+        self.ednek.get(pool_index(nsid)?)
     }
 }
 
@@ -180,13 +180,8 @@ pub fn kv_format0() -> KvFormat {
 #[must_use]
 pub fn build_kv_identify_namespace(nuse: u64) -> Vec<u8> {
     let mut v = alloc::vec![0u8; 4096];
-    write_kv_identify_namespace(nuse, &mut v);
+    write_kv_identify_namespace_of(NS_DYN_FIRST, KV_CAPACITY, 0, nuse, &mut v);
     v
-}
-
-/// build_kv_identify_namespace into `out` (zero filled, at least 4096 bytes): the factory namespace.
-pub fn write_kv_identify_namespace(nuse: u64, out: &mut [u8]) {
-    write_kv_identify_namespace_of(crate::nvme::NS_DYN_FIRST, KV_CAPACITY, 0, nuse, out);
 }
 
 /// Identify Namespace (CSI 01h) of KV namespace `nsid` of `cap` bytes, generation `gen`, into `out` (zero filled, at least 4096 bytes).
@@ -265,7 +260,7 @@ pub fn kv_cdw(key: &[u8], cdw10: u32, cdw11_hi: u32) -> [u32; 16] {
     let mut k = [0u8; 16];
     let n = key.len().min(16);
     k[..n].copy_from_slice(&key[..n]);
-    let d = |i: usize| u32::from_le_bytes([k[i], k[i + 1], k[i + 2], k[i + 3]]);
+    let d = |i: usize| get_u32(&k, i);
     let mut c = [0u32; 16];
     c[2] = d(0);
     c[3] = d(4);
@@ -279,6 +274,7 @@ pub fn kv_cdw(key: &[u8], cdw10: u32, cdw11_hi: u32) -> [u32; 16] {
 /// The smallest key that sorts after `k` (byte-string order, keys of 1 to 16 bytes), to page through List, which starts at the key it is
 /// given: `k` + 00h while it is shorter than 16 bytes; else `k` without its trailing FFh bytes, the last one left plus one.  `None` when
 /// nothing sorts after `k` (16 bytes of FFh).
+#[cfg(feature = "host")]
 #[must_use]
 pub fn kv_key_successor(k: &[u8]) -> Option<Key> {
     if k.len() < KV_MAX_KEY_LEN {
@@ -310,8 +306,7 @@ impl Ssd {
         self.nvme.kv.be.mount(self).await;
     }
 
-    /// The media keys were restored (NOR boot): a store kept on the media is read again at the next use.
-    #[cfg_attr(not(feature = "encryption"), allow(dead_code))] // called only when the media keys are restored from NOR (feature `encryption`)
+    /// The namespace table or the media keys were restored (NOR boot): every store mounts again at its next use.
     pub(crate) fn kv_remount(&self) {
         self.nvme.kv.be.remount();
     }
@@ -329,12 +324,7 @@ impl Ssd {
 
     /// Every key-value namespace, in NSID order.
     pub fn kv_namespaces(&self) -> impl Iterator<Item = KvNs> + '_ {
-        // a fixed array, not a Vec: the NAND backend checks this before every command, which stays off the heap
-        let mut a = [None; crate::nvme::NS_DYN_COUNT as usize];
-        for (slot, k) in a.iter_mut().zip(self.ns.list().kvs()) {
-            *slot = Some(KvNs { nsid: k.nsid, gen: self.ns.gen_of(k.nsid), cap: k.cap });
-        }
-        a.into_iter().flatten()
+        (NS_DYN_FIRST..NS_DYN_FIRST + NS_DYN_COUNT).filter_map(|nsid| self.kv_ns_of(nsid))
     }
 
     /// Format NVM / Sanitize / cryptographic erase of key-value namespace `nsid` (every one, with `NSID_ALL`): delete every key.  An NSID
@@ -359,6 +349,7 @@ impl Ssd {
 
     /// Key-value namespace `ns` is being deleted (call while it is still in the table).
     pub(crate) async fn kv_stop(&self, nsid: u32) {
+        self.kv_mount().await; // as every entry point: a store is read before it is changed
         if let Some(ns) = self.kv_ns_of(nsid) {
             self.nvme.kv.set_ednek(nsid, false);
             self.nvme.kv.be.stop(self, ns).await;
@@ -384,8 +375,8 @@ impl Ssd {
         let c = &sqe.cdw;
         let kl = (c[11] & 0xFF) as usize;
         let mut key = [0u8; 16];
-        for (i, w) in [c[2], c[3], c[14], c[15]].iter().enumerate() {
-            key[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+        for (i, &w) in [c[2], c[3], c[14], c[15]].iter().enumerate() {
+            put_u32(&mut key, i * 4, w);
         }
         if kl > KV_MAX_KEY_LEN {
             return fail(NvmeStatus::INVALID_FIELD); // more than a command can carry
@@ -437,20 +428,19 @@ impl Ssd {
     async fn fw_kv_store(&self, id: usize, sqe: &Sqe, ns: KvNs, key: &[u8]) -> IoRes {
         let c = &sqe.cdw;
         let vs = c[10] as usize;
-        let so = c[11];
         if key.is_empty() {
             return fail(NvmeStatus::KV_INVALID_KEY_SIZE);
         }
         if vs > KV_LIMITS.max_value_len {
             return fail(NvmeStatus::KV_INVALID_VALUE_SIZE);
         }
-        if so & SO_ONLY_IF_EXISTS != 0 && so & SO_ONLY_IF_NEW != 0 {
+        let Some(cond) = StoreIf::from_cdw11(c[11]) else {
             return fail(NvmeStatus::INVALID_FIELD); // no store could ever satisfy both
-        }
+        };
         if let Err(s) = self.dma_in(id, sqe, vs).await {
             return (s, 0, 0);
         }
-        if let Err(s) = self.nvme.kv.be.put(self, ns, key, Stage { off: self.buf_off(id), len: vs }, so).await {
+        if let Err(s) = self.nvme.kv.be.put(self, ns, key, Stage { off: self.buf_off(id), len: vs }, cond).await {
             return fail(s);
         }
         (Status::Success, 0, 0)
@@ -513,7 +503,7 @@ impl Ssd {
                 }
                 let mut m = self.mem.borrow_mut();
                 let out = &mut m.dev[o..o + hbs];
-                out[size..size + 2].copy_from_slice(&(k.len() as u16).to_le_bytes());
+                put_u16(out, size, k.len() as u16); // at most KV_MAX_KEY_LEN
                 out[size + 2..size + 2 + k.len()].copy_from_slice(k);
                 out[size + 2 + k.len()..size + e].fill(0);
                 size += e;
@@ -524,7 +514,7 @@ impl Ssd {
         if let Err(s) = r {
             return fail(s);
         }
-        self.mem.borrow_mut().dev[o..o + 4].copy_from_slice(&n.to_le_bytes());
+        put_u32(&mut self.mem.borrow_mut().dev, o, n);
         if let Err(s) = self.dma_out(id, sqe, size).await {
                 return (s, 0, 0);
         }
