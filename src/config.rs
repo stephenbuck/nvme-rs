@@ -237,7 +237,11 @@ pub const NOR_LAZY_NS: u64 = 60_000_000_000; // flush delay for SMART counters
 // ---- shell / supervisor ----
 pub const SHELL_LINE_MAX: usize = 128; // longest command line
 pub const SHELL_WORDS_MAX: usize = 8; // words per command line
-pub const SHELL_OUT_MAX: usize = 3072; // bytes of output per command
+/// Bytes of output per command.  A command can hold a few of these at once (`watch`, `more`, completion), so the RAM-only board keeps
+/// it smaller.
+pub const SHELL_OUT_MAX: usize = if cfg!(feature = "size-tiny") { 4096 } else { 16384 };
+/// Column at which `help` wraps long descriptions (continuation lines are indented under the text).
+pub const SHELL_WRAP: usize = 100;
 pub const WD_PERIOD_NS: u64 = 100_000_000; // watchdog feeder period
 pub const WD_CMD_LIMIT_NS: u64 = 10_000_000_000; // a command in progress longer than this is stuck
 pub const SHELL_CMDS_MAX: usize = 16; // registered commands

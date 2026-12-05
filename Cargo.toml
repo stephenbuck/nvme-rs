@@ -308,7 +308,7 @@ required-features = ["sim", "cs-wasm"]
 [[bin]]
 name = "shell"
 path = "src/bin/shell.rs"
-required-features = ["sim"]
+required-features = ["sim", "shell"]
 
 [[bin]]
 name = "ssd-dump"

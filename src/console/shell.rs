@@ -122,6 +122,40 @@ impl ShellOut {
         self.cut
     }
 
+    /// `text` word-wrapped at [`SHELL_WRAP`]: the first line continues from column `col`, the others start at column `indent`.
+    /// Ends with a newline.  A word longer than the room left is not split.
+    pub fn push_wrapped(&mut self, mut col: usize, indent: usize, text: &str) {
+        for (i, line) in text.split('\n').enumerate() {
+            if i > 0 {
+                self.push_str("\n");
+                self.pad(indent);
+                col = indent;
+            }
+            let mut first = true;
+            for word in line.split(' ').filter(|w| !w.is_empty()) {
+                let n = word.chars().count();
+                if !first && col + 1 + n > SHELL_WRAP {
+                    self.push_str("\n");
+                    self.pad(indent);
+                    col = indent;
+                } else if !first {
+                    self.push_str(" ");
+                    col += 1;
+                }
+                self.push_str(word);
+                col += n;
+                first = false;
+            }
+        }
+        self.push_str("\n");
+    }
+
+    fn pad(&mut self, n: usize) {
+        for _ in 0..n {
+            self.push_str(" ");
+        }
+    }
+
     pub fn push_str(&mut self, s: &str) {
         if self.cut {
             return;
@@ -952,9 +986,14 @@ impl Ssd {
     /// `help <name>` text: the description and, when there is one, an example.  False when the command is unknown.
     fn help_with_example(&self, name: &str, o: &mut ShellOut) -> bool {
         let Some(h) = self.help_of(name) else { return false };
-        w!(o, "{name}: {h}\n");
+        w!(o, "{name}: ");
+        o.push_wrapped(name.len() + 2, 2, h);
+        if let Some(c) = category_of(name) {
+            w!(o, "  category: {c} (`help {c}`)\n");
+        }
         if let Some((_, e)) = EXAMPLES.iter().find(|e| e.0 == name) {
-            w!(o, "  example: {e}\n");
+            o.push_str("  example: ");
+            o.push_wrapped(11, 11, e);
         }
         true
     }
@@ -4245,6 +4284,8 @@ impl Ssd {
                     let Some(cat) = next else { break };
                     last = Some(cat);
                     let mut any = false;
+                    // one line per category, however long (scripts and `more` read it a line at a time)
+                    let member = |o: &mut ShellOut, m: &str| w!(o, " {m}");
                     if cat == "other" {
                         // every command outside the categories (registered ones, and any built-in missing from `CATEGORIES`),
                         // so the overview never hides a command that `help other` and `help all` list
@@ -4257,7 +4298,7 @@ impl Ssd {
                                 o.push_str("  other     ");
                                 any = true;
                             }
-                            w!(o, " {n}");
+                            member(o, n);
                         }
                     } else if let Some((_, _, members)) = CATEGORIES.iter().find(|c| c.0 == cat) {
                         for m in members.iter().filter(|m| self.help_of(m).is_some()) {
@@ -4265,7 +4306,7 @@ impl Ssd {
                                 w!(o, "  {cat:<10}");
                                 any = true;
                             }
-                            w!(o, " {m}");
+                            member(o, m);
                         }
                     }
                     if any {
@@ -4310,7 +4351,7 @@ impl Ssd {
             }
             let Some((n, h)) = best else { break };
             if idx >= skip && idx - skip < take {
-                w!(o, "  {n:<10} {h}\n");
+                w!(o, "  {n:<10} {h}\n"); // one line per command: the lists are parsed
             }
             idx += 1;
             last = Some(n);
