@@ -112,9 +112,16 @@ fn no_kv_before_nvme_2_0() {
     let ssd = common::with_kv_zns(Ssd::with_version(NvmeVersion::V1_4));
     run(&ssd, async {
         assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![1]);
-        assert_eq!(ssd.kv_store(b"k", b"v").await.unwrap_err(), NvmeStatus::INVALID_OPCODE);
-        assert_eq!(ssd.kv_set_ednek(true).await.unwrap_err(), NvmeStatus::INVALID_FIELD);
-        assert_eq!(ssd.kv_get_ednek().await.unwrap_err(), NvmeStatus::INVALID_FIELD);
+        // there is no key-value namespace to address: the host helpers stop before sending
+        assert_eq!(ssd.kv_store(b"k", b"v").await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
+        // what the controller says to the commands themselves
+        let c = ssd.execute_cmd(1, nvme_rs::Op::KvStore, common::KV_NSID, [0; 16], 0).await.unwrap();
+        assert_eq!(c.status.to_nvme(), NvmeStatus::INVALID_OPCODE);
+        for set in [true, false] {
+            let mut cmd = if set { AdminCmd::set_features(FID_KV_CONFIG, 1, false) } else { AdminCmd::get_features(FID_KV_CONFIG, 0) };
+            cmd.nsid = common::KV_NSID;
+            assert_eq!(ssd.admin(cmd).await.status, NvmeStatus::INVALID_FIELD, "set {set}");
+        }
         assert_eq!(ssd.kv_format(common::KV_NSID).await, NvmeStatus::INVALID_NAMESPACE);
         assert_eq!(ssd.identify_csi(CNS_NVM_NAMESPACE, common::KV_NSID, CSI_KV).await.unwrap_err(), NvmeStatus::INVALID_FIELD);
     });

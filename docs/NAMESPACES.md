@@ -20,7 +20,7 @@ and from the namespace table having to be one NOR record (`VAL_MAX`, 640 bytes).
 
 The key-value and zoned namespaces take a pool NSID like an NVM namespace, but their resources (the KV store, the zones) are compiled
 in, so there is at most one of each:
-- **Create** with CSI 01h (KV) or 02h (zoned) takes the lowest free NSID (1 included), starts it empty with a new NGUID (its
+- **Create** with CSI 01h (KV) or 02h (zoned) takes the lowest free pool NSID (never NSID 1, which is only ever an NVM namespace), starts it empty with a new NGUID (its
   generation counter goes up) and makes it active at once: these namespaces are not attached (Attach / Detach return Invalid Field).
   Create while one exists returns Namespace Identifier Unavailable.  KV: NSZE = the capacity in bytes of keys + values, up to
   `KV_CAPACITY_MAX`.  Zoned: NSZE must be the whole zoned area (`zns::NSZE_BLOCKS`); larger is Namespace Insufficient Capacity,

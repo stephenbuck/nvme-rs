@@ -1096,12 +1096,15 @@ impl Ssd {
             // the command set namespaces by name: the NSIDs they have
             Some(name @ ("kv" | "zns" | "compute" | "slm")) => {
                 let nsid = match name {
-                    "kv" => self.kv_nsid().unwrap_or(0),
-                    "zns" => self.zns_nsid().unwrap_or(0),
-                    "compute" => NSID_COMPUTE,
-                    _ => NSID_SLM,
+                    "kv" => self.kv_nsid(),
+                    "zns" => self.zns_nsid(),
+                    "compute" => Some(NSID_COMPUTE),
+                    _ => Some(NSID_SLM),
                 };
-                self.sh_identify_ns(nsid, buf, o).await;
+                match nsid {
+                    Some(n) => self.sh_identify_ns(n, buf, o).await,
+                    None => w!(o, "no {name} namespace (`ns create` makes one)\n"),
+                }
             }
             Some("list") => {
                 let c = self.admin(AdminCmd::identify(2, 0, buf)).await;

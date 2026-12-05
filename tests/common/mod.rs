@@ -62,9 +62,13 @@ pub async fn kv_zns(ssd: &Ssd) {
         return;
     }
     #[cfg(feature = "kv")]
-    let _ = ssd.ns_create_kv(nvme_rs::config::KV_CAPACITY).await;
+    if let Err(e) = ssd.ns_create_kv(nvme_rs::config::KV_CAPACITY).await {
+        panic!("creating the key-value namespace: {e:?}");
+    }
     #[cfg(feature = "zns")]
-    let _ = ssd.ns_create_zns().await;
+    if let Err(e) = ssd.ns_create_zns().await {
+        panic!("creating the zoned namespace: {e:?}");
+    }
 }
 
 /// `ssd` with the key-value and zoned namespaces created ([`kv_zns`]): the drive the command set tests start from.

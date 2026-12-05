@@ -88,12 +88,18 @@ pub struct KvExt {
 }
 
 /// What an allocated NSID holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum NsKind {
+    /// An NVM command set namespace: an extent of the LBA space (NSID 1 or the pool).
     Nvm,
+    /// The key-value namespace (CSI 01h), at a pool NSID.
     Kv,
+    /// The zoned namespace (CSI 02h), at a pool NSID.
     Zoned,
+    /// The computational programs namespace (CSI 04h), NSID 2.
     Compute,
+    /// The subsystem local memory namespace (CSI 03h), NSID 3.
     Memory,
 }
 
@@ -312,10 +318,12 @@ impl NsState {
     pub fn kind_of(&self, nsid: u32) -> Option<NsKind> {
         self.t.borrow().kind_of(nsid)
     }
-    /// The key-value namespace's life as one number, for stores that tag their data with it: its NSID (high byte) and generation.
-    /// Different for every create, wherever the pool put it.
+    /// The key-value namespace's life as one number, for stores that tag their data with it: its NSID (high byte) and generation
+    /// (low 24 bits).  Different for every create, wherever the pool put it; the generation part wraps after 2^24 creates of one NSID,
+    /// which is accepted (a store would have to outlive sixteen million deletes of its namespace to meet an old tag).
     #[must_use]
     pub fn kv_tag(&self) -> Option<u32> {
+        const _: () = assert!(NS_DYN_FIRST + NS_DYN_COUNT <= 256, "an NSID must fit the tag's high byte");
         self.kv_nsid().map(|n| n << 24 | self.gen_of(n) & 0x00FF_FFFF)
     }
     /// Generation counter of a pool NSID or NSID 1 (bumped by every create; part of the NGUID), 0 for the others.
@@ -377,9 +385,15 @@ impl NsState {
         });
         found
     }
+    /// The lowest free NSID for an NVM namespace: 1, then the pool.
     fn free_nsid(&self) -> Option<u32> {
-        let t = *self.t.borrow();
+        let t = self.t.borrow();
         core::iter::once(NSID).chain(NS_DYN_FIRST..NS_DYN_FIRST + NS_DYN_COUNT).find(|&n| t.kind_of(n).is_none())
+    }
+    /// The lowest free pool NSID, for the key-value and zoned namespaces: NSID 1 stays an NVM namespace's.
+    fn free_pool_nsid(&self) -> Option<u32> {
+        let t = self.t.borrow();
+        (NS_DYN_FIRST..NS_DYN_FIRST + NS_DYN_COUNT).find(|&n| t.kind_of(n).is_none())
     }
     /// Changed Namespace List into `out` (zero filled, at least 4096 bytes), ascending; returns its length.
     /// (Slot order is NSID order; the "more than 1024 changed" form cannot happen with a handful of NSIDs.)
@@ -403,13 +417,16 @@ impl NsState {
         *self.gens.borrow_mut() = p.1;
     }
     /// Size of the record for a full table.
-    pub const IMAGE_MAX: usize = 1 + 4 * NS_SLOTS + NS_SLOTS * 34 + TAIL_LEN;
-    /// The record into `out`, returning its length: `count, gens.., (nsid, base, nsze, ncap, attached, gen).., kv nsid, kv capacity,
+    pub const IMAGE_MAX: usize = 2 + 4 * NS_SLOTS + NS_SLOTS * 34 + TAIL_LEN;
+    /// The record format.  A record of another one is not read: the drive starts from the factory table.
+    pub const RECORD_VERSION: u8 = 2;
+    /// The record into `out`, returning its length: `version, count, gens.., (nsid, base, nsze, ncap, attached, gen).., kv nsid, kv capacity,
     /// zns nsid` (4 bytes per generation counter, 34 per entry; an NSID of 0 = not allocated).  No heap.
     pub fn write_bytes(&self, out: &mut [u8; Self::IMAGE_MAX]) -> usize {
         let (t, g) = self.persist();
-        let mut o = 1;
-        out[0] = t.len() as u8;
+        let mut o = 2;
+        out[0] = Self::RECORD_VERSION;
+        out[1] = t.len() as u8;
         for x in g {
             out[o..o + 4].copy_from_slice(&x.to_le_bytes());
             o += 4;
@@ -439,8 +456,11 @@ impl NsState {
     #[must_use]
     pub fn from_bytes(b: &[u8]) -> Option<(NsTable, [u32; NS_SLOTS])> {
         let gl = 4 * NS_SLOTS;
-        let n = *b.first()? as usize;
-        let ents = 1 + gl + n * 34;
+        if *b.first()? != Self::RECORD_VERSION {
+            return None;
+        }
+        let n = *b.get(1)? as usize;
+        let ents = 2 + gl + n * 34;
         if n > NS_SLOTS || b.len() != ents + TAIL_LEN {
             return None;
         }
@@ -448,11 +468,11 @@ impl NsState {
         let u64_at = |o: usize| get_u64(b, o);
         let mut g = [0u32; NS_SLOTS];
         for (i, x) in g.iter_mut().enumerate() {
-            *x = u32_at(1 + i * 4);
+            *x = u32_at(2 + i * 4);
         }
         let mut t = NsTable::empty();
         for i in 0..n {
-            let o = 1 + gl + i * 34;
+            let o = 2 + gl + i * 34;
             let e = NsEntry { nsid: u32_at(o), base: u64_at(o + 4), nsze: u64_at(o + 12), ncap: u64_at(o + 20), attached: b[o + 28] & 1 != 0, extra: b[o + 29], shared: b[o + 28] & 2 != 0, gen: u32_at(o + 30) };
             let ok = ns_managed(e.nsid)
                 && e.nsze > 0
@@ -911,15 +931,18 @@ impl Ssd {
         if nsze > KV_CAPACITY_MAX {
             return (NvmeStatus::NS_INSUFFICIENT_CAPACITY, 0);
         }
-        let Some(nsid) = self.ns.free_nsid() else {
+        let Some(nsid) = self.ns.free_pool_nsid() else {
             return (NvmeStatus::NS_ID_UNAVAILABLE, 0);
         };
         self.ns.gens.borrow_mut()[gen_idx(nsid)] += 1;
         self.ns.t.borrow_mut().kv = Some(KvExt { nsid, cap: nsze });
         // an empty store; one that is not connected (kv-stub: Not Ready) leaves a namespace whose commands answer Not Ready
-        if let Err(s) = self.kv_start().await.or_else(|s| if s == NvmeStatus::NAMESPACE_NOT_READY { Ok(()) } else { Err(s) }) {
-            self.ns.t.borrow_mut().kv = None;
-            return (s, 0);
+        match self.kv_start().await {
+            Ok(()) | Err(NvmeStatus::NAMESPACE_NOT_READY) => {}
+            Err(s) => {
+                self.ns.t.borrow_mut().kv = None;
+                return (s, 0);
+            }
         }
         self.ns_note(nsid);
         if let Err(s) = self.ns_persist().await {
@@ -951,7 +974,7 @@ impl Ssd {
         if nsze != want {
             return (NvmeStatus::INVALID_FIELD, 0); // the whole of it (no smaller ones)
         }
-        let Some(nsid) = self.ns.free_nsid() else {
+        let Some(nsid) = self.ns.free_pool_nsid() else {
             return (NvmeStatus::NS_ID_UNAVAILABLE, 0);
         };
         // it starts empty (deleting it emptied it already; a power cut in between may not have)
@@ -1189,6 +1212,11 @@ impl Ssd {
 
     #[cfg(feature = "host")]
     /// Create the zoned namespace (the whole zoned area).  Returns its NSID.
+    ///
+    /// # Errors
+    ///
+    /// The command's status: Namespace Identifier Unavailable when there is one already or no NSID is free, Invalid I/O Command Set
+    /// when the zoned command set is not built in or not enabled.
     pub async fn ns_create_zns(&self) -> Result<u32, NvmeStatus> {
         let n = crate::zns::NSZE_BLOCKS;
         self.ns_create_raw(&build_ns_create_data(n, n), CSI_ZNS).await
@@ -1196,6 +1224,12 @@ impl Ssd {
 
     #[cfg(feature = "host")]
     /// Create the key-value namespace with a capacity of `bytes` bytes of keys + values (its NSZE).  Returns its NSID.
+    ///
+    /// # Errors
+    ///
+    /// The command's status: Namespace Identifier Unavailable when there is one already or no NSID is free, Namespace Insufficient
+    /// Capacity above `KV_CAPACITY_MAX`, Invalid Field for a capacity of 0, Invalid I/O Command Set when the KV command set is not
+    /// built in or not enabled.
     pub async fn ns_create_kv(&self, bytes: u64) -> Result<u32, NvmeStatus> {
         self.ns_create_raw(&build_ns_create_data(bytes, bytes), CSI_KV).await
     }

@@ -121,9 +121,12 @@ fn no_zones_before_nvme_2_0() {
         assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![1]);
         assert_eq!(ssd.zns_write(0, &blk(1, 1)).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
         assert_eq!(ssd.zns_read(0, 1).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
-        assert_eq!(ssd.zns_append(0, &blk(1, 1)).await.unwrap_err(), NvmeStatus::INVALID_OPCODE);
-        assert_eq!(ssd.zns_open(0).await.unwrap_err(), NvmeStatus::INVALID_OPCODE);
-        assert_eq!(ssd.zns_report(0, 0, false).await.unwrap_err(), NvmeStatus::INVALID_OPCODE);
+        // what the controller says to the zone commands themselves (the helpers stop before sending: there is no zoned namespace)
+        assert_eq!(ssd.zns_open(0).await.unwrap_err(), NvmeStatus::INVALID_NAMESPACE);
+        for op in [nvme_rs::Op::ZoneAppend, nvme_rs::Op::ZoneSend, nvme_rs::Op::ZoneRecv] {
+            let c = ssd.execute_cmd(1, op, common::ZNS_NSID, [0; 16], 0).await.unwrap();
+            assert_eq!(c.status.to_nvme(), NvmeStatus::INVALID_OPCODE, "{op:?}");
+        }
         assert_eq!(ssd.zns_format(common::ZNS_NSID).await, NvmeStatus::INVALID_NAMESPACE);
     });
     for v in [NvmeVersion::V2_0, NvmeVersion::V2_2, NvmeVersion::V2_4] {

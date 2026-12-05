@@ -52,7 +52,7 @@ compute engine.  Design, my assumptions and what is not implemented:
 
 CSI 01h per the KV Command Set 1.0e: Store, Retrieve, List, Delete, Exist, Identify, Key Value
 Configuration feature.  A new drive has no key-value namespace: Namespace Management creates one (at most one) with a capacity, at the
-lowest free NSID, and deletes it.  The store is a compile-time backend: redb in a host
+lowest free pool NSID (4..=16), and deletes it.  The store is a compile-time backend: redb in a host
 file (`kv-redb-file`, the `sim` default), a record log on the drive's own flash
 (`kv-nand`: survives power cuts, compacted as it fills), or a stub (`kv-stub`); its limits on key and
 value length and key count are the backend's.  Erased by Format / Sanitize. See **`docs/KV.md`**.

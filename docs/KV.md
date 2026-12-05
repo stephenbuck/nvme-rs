@@ -66,8 +66,8 @@ shell's `kv` shows the ring and what the last mount found.  Tests: `tests/kv_per
 The server prints its backend at start.  The console has no authentication: keep it on loopback.
 
 ## Namespace Management
-A new drive has no key-value namespace.  Namespace Management creates one (at most one) at the lowest free NSID (1, or the pool
-4..=16) and deletes it (on its own, or with NSID FFFFFFFFh): Create with CSI 01h in CDW11, NSZE of the create data = the capacity in bytes of keys + values (NCAP 0 or equal, FLBAS / DPS /
+A new drive has no key-value namespace.  Namespace Management creates one (at most one) at the lowest free pool NSID (4..=16;
+NSID 1 is only ever an NVM namespace) and deletes it (on its own, or with NSID FFFFFFFFh): Create with CSI 01h in CDW11, NSZE of the create data = the capacity in bytes of keys + values (NCAP 0 or equal, FLBAS / DPS /
 NMIC 0), at most `KV_CAPACITY_MAX` (64 MiB; else NS Insufficient Capacity).  It takes no LBAs (the backend holds the data) and is
 active as soon as it exists (no Namespace Attachment).  Create while it exists is NS ID Unavailable.  A new namespace starts empty with
 EDNEK 0 (each creation is a new generation: a new redb database).  Its NSID, capacity and generation are in the namespace table, which

@@ -542,9 +542,14 @@ impl Ssd {
     }
 
     #[cfg(feature = "host")]
-    /// The raw completion of a KV command to the key-value namespace (NSID 0 when there is none: Invalid Namespace).
+    /// The raw completion of a KV command to the key-value namespace.
+    ///
+    /// # Errors
+    ///
+    /// Invalid Namespace when there is no key-value namespace (nothing is sent); Invalid QID when the I/O queue cannot take it.
     pub async fn kv_command(&self, op: Op, cdw: [u32; 16], host: u64) -> Result<Cqe, NvmeStatus> {
-        self.execute_cmd(1, op, self.kv_nsid().unwrap_or(0), cdw, host).await.map_err(|_| NvmeStatus::INVALID_QID)
+        let nsid = self.kv_nsid().ok_or(NvmeStatus::INVALID_NAMESPACE)?;
+        self.execute_cmd(1, op, nsid, cdw, host).await.map_err(|_| NvmeStatus::INVALID_QID)
     }
 
     fn kv_status(c: &Cqe) -> Result<u64, NvmeStatus> {
@@ -638,14 +643,14 @@ impl Ssd {
 
     #[cfg(feature = "host")]
     pub async fn kv_identify_namespace(&self) -> Result<KvIdNs, NvmeStatus> {
-        Ok(parse_kv_identify_namespace(&self.identify_csi(CNS_NVM_NAMESPACE, self.kv_nsid().unwrap_or(0), CSI_KV).await?))
+        Ok(parse_kv_identify_namespace(&self.identify_csi(CNS_NVM_NAMESPACE, self.kv_nsid().ok_or(NvmeStatus::INVALID_NAMESPACE)?, CSI_KV).await?))
     }
 
     #[cfg(feature = "host")]
     /// Set the Key Value Configuration feature (EDNEK).
     pub async fn kv_set_ednek(&self, on: bool) -> Result<(), NvmeStatus> {
         let mut cmd = AdminCmd::set_features(FID_KV_CONFIG, u32::from(on), false);
-        cmd.nsid = self.kv_nsid().unwrap_or(0);
+        cmd.nsid = self.kv_nsid().ok_or(NvmeStatus::INVALID_NAMESPACE)?;
         let c = self.admin(cmd).await;
         if c.status.is_success() { Ok(()) } else { Err(c.status) }
     }
@@ -653,7 +658,7 @@ impl Ssd {
     #[cfg(feature = "host")]
     pub async fn kv_get_ednek(&self) -> Result<bool, NvmeStatus> {
         let mut cmd = AdminCmd::get_features(FID_KV_CONFIG, 0);
-        cmd.nsid = self.kv_nsid().unwrap_or(0);
+        cmd.nsid = self.kv_nsid().ok_or(NvmeStatus::INVALID_NAMESPACE)?;
         let c = self.admin(cmd).await;
         if c.status.is_success() { Ok(c.dw0 & 1 != 0) } else { Err(c.status) }
     }

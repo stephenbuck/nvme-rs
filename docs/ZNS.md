@@ -11,7 +11,7 @@ offsets were cross-checked against my memory of the Linux kernel's layout rather
 
 ## Namespace
 One zoned namespace at most, CSI 02h.  A new drive has none: Namespace Management creates it (CSI 02h in CDW11, NSZE = the whole
-zoned area, `zns::NSZE_BLOCKS`, NCAP 0 or equal, FLBAS / DPS / NMIC 0) at the lowest free NSID, active at once, and deletes it;
+zoned area, `zns::NSZE_BLOCKS`, NCAP 0 or equal, FLBAS / DPS / NMIC 0) at the lowest free pool NSID (4..=16), active at once, and deletes it;
 host `ns_create_zns()`, shell `ns create zns`.  16 zones x 64 blocks, zone capacity 56 (so the capacity is smaller than the size), all zones
 "sequential write required". Max active 6, max open 4 (reported 0's based in MAR / MOR). ZASL = 3 (Zone Append
 at most 8 blocks); normal Write at most 16 blocks. Data is RAM-backed (4 MiB); no time is modelled.

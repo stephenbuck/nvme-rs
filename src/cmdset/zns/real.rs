@@ -574,8 +574,8 @@ use crate::controller::fw::{fail, IoRes};
 
 impl Ssd {
     pub(crate) fn zns_identify_ns(&self, b: &mut [u8]) {
-        // its own NGUID (it had NSID 1's)
-        let nsid = self.ns.zns_nsid().unwrap_or(0);
+        // its own NGUID; called for the zoned namespace only, so there is one
+        let Some(nsid) = self.ns.zns_nsid() else { return };
         let name = crate::ns::ns_name(nsid, self.ns.gen_of(nsid));
         write_zns_nvm_identify(self.nvme.version, &name, self.nvme.zns.blocks_written(), b);
     }
@@ -1061,6 +1061,10 @@ impl Ssd {
     }
 
     /// Raw command to the zoned namespace with LBA / block count (Read, Write) or dwords (zone commands).
+    ///
+    /// # Errors
+    ///
+    /// Invalid Namespace when there is no zoned namespace (nothing is sent); Invalid QID when the I/O queue cannot take it.
     pub async fn zns_command(
         &self,
         op: Op,
@@ -1069,8 +1073,9 @@ impl Ssd {
         cdw: [u32; 16],
         host: u64,
     ) -> Result<Cqe, NvmeStatus> {
+        let nsid = self.zns_nsid().ok_or(NvmeStatus::INVALID_NAMESPACE)?;
         loop {
-            match self.submit_raw(1, op, self.zns_nsid().unwrap_or(0), lba, nblocks, host, cdw) {
+            match self.submit_raw(1, op, nsid, lba, nblocks, host, cdw) {
                 Ok(t) => return Ok(self.wait(t).await),
                 Err(HostError::QueueFull) => sleep_ns(1000).await,
                 Err(_) => return Err(NvmeStatus::INVALID_QID),
@@ -1203,7 +1208,7 @@ impl Ssd {
 
     #[cfg(feature = "host")]
     pub async fn zns_identify_namespace(&self) -> Result<ZnsIdNs, NvmeStatus> {
-        Ok(parse_zns_identify_namespace(&self.identify_csi(CNS_NVM_NAMESPACE, self.zns_nsid().unwrap_or(0), CSI_ZNS).await?))
+        Ok(parse_zns_identify_namespace(&self.identify_csi(CNS_NVM_NAMESPACE, self.zns_nsid().ok_or(NvmeStatus::INVALID_NAMESPACE)?, CSI_ZNS).await?))
     }
 
     #[cfg(feature = "host")]

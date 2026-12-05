@@ -585,7 +585,7 @@ fn fixed_namespaces_keep_working() {
         ssd.ns_delete(NSID_ALL).await.unwrap();
         assert_eq!(ssd.identify_ns_list(0).await.unwrap(), vec![NSID_COMPUTE, NSID_SLM]);
         assert_eq!(ssd.kv_store(b"k", b"v").await, Err(NvmeStatus::INVALID_NAMESPACE));
-        assert_eq!(ssd.ns_create_kv(4096).await, Ok(1), "the lowest free NSID");
+        assert_eq!(ssd.ns_create_kv(4096).await, Ok(NS_DYN_FIRST), "the lowest free pool NSID: NSID 1 stays an NVM namespace's");
         assert_eq!(ssd.kv_store(b"k", b"v").await, Ok(()));
         assert_eq!(ssd.kv_retrieve(b"k").await.unwrap(), b"v".to_vec());
         // and block I/O to NSID 1 is gone
@@ -748,7 +748,7 @@ fn a_corrupt_table_record_falls_back_to_the_default() {
     let mut ok = NsState::new();
     let b = ok.to_bytes();
     assert!(NsState::from_bytes(&b).is_some());
-    for (i, tamper) in [(1 + 4 * NS_SLOTS, 2u8), (1 + 4 * NS_SLOTS + 12 + 7, 0xFF)] {
+    for (i, tamper) in [(2 + 4 * NS_SLOTS, 2u8), (2 + 4 * NS_SLOTS + 12 + 7, 0xFF)] {
         let mut x = b.clone();
         x[i] = tamper; // a fixed NSID / an absurd size
         assert!(NsState::from_bytes(&x).is_none(), "tamper at {i}");
@@ -765,7 +765,7 @@ fn a_corrupt_table_record_falls_back_to_the_default() {
     let tb = two.to_bytes();
     assert!(NsState::from_bytes(&tb).is_some());
     let mut ov = tb.clone();
-    ov[1 + 4 * NS_SLOTS + 34 + 4] = 50; // second base 100 -> 50: overlaps the first
+    ov[2 + 4 * NS_SLOTS + 34 + 4] = 50; // second base 100 -> 50: overlaps the first
     assert!(NsState::from_bytes(&ov).is_none());
     assert!(NsState::from_bytes(&b[..b.len() - 1]).is_none());
     assert!(NsState::from_bytes(&[]).is_none());
@@ -929,8 +929,11 @@ fn the_table_record_keeps_the_kv_and_zoned_namespaces() {
     let b = st.to_bytes();
     let (back, _) = NsState::from_bytes(&b).unwrap();
     assert_eq!((back.kv.map(|k| (k.nsid, k.cap)), back.zns), (Some((9, 4096)), Some(12)));
-    // a record from before (shorter): the factory table
+    // a record of another format: the factory table
     assert!(NsState::from_bytes(&b[..b.len() - 3]).is_none());
+    let mut old = b.clone();
+    old[0] = NsState::RECORD_VERSION - 1;
+    assert!(NsState::from_bytes(&old).is_none(), "the format byte is checked");
     // the zoned namespace on the key-value one's NSID
     let mut bad = b.clone();
     let n = bad.len();
@@ -986,5 +989,21 @@ fn the_factory_has_no_key_value_or_zoned_namespace() {
         let want: Vec<u32> = core::iter::once(1).chain(NS_DYN_FIRST..NS_DYN_FIRST + NS_DYN_COUNT).collect();
         assert_eq!(got, want);
         assert_eq!(ssd.ns_create(8).await, Err(NvmeStatus::NS_ID_UNAVAILABLE));
+    });
+}
+
+/// NSID 1 is an NVM namespace's or nobody's: with it deleted, the key-value and zoned namespaces still take pool NSIDs, and the next
+/// NVM namespace gets NSID 1 back.
+#[test]
+fn the_key_value_and_zoned_namespaces_never_take_nsid_1() {
+    let ssd = Ssd::new();
+    run(&ssd, async {
+        ssd.ns_delete(1).await.unwrap();
+        #[cfg(feature = "kv")]
+        assert_eq!(ssd.ns_create_kv(4096).await, Ok(NS_DYN_FIRST));
+        #[cfg(feature = "zns")]
+        assert!(ssd.ns_create_zns().await.is_ok_and(|n| n >= NS_DYN_FIRST));
+        assert_eq!(ssd.ns_create(8).await, Ok(1));
+        assert_eq!(ssd.ns_kind(1), Some(NsKind::Nvm));
     });
 }

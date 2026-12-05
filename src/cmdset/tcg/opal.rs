@@ -1376,12 +1376,11 @@ impl Ssd {
     /// must exist (attached or not); anything else is 0.
     /// Blocks of namespace `nsid` for the locking ranges: an NVM namespace's size, [`WHOLE`] for one without LBAs, 0 for none.
     fn opal_ns_size(&self, nsid: u32) -> u64 {
-        if nsid == NSID {
-            return self.ns_io(NSID).map_or(LOGICAL_BLOCKS as u64, |e| e.nsze);
-        }
         match self.ns_kind(nsid) {
-            Some(crate::ns::NsKind::Nvm) => self.ns.get(nsid).map_or(0, |e| e.nsze),
+            Some(crate::ns::NsKind::Nvm) => self.ns.get(nsid).map_or(LOGICAL_BLOCKS as u64, |e| e.nsze),
             Some(_) => WHOLE,
+            // NSID 1's rows keep its size while it is deleted
+            None if nsid == NSID => LOGICAL_BLOCKS as u64,
             None => 0,
         }
     }
