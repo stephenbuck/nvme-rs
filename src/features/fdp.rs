@@ -207,8 +207,12 @@ pub(crate) struct Place {
 impl Ssd {
     /// Does any managed namespace exist?  (The FDP configuration can change only while none does.)
     pub(crate) fn ns_any_allocated(&self) -> bool {
-        // the NVM namespaces: the key-value and zoned ones keep no placement handles
-        (1..=num_namespaces(self.nvme.version)).any(|n| self.ns_kind(n).is_some_and(crate::ns::NsKind::has_lbas))
+        // the NVM namespaces (one look at the table): the key-value and zoned ones keep no placement handles
+        if self.nvme.version < crate::nvme::NvmeVersion::V2_0 {
+            return true; // before 2.0 NSID 1 is always there
+        }
+        let nn = num_namespaces(self.nvme.version);
+        self.ns.list().iter().any(|e| e.nsid <= nn)
     }
 }
 

@@ -637,10 +637,16 @@ impl Ssd {
     pub(crate) async fn do_rsv(&self, id: usize, sqe: &Sqe) -> (Status, u64) {
         let now = crate::time::now_ns();
         let invalid = |s: NvmeStatus| (Status::Other(s), now);
-        // the key-value namespace takes reservations too (KV 1.3 Figure 5); it is outside the namespace table
-        let kv = cfg!(feature = "kv") && self.kv_nsid() == Some(sqe.nsid)
-            || cfg!(feature = "cs") && matches!(sqe.nsid, crate::nvme::NSID_SLM | crate::nvme::NSID_COMPUTE);
-        if self.ns_io(sqe.nsid).is_none() && !kv {
+        // an attached NVM namespace, or one without LBAs: the key-value namespace takes reservations too (KV 1.3 Figure 5), and so do the
+        // compute and SLM namespaces
+        use crate::ns::NsKind;
+        let ok = match self.ns_kind(sqe.nsid) {
+            Some(NsKind::Nvm) => self.ns_io(sqe.nsid).is_some(),
+            Some(NsKind::Kv) => cfg!(feature = "kv"),
+            Some(NsKind::Compute | NsKind::Memory) => cfg!(feature = "cs"),
+            _ => false,
+        };
+        if !ok {
             return invalid(NvmeStatus::INVALID_NAMESPACE);
         }
         let cdw10 = sqe.cdw[10];
