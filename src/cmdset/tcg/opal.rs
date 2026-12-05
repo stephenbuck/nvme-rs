@@ -58,17 +58,39 @@ const GLOBAL_DYN_ROW: usize = 1 + MAX_RANGES;
 /// First spare row.
 pub const SPARE_ROW: usize = GLOBAL_DYN_ROW + NS_DYN_COUNT as usize;
 
+/// Namespaces that have a global row.
+const NS_COUNT: usize = 1 + NS_DYN_COUNT as usize + (NS_EXT_LAST - NS_EXT_FIRST + 1) as usize;
+/// Each namespace that has a global row, with that row, in slot order (the index into the per-namespace arrays): NSID 1, the pool,
+/// then 2 and 3.  The one statement of the layout: [`row_global_ns`] and [`ns_slot`] are read from it.
+const GLOBAL: [(u32, usize); NS_COUNT] = {
+    let mut a = [(NSID, 0); NS_COUNT];
+    let mut i = 0;
+    while i < NS_DYN_COUNT as usize {
+        a[1 + i] = (NS_DYN_FIRST + i as u32, GLOBAL_DYN_ROW + i);
+        i += 1;
+    }
+    let mut j = 0;
+    while j <= (NS_EXT_LAST - NS_EXT_FIRST) as usize {
+        a[1 + NS_DYN_COUNT as usize + j] = (NS_EXT_FIRST + j as u32, GLOBAL_EXT_ROW + j);
+        j += 1;
+    }
+    a
+};
+/// The namespace whose global row each row is (0 = an ordinary range).
+const ROW_NS: [u32; ROWS] = {
+    let mut r = [0; ROWS];
+    let mut k = 0;
+    while k < NS_COUNT {
+        assert!(GLOBAL[k].1 < ROWS && r[GLOBAL[k].1] == 0, "one global row per namespace, inside the table");
+        r[GLOBAL[k].1] = GLOBAL[k].0;
+        k += 1;
+    }
+    r
+};
+
 /// The namespace whose global range row `n` is (None for an ordinary range).
 const fn row_global_ns(n: usize) -> Option<u32> {
-    if n == 0 {
-        Some(NSID)
-    } else if n >= GLOBAL_DYN_ROW && n < SPARE_ROW {
-        Some(NS_DYN_FIRST + (n - GLOBAL_DYN_ROW) as u32)
-    } else if n >= GLOBAL_EXT_ROW && n < ROWS {
-        Some(NS_EXT_FIRST + (n - GLOBAL_EXT_ROW) as u32)
-    } else {
-        None
-    }
+    if n < ROWS && ROW_NS[n] != 0 { Some(ROW_NS[n]) } else { None }
 }
 /// The namespace a row starts out on.
 const fn row_default_ns(n: usize) -> u32 {
@@ -78,27 +100,35 @@ const fn row_default_ns(n: usize) -> u32 {
         None => 0,
     }
 }
-/// Slot of a namespace in per-namespace arrays (NSID 1, then the pool, then 2 and 3).
+/// Slot of a namespace in per-namespace arrays (its place in [`GLOBAL`]).
 fn ns_slot(nsid: u32) -> Option<usize> {
-    if nsid == NSID {
-        Some(0)
-    } else if (NS_DYN_FIRST..NS_DYN_FIRST + NS_DYN_COUNT).contains(&nsid) {
-        Some((nsid - NS_DYN_FIRST + 1) as usize)
-    } else if (NS_EXT_FIRST..=NS_EXT_LAST).contains(&nsid) {
-        Some((nsid - NS_EXT_FIRST) as usize + 1 + NS_DYN_COUNT as usize)
-    } else {
-        None
-    }
+    GLOBAL.iter().position(|g| g.0 == nsid)
 }
-/// Sizes in blocks of the namespaces a range can be set on (0 = none).
-/// Pending cryptographic erases: (nsid, start, len).
-type Erase = Vec<(u32, u64, u64)>;
-/// `len` of an erase of a whole namespace that has no LBAs (compute, SLM, KV, ZNS); also its entry in [`NsSizes`].
-const WHOLE: u64 = u64::MAX;
+/// What the locking rows of a namespace cover.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum NsExtent {
+    /// No namespace there: no range can be set on it.
+    #[default]
+    None,
+    /// An NVM namespace of this many blocks: ranges split it.
+    Blocks(u64),
+    /// A namespace without LBAs (compute, SLM, KV, ZNS): its global row locks and erases the whole of it.
+    Whole,
+}
+/// One pending cryptographic erase.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EraseOp {
+    /// Blocks `start..start+len` of an NVM namespace.
+    Range { nsid: u32, start: u64, len: u64 },
+    /// Everything a namespace without LBAs holds.
+    Whole(u32),
+}
+/// Pending cryptographic erases.
+type Erase = Vec<EraseOp>;
 /// Locking table columns added by Configurable Namespace Locking (numbers from memory, unchecked).
 const COL_NSID: u64 = 0x0E;
 const COL_NS_GLOBAL: u64 = 0x0F;
-pub(crate) type NsSizes = [u64; 1 + NS_DYN_COUNT as usize + (NS_EXT_LAST - NS_EXT_FIRST + 1) as usize];
+pub(crate) type NsSizes = [NsExtent; NS_COUNT];
 pub const USERS: usize = 8;
 /// Wrong passwords before an authority is locked out until the next power cycle.
 pub const TRY_LIMIT: u8 = 5;
@@ -680,7 +710,7 @@ pub struct OpalState {
     /// Bumped by every mutable access ([`OpalState::edit`]): when it has not moved, the durable record has not changed either.
     gen: Cell<u32>,
     /// Cryptographic erases decided by a method call, carried out (trimmed on the media) once the command's data callback has returned.
-    erase_q: RefCell<Vec<(u32, u64, u64)>>,
+    erase_q: RefCell<Erase>,
 }
 
 impl core::fmt::Debug for OpalState {
@@ -1187,9 +1217,9 @@ impl Ssd {
             Ok(r) => r,
             Err(s) => return (s, 0),
         };
-        let erases: Vec<(u32, u64, u64)> = core::mem::take(&mut *self.opal.erase_q.borrow_mut());
-        for (ns, s, l) in erases {
-            self.opal_erase(ns, s, l).await;
+        let erases: Erase = core::mem::take(&mut *self.opal.erase_q.borrow_mut());
+        for e in erases {
+            self.opal_erase(e).await;
         }
         #[cfg(feature = "encryption")]
         let keys_changed = self.crypt_sync().await; // new keys for GenKey / Revert, sealing as ranges lock, the Locking SP key opened or closed
@@ -1283,10 +1313,7 @@ impl Ssd {
     fn opal_process(&self, tsn: u32, hsn: u32, payload: &[u8]) -> Option<Vec<u8>> {
         // the parsed tokens, the arguments and the reply being built hold passwords: all are cleared on the way out
         let top = Wiped(parse_tokens(payload)?);
-        let mut sizes: NsSizes = Default::default();
-        for nsid in core::iter::once(NSID).chain(NS_EXT_FIRST..=NS_EXT_LAST).chain(NS_DYN_FIRST..NS_DYN_FIRST + NS_DYN_COUNT) {
-            sizes[ns_slot(nsid).expect("NSID, 2, 3 and the pool have slots")] = self.opal_ns_size(nsid);
-        }
+        let sizes: NsSizes = core::array::from_fn(|k| self.opal_ns_size(GLOBAL[k].0));
         let mut erase: Erase = Erase::new();
         let (rtsn, rhsn, body) = {
             let mut o = self.opal.edit();
@@ -1374,14 +1401,14 @@ impl Ssd {
 
     /// Size of a namespace a range can be set on: NSID 1 keeps its fixed size when it is not attached, the dynamic ones
     /// must exist (attached or not); anything else is 0.
-    /// Blocks of namespace `nsid` for the locking ranges: an NVM namespace's size, [`WHOLE`] for one without LBAs, 0 for none.
-    fn opal_ns_size(&self, nsid: u32) -> u64 {
+    /// What the locking rows of namespace `nsid` cover.
+    fn opal_ns_size(&self, nsid: u32) -> NsExtent {
         match self.ns_kind(nsid) {
-            Some(crate::ns::NsKind::Nvm) => self.ns.get(nsid).map_or(LOGICAL_BLOCKS as u64, |e| e.nsze),
-            Some(_) => WHOLE,
+            Some(k) if k.has_lbas() => NsExtent::Blocks(self.ns.get(nsid).map_or(LOGICAL_BLOCKS as u64, |e| e.nsze)),
+            Some(_) => NsExtent::Whole,
             // NSID 1's rows keep its size while it is deleted
-            None if nsid == NSID => LOGICAL_BLOCKS as u64,
-            None => 0,
+            None if nsid == NSID => NsExtent::Blocks(LOGICAL_BLOCKS as u64),
+            None => NsExtent::None,
         }
     }
 
@@ -1403,25 +1430,28 @@ impl Ssd {
     }
 
     /// Cryptographic erase, modelled as deallocation of the blocks (and their metadata), of `start..start+len` of `nsid`.
-    async fn opal_erase(&self, nsid: u32, start: u64, len: u64) {
-        if len == WHOLE {
-            // the namespaces of the other command sets lose everything they hold
-            use crate::ns::NsKind;
-            match self.ns_kind(nsid) {
-                #[cfg(feature = "cs")]
-                Some(NsKind::Compute) => self.nvme.cs.erase_programs(),
-                #[cfg(feature = "cs")]
-                Some(NsKind::Memory) => self.nvme.cs.erase_slm(),
-                Some(NsKind::Kv) => {
-                    let _ = self.kv_clear().await;
+    async fn opal_erase(&self, op: EraseOp) {
+        let (nsid, start, len) = match op {
+            EraseOp::Range { nsid, start, len } => (nsid, start, len),
+            EraseOp::Whole(nsid) => {
+                // the namespaces of the other command sets lose everything they hold
+                use crate::ns::NsKind;
+                match self.ns_kind(nsid) {
+                    #[cfg(feature = "cs")]
+                    Some(NsKind::Compute) => self.nvme.cs.erase_programs(),
+                    #[cfg(feature = "cs")]
+                    Some(NsKind::Memory) => self.nvme.cs.erase_slm(),
+                    Some(NsKind::Kv) => {
+                        let _ = self.kv_clear().await;
+                    }
+                    Some(NsKind::Zoned) => {
+                        let _ = self.zns_clear().await;
+                    }
+                    _ => {}
                 }
-                Some(NsKind::Zoned) => {
-                    let _ = self.zns_clear().await;
-                }
-                _ => {}
+                return;
             }
-            return;
-        }
+        };
         let Some(e) = self.ns_io(nsid) else { return };
         let len = len.min(e.nsze.saturating_sub(start));
         let base = e.base;
@@ -1923,7 +1953,7 @@ fn set_method(o: &mut Opal, uid: u64, vals: &[(u64, V)], sizes: &NsSizes) -> Res
                     }
                     let to = i.ok_or(MS_INVALID_PARAMETER)?;
                     let to = u32::try_from(to).map_err(|_| MS_INVALID_PARAMETER)?;
-                    if row_global_ns(n).is_some() || (to != 0 && ns_slot(to).is_none_or(|k| sizes[k] == 0 || sizes[k] == WHOLE)) {
+                    if row_global_ns(n).is_some() || (to != 0 && ns_slot(to).is_none_or(|k| !matches!(sizes[k], NsExtent::Blocks(_)))) {
                         return Err(MS_INVALID_PARAMETER);
                     }
                     if r[n].nsid != to {
@@ -1950,7 +1980,11 @@ fn set_method(o: &mut Opal, uid: u64, vals: &[(u64, V)], sizes: &NsSizes) -> Res
             if row_global_ns(a).is_some() {
                 continue;
             }
-            let size = ns_slot(x.nsid).map_or(0, |k| sizes[k]);
+            // a namespace without blocks takes no range (only its global row)
+            let size = match ns_slot(x.nsid).map(|k| sizes[k]) {
+                Some(NsExtent::Blocks(b)) => b,
+                _ => 0,
+            };
             if x.len != 0 && x.start.checked_add(x.len).is_none_or(|e| e > size) {
                 return Err(MS_INVALID_PARAMETER);
             }
@@ -2113,11 +2147,16 @@ fn method_call(o: &mut Opal, inv: u64, method: u64, args: &[V], sizes: &NsSizes,
                     o.ranges[n].key_gen += 1;
                     let nsid = o.ranges[n].nsid;
                     let Some(k) = ns_slot(nsid) else { return (vec![], MS_OK) }; // an unassigned row holds no blocks
-                    let size = sizes[k];
-                    if size == WHOLE {
-                        erase.push((nsid, 0, WHOLE)); // the whole namespace
-                    } else if row_global_ns(n).is_none() {
-                        erase.push((nsid, o.ranges[n].start, o.ranges[n].len));
+                    let size = match sizes[k] {
+                        NsExtent::Blocks(b) => b,
+                        NsExtent::Whole => {
+                            erase.push(EraseOp::Whole(nsid)); // the whole namespace
+                            return (vec![], MS_OK);
+                        }
+                        NsExtent::None => 0,
+                    };
+                    if row_global_ns(n).is_none() {
+                        erase.push(EraseOp::Range { nsid, start: o.ranges[n].start, len: o.ranges[n].len });
                     } else {
                         // a global range is everything the namespace's other ranges do not cover
                         let mut at = 0u64;
@@ -2129,12 +2168,12 @@ fn method_call(o: &mut Opal, inv: u64, method: u64, args: &[V], sizes: &NsSizes,
                                     at = r.unwrap_or(at + 1);
                                 }
                                 Some(st) => {
-                                    erase.push((nsid, at, st - at));
+                                    erase.push(EraseOp::Range { nsid, start: at, len: st - at });
                                     at = st;
                                 }
                                 None => {
                                     if at < size {
-                                        erase.push((nsid, at, size - at));
+                                        erase.push(EraseOp::Range { nsid, start: at, len: size - at });
                                     }
                                     break;
                                 }
@@ -2151,10 +2190,11 @@ fn method_call(o: &mut Opal, inv: u64, method: u64, args: &[V], sizes: &NsSizes,
 
 /// Cryptographic erase of every namespace the rows can belong to.
 fn erase_all(sizes: &NsSizes, erase: &mut Erase) {
-    for nsid in core::iter::once(NSID).chain(NS_EXT_FIRST..=NS_EXT_LAST).chain(NS_DYN_FIRST..NS_DYN_FIRST + NS_DYN_COUNT) {
-        let size = sizes[ns_slot(nsid).expect("NSID, 2, 3 and the pool have slots")];
-        if size > 0 {
-            erase.push((nsid, 0, size)); // WHOLE for a namespace without LBAs
+    for (&(nsid, _), &size) in GLOBAL.iter().zip(sizes) {
+        match size {
+            NsExtent::Blocks(len) if len > 0 => erase.push(EraseOp::Range { nsid, start: 0, len }),
+            NsExtent::Whole => erase.push(EraseOp::Whole(nsid)),
+            _ => {}
         }
     }
 }
